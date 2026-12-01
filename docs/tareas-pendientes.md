@@ -21,12 +21,12 @@
 Algunos modelos de IA responden "null"/"None"/"N/A" como texto: rechazo por esquema con `año_edicion`, y una editorial
 «null» (84 libros el 1-dic, y subiendo hasta desplegar), autores «NONE»/«n/a», sinopsis y palabras clave «N/A»/«-», un
 título «NONE». Arreglado en la ingesta (`motor-catalogo·sanearValoresDeTexto`, `resolver-editorial`).
-- [ ] Desplegar (fc5e41f o posterior)
-- [ ] Copia de la base
-- [ ] `sudo docker exec -t gestor-biblioteca node scripts/sanear-textos-nulos.js` — en seco desde el PC: 4 editoriales
+- [x] Desplegar (fc5e41f o posterior)
+- [x] Copia de la base
+- [x] `sudo docker exec -t gestor-biblioteca node scripts/sanear-textos-nulos.js` — en seco desde el PC: 4 editoriales
       (84 libros sin editorial), 2 autores (5 libros), 1 colección vacía, 25 libros con campos a limpiar
-- [ ] `… --ejecutar` y repetir en seco: todo a 0. Después, para devolver la editorial real a esos 84:
-      `scripts/editoriales-por-prefijo.js` (seco y revisar) o la campaña «Huecos de metadatos»
+- [x] `… --ejecutar` y repetir en seco: todo a 0 (hecho 2-dic). Después, para devolver la editorial real a esos 84:
+      `scripts/editoriales-por-prefijo.js` (seco y revisar) o la campaña «Huecos de metadatos» ← PENDIENTE
 
 ### 0.52 Portadas sin libro catalogadas como artículo o mandadas a ilegibles (26-nov) — en el NAS (borra fichas, mueve ficheros)
 Exportación de Calibre en `Inbox/Science & Technology Studies/Computer`: cada carpeta traía `«ISBN - Autor - Título».jpg`
