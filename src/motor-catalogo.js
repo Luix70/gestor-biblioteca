@@ -19,6 +19,48 @@ import { alertasDepuradas } from './utils/alertas-informativas.js';
 const vacio = (v) => v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
 const union = (a, b) => Array.from(new Set([...(a || []), ...(b || [])]));
 
+// Textos que en realidad significan «no hay dato». Los modelos de IA (sobre todo los gratuitos de la rotación)
+// responden a veces `"año_edicion": "null"` — la palabra entre comillas — en vez de null; ese texto pasaba todos
+// los filtros de vacío y el $jsonSchema lo rechazaba (año_edicion debe ser number → error 121, 1-dic).
+const RE_TEXTO_VACIO = /^(null|undefined|none|nan|n\/a|n\.a\.|-)$/i;
+
+/**
+ * Puerta única antes de buscar duplicados, fusionar o insertar (vale para todos los caminos de alta):
+ *   · un campo de primer nivel cuyo valor es un texto «vacío» (`"null"`, `"undefined"`, `"N/A"`…) se quita;
+ *   · `año_edicion` debe ser un número: un texto con un año dentro («2004», «c2004», «2004-05-01») se
+ *     convierte; si no hay un año plausible, se quita (mejor sin año que un año inventado o un rechazo);
+ *   · `mes_publicacion` escrito con cifras pasa a número (1-12; fuera de rango, se quita).
+ * Modifica `doc` en el sitio.
+ */
+export function sanearValoresDeTexto(doc) {
+    for (const [campo, valor] of Object.entries(doc)) {
+        if (typeof valor === 'string' && RE_TEXTO_VACIO.test(valor.trim())) delete doc[campo];
+        // Listas de nombres (autores, palabras clave…): fuera los elementos «vacíos» escritos como texto. Así
+        // nacieron la editorial «null» (74 libros) y los autores «NONE»/«n/a» que hay en la base.
+        else if (Array.isArray(valor)) {
+            const limpia = valor.filter((x) => !(typeof x === 'string' && RE_TEXTO_VACIO.test(x.trim())));
+            if (limpia.length !== valor.length) doc[campo] = limpia;
+        }
+    }
+
+    if (doc.año_edicion !== undefined && doc.año_edicion !== null) {
+        const año = typeof doc.año_edicion === 'number'
+            ? doc.año_edicion
+            : parseInt(String(doc.año_edicion).match(/\d{4}/)?.[0] ?? '', 10);
+        const plausible = Number.isInteger(año) && año >= 1000 && año <= new Date().getFullYear() + 1;
+        if (plausible) doc.año_edicion = año;
+        else delete doc.año_edicion;
+    }
+
+    // Solo se convierte el mes escrito con cifras («05» → 5); un nombre («enero») se deja como viene.
+    if (typeof doc.mes_publicacion === 'string' && /^\d{1,2}$/.test(doc.mes_publicacion.trim())) {
+        const mes = parseInt(doc.mes_publicacion, 10);
+        if (mes >= 1 && mes <= 12) doc.mes_publicacion = mes;
+        else delete doc.mes_publicacion;
+    }
+    return doc;
+}
+
 /** Busca un documento ya catalogado por su hash de contenido (SHA-256). Para el atajo de ingesta:
  *  si el fichero entrante ya está archivado (hash idéntico) no hace falta extraer/enriquecer. */
 export async function buscarDocPorHash(hash) {
@@ -113,6 +155,8 @@ export async function procesarCatalogo(documentoEnriquecido, opciones = {}) {
     // Un tomo "?" (sin número determinable) lleva volumen_numero AUSENTE, nunca null (el $jsonSchema
     // lo tipa number|string). Si llegara null, se elimina para que el campo no exista.
     if (docFinal.volumen_numero == null) delete docFinal.volumen_numero;
+    // Valores «vacíos escritos como texto» y años/meses que no son números (ver sanearValoresDeTexto).
+    sanearValoresDeTexto(docFinal);
 
     // Registra el tomo en el inventario de su obra (qué tomos hay y cuáles faltan). Declarada ANTES
     // del try para ser accesible también desde el manejador de E11000 (catch). Lee docFinal en el

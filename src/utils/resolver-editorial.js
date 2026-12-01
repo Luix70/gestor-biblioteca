@@ -131,7 +131,9 @@ export function clavesPrefijo(k) {
  */
 export async function buscarEditorial(db, nombre, { isbn = null } = {}) {
   const t = limpiarNombreEditorial(String(nombre || ''));
-  if (!t) return null;
+  // «null», «None», «N/A»…: la IA o una API escribiendo «no hay dato» como texto. No es una editorial (así nació
+  // la editorial «null», con 74 libros, 1-dic).
+  if (!t || /^(null|undefined|none|nan|n\/a|n\.a\.|-)$/i.test(t)) return null;
   const col = db.collection('editoriales');
   const proyeccion = { nombre: 1, nombres_alternativos: 1, logo: 1, descripcion: 1, web: 1 };
 
@@ -166,7 +168,9 @@ export async function buscarEditorial(db, nombre, { isbn = null } = {}) {
  */
 export async function resolverEditorial(db, nombre, { alCrear, isbn = null } = {}) {
   const t = limpiarNombreEditorial(String(nombre || ''));
-  if (!t) return null;
+  // «null», «None», «N/A»…: la IA o una API escribiendo «no hay dato» como texto. No es una editorial (así nació
+  // la editorial «null», con 74 libros, 1-dic).
+  if (!t || /^(null|undefined|none|nan|n\/a|n\.a\.|-)$/i.test(t)) return null;
   const col = db.collection('editoriales');
 
   const existente = await buscarEditorial(db, t, { isbn });

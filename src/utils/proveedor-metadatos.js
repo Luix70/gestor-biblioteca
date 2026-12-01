@@ -113,7 +113,16 @@ Responde ÚNICAMENTE en JSON (null para los campos que no puedas leer):
         // Gemini con conGemini, que no los miraba: con «Gemini (pago)» apagado seguía llamándolo (26-nov, 402 sin
         // saldo en el log).
         const texto = await conVision({ prompt, imagenes: [{ base64: base64Image, mimeType: 'image/jpeg' }], json: true });
-        return extraerJSON(texto);
+        const pistas = extraerJSON(texto);
+        // Algunos modelos de la rotación escriben «"null"» (la palabra) en vez de null, y el año como texto: se
+        // normaliza aquí para que «null» no llegue como dato (motor-catalogo tiene además su propia puerta).
+        if (pistas && typeof pistas === 'object') {
+            for (const [k, v] of Object.entries(pistas)) {
+                if (typeof v === 'string' && /^(null|undefined|none|n\/a)$/i.test(v.trim())) pistas[k] = null;
+            }
+            if (pistas.año_edicion != null) pistas.año_edicion = parseInt(String(pistas.año_edicion).match(/\d{4}/)?.[0] ?? '', 10) || null;
+        }
+        return pistas;
     } catch (e) {
         console.error(`❌ [Error Visión IA]: ${e.message}`);
         return null;

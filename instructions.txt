@@ -2699,6 +2699,12 @@ de ficheros clasificado por CDU.
         sudo docker exec -t gestor-biblioteca node scripts/informe-ia-pago.js --informe logs/ia-pago.txt
         (--desde AAAA-MM-DD · --respuestas = respuesta entera · --log logs/docker.log, sacado con
          sudo docker logs gestor-biblioteca > logs/docker.log 2>&1)
+    · «NULL» ESCRITO COMO TEXTO YA NO ENTRA EN LA FICHA (1-dic): algunos modelos de IA responden "null" (la palabra)
+      en vez de dejar el dato vacío. Con el año, MongoDB rechazaba el libro («RECHAZO POR ESQUEMA… año_edicion…
+      consideredType string»); con la editorial o los autores, se creaban entidades llamadas «null», «None», «N/A»
+      (en la base hay ya una editorial «null» con 74 libros, autores «NONE»/«n/a» y algunas sinopsis «N/A»). Ahora
+      el catálogo quita esos valores, convierte a número un año escrito como texto («c2004» → 2004) y nunca crea
+      una editorial con esos nombres.
     · CARPETAS DE PÁGINAS ESCANEADAS EN PREPROCESO (1-dic): una carpeta de solo imágenes (DC Comics Encyclopedia,
       356 JPG) se pasaba al Inbox imagen a imagen, sin hacer su PDF, y su Thumbs.db se quedaba en PreProceso como
       «nada catalogable». Ahora: las carpetas de miniaturas de Synology (@eaDir) y Thumbs.db/desktop.ini no impiden
