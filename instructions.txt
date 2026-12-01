@@ -2704,7 +2704,9 @@ de ficheros clasificado por CDU.
       consideredType string»); con la editorial o los autores, se creaban entidades llamadas «null», «None», «N/A»
       (en la base hay ya una editorial «null» con 74 libros, autores «NONE»/«n/a» y algunas sinopsis «N/A»). Ahora
       el catálogo quita esos valores, convierte a número un año escrito como texto («c2004» → 2004) y nunca crea
-      una editorial con esos nombres.
+      una editorial con esos nombres. Lo que ya entró lo limpia scripts/sanear-textos-nulos.js (seco por defecto;
+      --ejecutar): borra esas editoriales/autores/colecciones basura dejando sus libros sin ese dato, quita los
+      campos y elementos de lista «vacíos», y el título «NONE» lo saca del nombre del fichero. No borra libros.
     · CARPETAS DE PÁGINAS ESCANEADAS EN PREPROCESO (1-dic): una carpeta de solo imágenes (DC Comics Encyclopedia,
       356 JPG) se pasaba al Inbox imagen a imagen, sin hacer su PDF, y su Thumbs.db se quedaba en PreProceso como
       «nada catalogable». Ahora: las carpetas de miniaturas de Synology (@eaDir) y Thumbs.db/desktop.ini no impiden
