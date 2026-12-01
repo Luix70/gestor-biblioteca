@@ -2699,6 +2699,13 @@ de ficheros clasificado por CDU.
         sudo docker exec -t gestor-biblioteca node scripts/informe-ia-pago.js --informe logs/ia-pago.txt
         (--desde AAAA-MM-DD · --respuestas = respuesta entera · --log logs/docker.log, sacado con
          sudo docker logs gestor-biblioteca > logs/docker.log 2>&1)
+    · CARPETAS DE PÁGINAS ESCANEADAS EN PREPROCESO (1-dic): una carpeta de solo imágenes (DC Comics Encyclopedia,
+      356 JPG) se pasaba al Inbox imagen a imagen, sin hacer su PDF, y su Thumbs.db se quedaba en PreProceso como
+      «nada catalogable». Ahora: las carpetas de miniaturas de Synology (@eaDir) y Thumbs.db/desktop.ini no impiden
+      ver que es un escaneo; una carpeta de solo ficheros (documentos o imágenes) pasa ENTERA; un Thumbs.db ya no es
+      una unidad; y una carpeta dejada que ya solo tiene cachés de Windows y avisos se va a la Papelera. Si una
+      carpeta con muchas imágenes no se convierte, el log dice qué fichero lo impide. Lo que ya está en el Inbox así
+      lo convierte en PDF el Vigilante (un libro).
     · APP.LOG YA NO SE TIRA AL LLEGAR AL TOPE (27-nov): al pasar de 25 MB se quedaba con las ultimas 5.000 lineas y
       borraba el resto (el 26-nov paso de 25 MB a 0,4 MB). Ahora se ROTA: app.log → app.log.1 → … → app.log.5 (unos
       125 MB de historia; LOG_ROTADOS en .env cambia cuantas copias). El boton de purga del panel sigue limpiando

@@ -43,7 +43,11 @@ const RE_TIFF = /\.tiff?$/i;
 // Imágenes que pdf-lib no sabe meter en un PDF: si las hay, la carpeta no se convierte (no se adivina).
 const RE_IMAGEN_NO_SOPORTADA = /\.(webp|heic|heif|gif|bmp|avif)$/i;
 // Basura de sistema que puede acompañar a un escaneo sin dejar de serlo.
-const esBasura = (n) => n.startsWith('.') || /^(thumbs\.db|desktop\.ini|_guia\.json)$/i.test(n);
+// Basura de sistema que no cuenta. «@eaDir» es la carpeta de miniaturas que Synology crea junto a las imágenes (con
+// ficheros sin extensión dentro, SYNOINDEX_MEDIA_INFO…) y «#recycle» su papelera: no se ven por SMB, pero en el NAS sí
+// están, y antes hacían que una carpeta de 356 páginas no pareciera «solo imágenes» (1-dic, DC Comics Encyclopedia:
+// PreProceso la pasó al Inbox página a página en vez de hacer su PDF).
+const esBasura = (n) => /^[.@#]/.test(n) || /^(thumbs\.db|desktop\.ini|_guia\.json)$/i.test(n);
 
 const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 
@@ -69,6 +73,24 @@ async function soloImagenes(dir) {
     else return null;   // un documento, audio, imagen no soportada…: no es (solo) un escaneo
   }
   return n;
+}
+
+/**
+ * Si `dir` tiene muchas imágenes pero no se toma por escaneo, el PRIMER fichero que lo impide (ruta relativa), o null.
+ * Para que el log diga el porqué (1-dic: una carpeta de 356 páginas no se convirtió y no quedó rastro de la causa).
+ */
+export async function obstaculoEscaneo(dir, rel = '') {
+  let ents;
+  try { ents = await fs.readdir(path.join(dir, rel), { withFileTypes: true }); } catch { return null; }
+  for (const e of ents) {
+    if (esBasura(e.name)) continue;
+    const r = rel ? `${rel}/${e.name}` : e.name;
+    if (e.isDirectory()) {
+      const o = await obstaculoEscaneo(dir, r);
+      if (o) return o;
+    } else if (!RE_IMAGEN.test(e.name)) return r;
+  }
+  return null;
 }
 
 /**

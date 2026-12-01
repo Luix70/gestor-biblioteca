@@ -30,7 +30,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { carpetaEstable, expandirComprimidos, materializarDesglose, materializarDesgloseGuiado, CARPETA_NO_DESCOMPRIMIDOS } from './vigilante.js';
-import { planEscaneo, materializarEscaneo } from './utils/escaneo-a-pdf.js';
+import { planEscaneo, materializarEscaneo, obstaculoEscaneo } from './utils/escaneo-a-pdf.js';
 import { detectarLibroDesglosado, detectarDesglosePuro, esLibroPorCapitulos, pareceLibroPorCapitulos, parecenCapitulosDeLibro, sonTomosDeObra } from './utils/libro-desglosado.js';
 import { esFicheroCatalogable, examinarCatalogable, escribirAvisoNoCatalogable, AVISO_NO_CATALOGABLE } from './utils/no-catalogable.js';
 import { leerGuia, escribirGuia, NOMBRE_GUIA } from './utils/guia-ingesta.js';
@@ -59,7 +59,10 @@ const ACCIONES_INTOCABLES = ['intacta', 'software', 'omitir', 'empaquetar'];   /
 // `_No se pudo descomprimir`: los comprimidos dañados / con contraseña, apartados para que no retengan su carpeta
 // (vigilante·apartarNoExpandido). Esperan a que pongas una copia buena; PreProceso no los toca.
 // `_Portadas sin libro`: portadas (+ su .opf) que llegaron sin el libro (utils/portada-sin-libro.js). Igual.
+// Thumbs.db / desktop.ini (cachés de Windows) tampoco son nada: antes cada uno era una «unidad» que se quedaba aquí con
+// su aviso «nada catalogable (1 .db)» y retenía la carpeta dejada para siempre (1-dic, DC Comics Encyclopedia).
 const ignorar = (n) => n.startsWith('.') || n.startsWith('@') || n.startsWith('#') || n === INFORME || n === ESTADO
+    || /^(thumbs\.db|desktop\.ini)$/i.test(n)
     || n === CARPETA_MATERIAL_SIN_LIBRO || n === CARPETA_NO_DESCOMPRIMIDOS || n === CARPETA_PORTADAS_SIN_LIBRO;
 
 // Qué hace ahora, con marca de tiempo (petición del usuario, 16-nov: «no deja registro en el log; ¿está activo o
@@ -184,9 +187,12 @@ async function prepararDrop(drop) {
     console.log(`  🧰 PreProceso: «${nombre}» — ${pasadas} unidad(es) al Inbox, ${pendientes.size} esperando (detalle en «${nombre}/${INFORME}»).`);
     // Cuando ya no queda nada más que su guía y el informe, la carpeta dejada sobra.
     const resto = (await fs.readdir(drop).catch(() => [])).filter((n) => !ignorar(n) && n !== NOMBRE_GUIA);
-    if (!resto.length && pasadas) {
+    // También si esta pasada no movió nada pero solo quedan cachés de Windows y avisos (lo dejado por una pasada
+    // anterior que se atascó en un Thumbs.db): a la Papelera, nunca borrado.
+    if (!resto.length) {
         await reciclarCarpeta(drop, 'preproceso-vaciado');
-        console.log(`  ✅ PreProceso: «${nombre}» completa, toda en el Inbox.`);
+        console.log(pasadas ? `  ✅ PreProceso: «${nombre}» completa, toda en el Inbox.`
+            : `  ✅ PreProceso: «${nombre}» ya no tiene nada que catalogar (solo cachés de Windows o avisos) → Papelera.`);
     }
 }
 
@@ -358,6 +364,14 @@ async function prepararArbol(dir, pendientes, hecho) {
 
     // Páginas escaneadas → un PDF por libro.
     const plan = await planEscaneo(dir).catch(() => null);
+    if (!plan) {
+        // Muchas imágenes y aun así no es un escaneo: que el log diga qué lo impide (antes no quedaba rastro).
+        const imagenes = entradas.filter((e) => e.isFile() && /\.(jpe?g|png|tiff?)$/i.test(e.name)).length;
+        if (imagenes >= 12) {
+            const obstaculo = await obstaculoEscaneo(dir).catch(() => null);
+            if (obstaculo) console.log(`  ℹ️  PreProceso: ${rel}: ${imagenes} imágenes, pero no se pasa a PDF por «${obstaculo}» (no es una imagen).`);
+        }
+    }
     if (plan) {
         latido.detalle(`escaneo → PDF: ${rel}`);
         const r = await conTurno(`PreProceso: escaneo → PDF «${rel}»`, () => materializarEscaneo(dir, plan));
@@ -480,8 +494,12 @@ async function devolverApartados() {
 async function unidadesDe(drop) {
     const guia = await leerGuia(drop).catch(() => null);
     const entradas = (await fs.readdir(drop, { withFileTypes: true }).catch(() => [])).filter((e) => !ignorar(e.name) && e.name !== NOMBRE_GUIA);
+    // Solo ficheros, con algún documento o con IMÁGENES: es UN libro (o un escaneo) y pasa entero. Antes, una carpeta de
+    // solo imágenes que no llegó a ser PDF se pasaba imagen a imagen (356 «unidades», 1-dic): una carpeta de páginas
+    // nunca se parte.
     const esLibro = ['libro-material', 'desglose'].includes(guia?.accion)
-        || (entradas.every((e) => e.isFile()) && entradas.some((e) => esDoc(e.name)));
+        || (entradas.length && entradas.every((e) => e.isFile())
+            && entradas.some((e) => esDoc(e.name) || /\.(jpe?g|png|tiff?|gif|bmp|webp)$/i.test(e.name)));
     if (esLibro) return [drop];
     return entradas.map((e) => path.join(drop, e.name));
 }
