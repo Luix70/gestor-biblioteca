@@ -137,3 +137,48 @@ export async function asignarSoporteLote(db, ids, { soporte, tipo } = {}) {
     }
     return { ok: true, aplicados, fallidos, sinFichero, errores: errores.slice(0, 3) };
 }
+
+/**
+ * PONE o QUITA la VALORACIÓN (estrellas 1..5) de una selección. 0 = quitarla: el campo se BORRA ($unset), que es
+ * lo mismo que «sin valorar» para el filtro de estrellas del Catálogo (ausente, null y 0 cuentan igual). Mismo
+ * rango y misma semántica que la valoración de un documento desde la ficha (POST /documentos/:id/valoracion).
+ */
+export async function asignarValoracionLote(db, ids, { valoracion } = {}) {
+    const v = Math.round(Number(valoracion));
+    if (!(v >= 0 && v <= 5)) return { ok: false, motivo: 'valoración fuera de rango (0..5)' };
+    const lista = oids(ids);
+    if (!lista.length) return { ok: false, motivo: 'no hay documentos seleccionados' };
+    const cambio = v > 0
+        ? { $set: { valoracion: v, fecha_actualizacion: new Date() } }
+        : { $unset: { valoracion: '' }, $set: { fecha_actualizacion: new Date() } };
+    const r = await db.collection('biblioteca').updateMany({ _id: { $in: lista } }, cambio);
+    return { ok: true, aplicados: r.modifiedCount, valoracion: v };
+}
+
+/**
+ * PONE o QUITA la marca NSFW de una selección de DOCUMENTOS (como el interruptor de la ficha). Quitarla de un
+ * documento no lo enseña a los invitados si su obra o colección sigue marcada NSFW: el filtro de invitados mira
+ * también la del padre (por eso se avisa de cuántos están en ese caso).
+ */
+export async function asignarNsfwLote(db, ids, { nsfw } = {}) {
+    const marcar = nsfw === true || nsfw === 'true' || nsfw === 1 || nsfw === '1';
+    const lista = oids(ids);
+    if (!lista.length) return { ok: false, motivo: 'no hay documentos seleccionados' };
+    const r = await db.collection('biblioteca').updateMany({ _id: { $in: lista } },
+        { $set: { nsfw: marcar, fecha_actualizacion: new Date() } });
+    // Al QUITARLA: ¿cuántos siguen ocultos a invitados por el NSFW de su obra o colección?
+    let ocultosPorPadre = 0;
+    if (!marcar) {
+        const docs = await db.collection('biblioteca').find({ _id: { $in: lista } }, { projection: { obra: 1, coleccion: 1 } }).toArray();
+        const padres = async (col, campo) => {
+            const idsPadre = [...new Set(docs.map((d) => d[campo]).filter(Boolean).map(String))].map((x) => new ObjectId(x));
+            if (!idsPadre.length) return new Set();
+            const marcados = await db.collection(col).find({ _id: { $in: idsPadre }, nsfw: true }, { projection: { _id: 1 } }).toArray();
+            return new Set(marcados.map((p) => String(p._id)));
+        };
+        const obrasNsfw = await padres('obras', 'obra');
+        const colsNsfw = await padres('colecciones', 'coleccion');
+        ocultosPorPadre = docs.filter((d) => obrasNsfw.has(String(d.obra)) || colsNsfw.has(String(d.coleccion))).length;
+    }
+    return { ok: true, aplicados: r.modifiedCount, nsfw: marcar, ocultosPorPadre };
+}

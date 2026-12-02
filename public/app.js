@@ -80,7 +80,7 @@ const _AYUDA_ACCIONES = `<p>Sobre los documentos <b>seleccionados</b>:</p>
   <ul>
     <li><b>📚 Colección · 📖 Obra · 📍 Estantería · 🚫 Quitar de estantería</b>: agrupar / ubicar.</li>
     <li><b>🧹 Conformar</b>: perfecciona el registro (sin IA). <b>✨ Enriquecer</b>: rellena huecos con APIs y, si hay ISBN válido, recupera autores, colección/serie y título autoritativos (Fichero/Google Books). <b>🎯 A fondo</b>: lee con visión IA (más lento).</li>
-    <li><b>🔀 Cambiar tipo · 🏢 Reclasificar editorial · ✏️ Asignar datos</b> (autor/contribuidor/editorial/CDU/soporte) <b>· 🏷 Palabras clave · 🖼️ Portada común</b>.</li>
+    <li><b>🔀 Cambiar tipo · 🏢 Reclasificar editorial · ✏️ Asignar datos</b> (autor/contribuidor/editorial/CDU/soporte/valoración/NSFW) <b>· 🏷 Palabras clave · 🖼️ Portada común</b>.</li>
     <li><b>🖼️ Reextraer imágenes</b>: re-extrae del PROPIO fichero la portada + las imágenes de catalogación (5 páginas frontales + contraportada, saltando las en blanco) REEMPLAZANDO las actuales (para las equivocadas). Conserva las añadidas a mano. Trabajo de fondo.</li>
     <li><b>📌 Guardar como / ➕ Añadir a / ➖ Quitar de / 🔁 Reemplazar</b> una selección personal.</li>
     <li><b>♻️ Reprocesar</b>: devuelve al Inbox para recatalogar de cero. <b>🗑 Eliminar</b>: va a la Papelera (recuperable).</li>
@@ -3893,6 +3893,7 @@ function pintarDoc(r, ctx) {
   const botones = `<div class="det-acts">
       ${d.html?.entrada ? `<button class="fbtn" id="actLeerHtml" title="Abrir el libro (páginas web) en una pestaña nueva del navegador, por su página de entrada «${esc(d.html.entrada)}»">🌐 Leer libro</button>` : ''}
       <button class="fbtn admin-only" id="actEdit" title="Editar los datos a mano (y bloquear para que el Conformador no los cambie)">✏️ Editar</button>
+      <button class="fbtn admin-only" id="actAsignar" title="Asignar a este documento: autor · contribuidor con rol · editorial · CDU · soporte · valoración · NSFW (el mismo diálogo que para una selección del Catálogo)">✏️ Asignar datos</button>
       <button class="fbtn" id="actArchivos" title="Explorar y descargar TODOS los archivos de este documento / su colección (también los no catalogados: vídeos, extras…)">🗂️ Archivos</button>
       ${r.carpeta_red ? `<button class="fbtn admin-only" id="actAbrirCarpeta" title="Abrir la carpeta de este documento en el Explorador de Windows, con su fichero seleccionado. Necesita, una vez por PC, herramientas\windows\instalar-abrir-carpeta.cmd (si no está instalado, no pasa nada: la ruta queda copiada para pegarla en el Explorador).">📂 Abrir carpeta</button>
       <button class="fbtn admin-only" id="actCopiarRuta" title="Copiar la ruta de red de la carpeta (${esc(r.carpeta_red)}) para pegarla en la barra del Explorador o en Win+R">📋 Copiar ruta</button>` : ''}
@@ -3994,6 +3995,7 @@ function pintarDoc(r, ctx) {
     // 🔎 Extraer ISBN sobre SOLO este documento: reutiliza el diálogo de opciones del lote (con ISBN manual, al
     // ser 1 doc) y, al terminar, REFRESCA la ficha (no el catálogo).
     if ($('#actReisbn')) $('#actReisbn').onclick = () => reidentificarLote([d._id], { alTerminar: () => verDoc(d._id, detalle && detalle.ctx) });
+    if ($('#actAsignar')) $('#actAsignar').onclick = () => asignarDatosLote([d._id], { alTerminar: () => verDoc(d._id, detalle && detalle.ctx) });
     if ($('#actPortSosp')) $('#actPortSosp').onclick = () => portadaSospechosaLote([d._id], { alTerminar: () => verDoc(d._id, detalle && detalle.ctx) });
     if ($('#actRehash')) $('#actRehash').onclick = () => regenerarHashLote([d._id], { alTerminar: () => verDoc(d._id, detalle && detalle.ctx) });
     if ($('#actCoCap')) $('#actCoCap').onclick = () => coCapitulosFicha(d._id);
@@ -8959,7 +8961,7 @@ function renderBulk() {
     <button class="btn" id="bkTipo" title="Cambiar el tipo (libro/revista/cómic) de los documentos seleccionados">🔀 Cambiar tipo</button>
     ${ROL === 'admin' ? '<button class="btn admin-only" id="bkConfEd" title="Dar por BUENA la editorial que tienen los seleccionados (p. ej. tras ver su logotipo en las portadas). Se marcan como confirmadas, salen de las selecciones «Editorial sin confirmar / a revisar» y los scripts de editoriales ya no las tocan.">✅ Confirmar editorial</button>' : ''}
     <button class="btn" id="bkReclasEd" title="Reclasificar la EDITORIAL de los seleccionados buscándola en cascada (fichero → OpenLibrary → Google → IA opcional). Muestra un informe por transición antes de aplicar.">🏢 Reclasificar editorial</button>
-    <button class="btn" id="bkAsignar" title="Asignar a los seleccionados: autor · contribuidor con rol · editorial · CDU (mueve la carpeta al árbol nuevo)">✏️ Asignar datos</button>
+    <button class="btn" id="bkAsignar" title="Asignar a los seleccionados: autor · contribuidor con rol · editorial · CDU (mueve la carpeta al árbol nuevo) · soporte · valoración · NSFW">✏️ Asignar datos</button>
     <button class="btn" id="bkKw" title="Añadir palabras clave COMUNES (separadas por comas) a los seleccionados. Se AÑADEN a las que ya tenga cada uno; no las reemplazan. Luego se pueden buscar con «#palabra».">🏷 Palabras clave</button>
     <button class="btn pri" id="bkSelNueva" title="Crear una SELECCIÓN PERSONAL nueva con los documentos seleccionados. Es la forma más rápida de empezar una: «Libros para leer este verano»…">📌 Guardar como selección</button>
     <button class="btn pri" id="bkSelAdd" title="Añadir los documentos seleccionados a una selección personal YA EXISTENTE (no duplica los que ya estén)">➕ Añadir a selección</button>
@@ -19517,7 +19519,9 @@ async function ejecutarPorLotes(items, { titulo, icono = '⚙️', porLote }) {
   return { cancelado, hechos, total };
 }
 
-async function asignarDatosLote(ids) {
+// `alTerminar` (opcional): qué refrescar al acabar. Desde la ficha de UN documento se pasa para recargar la ficha;
+// sin él (barra de selección del Catálogo) se refresca la búsqueda.
+async function asignarDatosLote(ids, { alTerminar } = {}) {
   if (!ids || !ids.length) { toast('Selecciona al menos un documento', 'warn'); return; }
   const rolesOpts = ROLES_PERSONA.filter(([v]) => v !== 'autor').map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
   const n = ids.length;
@@ -19530,6 +19534,8 @@ async function asignarDatosLote(ids) {
         <option value="editorial">🏢 Editorial (reemplaza)</option>
         <option value="cdu">🗂 CDU (reemplaza y MUEVE la carpeta)</option>
         <option value="soporte">💾 Soporte (papel ↔ digital) + tipo</option>
+        <option value="valoracion">⭐ Valoración (poner / quitar)</option>
+        <option value="nsfw">🔞 NSFW (poner / quitar)</option>
       </select>
     </label>
     <div id="adFields" style="margin-top:10px"></div>
@@ -19559,6 +19565,13 @@ async function asignarDatosLote(ids) {
       soporte: `<label style="font-size:13px">Soporte<select id="adSoporte" style="width:100%"><option value="digital">💾 Digital</option><option value="papel">📄 Papel</option></select></label>
         <label style="font-size:13px;display:block;margin-top:8px">Tipo (opcional)<select id="adTipo" style="width:100%"><option value="">— sin cambiar —</option><option value="libro">📕 Libro</option><option value="revista">📰 Revista</option><option value="capitulo">📄 Capítulo</option><option value="articulo">📑 Artículo</option><option value="apuntes">📝 Apuntes</option></select></label>
         <p class="muted" style="font-size:12px;margin:6px 0 0">A <b>Digital</b> se RECUPERA el fichero real (pdf/epub…) de la carpeta de cada documento y se fija su formato — para PDFs mal catalogados como «papel». Los que no tengan fichero digital en su carpeta se quedan como estaban (te aviso de cuántos).</p>`,
+      valoracion: `<label style="font-size:13px">Valoración<select id="adValoracion" style="width:100%">
+          <option value="5">★★★★★ (5)</option><option value="4">★★★★☆ (4)</option><option value="3">★★★☆☆ (3)</option>
+          <option value="2">★★☆☆☆ (2)</option><option value="1">★☆☆☆☆ (1)</option><option value="0">✖ Quitar la valoración</option></select></label>
+        <p class="muted" style="font-size:12px;margin:6px 0 0">REEMPLAZA la valoración de cada documento («Quitar» los deja sin valorar). Solo los documentos: la de su obra o colección no cambia.</p>`,
+      nsfw: `<label style="font-size:13px">NSFW<select id="adNsfw" style="width:100%">
+          <option value="1">🔞 Marcar como NSFW</option><option value="0">✔ Quitar la marca NSFW</option></select></label>
+        <p class="muted" style="font-size:12px;margin:6px 0 0">Un documento NSFW no se muestra a los invitados. Al quitar la marca, los que pertenezcan a una obra o colección marcada NSFW siguen ocultos a los invitados (te aviso de cuántos): quítasela también a la obra o colección.</p>`,
     };
     $('#adFields').innerHTML = C[op];
     // Autocompletado de entidades EXISTENTES (evita duplicados): persona↔autores, editorial↔editoriales,
@@ -19604,29 +19617,33 @@ async function asignarDatosLote(ids) {
       const tipo = $('#adTipo') ? $('#adTipo').value : '';
       if (tipo) body.tipo = tipo;
     }
+    else if (op === 'valoracion') body.valoracion = Number($('#adValoracion').value);
+    else if (op === 'nsfw') body.nsfw = $('#adNsfw').value === '1';
     // Se TROCEA con progreso+cancelar: `op` y los datos no cambian entre lotes (solo la porción de ids), así
     // que cada lote es una llamada independiente al mismo endpoint. Especialmente útil en CDU, que mueve la
     // carpeta de cada documento (lento en lotes grandes). `body` NO lleva ids: se añaden por lote.
     delete body.ids;
-    const ETIQUETA = { autor: 'el autor', contribuidor: 'el contribuidor', editorial: 'la editorial', cdu: 'la CDU', soporte: 'el soporte' }[op] || 'los datos';
-    let aplicados = 0, reubicadas = 0, fallidos = 0, sinFichero = 0, ultErr = '';
+    const ETIQUETA = { autor: 'el autor', contribuidor: 'el contribuidor', editorial: 'la editorial', cdu: 'la CDU', soporte: 'el soporte', valoracion: 'la valoración', nsfw: 'la marca NSFW' }[op] || 'los datos';
+    let aplicados = 0, reubicadas = 0, fallidos = 0, sinFichero = 0, ocultosPorPadre = 0, ultErr = '';
     const { cancelado } = await ejecutarPorLotes(ids, {
       titulo: `Asignando ${ETIQUETA} a ${n} documento(s)`, icono: '✏️',
       porLote: async (lote) => {
         try {
           const r = await api('/documentos/lote/metadatos', { method: 'POST', body: JSON.stringify({ ...body, ids: lote }) });
-          if (r && r.ok) { aplicados += r.aplicados || 0; reubicadas += r.reubicadas || 0; fallidos += r.fallidos || 0; sinFichero += r.sinFichero || 0; }
+          if (r && r.ok) { aplicados += r.aplicados || 0; reubicadas += r.reubicadas || 0; fallidos += r.fallidos || 0; sinFichero += r.sinFichero || 0; ocultosPorPadre += r.ocultosPorPadre || 0; }
           else { fallidos += lote.length; ultErr = (r && r.motivo) || ultErr; }
         } catch (e) { fallidos += lote.length; ultErr = e.message || ultErr; }
       },
     });
     cerrarCmp();
     const extra = op === 'cdu' ? ` · ${reubicadas} carpeta(s) movida(s)`
-      : op === 'soporte' && sinFichero ? ` · ${sinFichero} sin fichero digital (sin cambiar)` : '';
+      : op === 'soporte' && sinFichero ? ` · ${sinFichero} sin fichero digital (sin cambiar)`
+      : op === 'nsfw' && ocultosPorPadre ? ` · ${ocultosPorPadre} siguen ocultos a invitados por su obra/colección NSFW` : '';
     const etErr = fallidos ? ` · ${fallidos} con error${ultErr ? ' (' + recortar(ultErr, 40) + ')' : ''}` : '';
     const etCan = cancelado ? ` · CANCELADO (${Math.max(0, n - aplicados - fallidos)} sin tocar)` : '';
-    toast(`✏️ Aplicado a ${aplicados} documento(s)${extra}${etErr}${etCan}`, fallidos || cancelado ? 'warn' : 'ok');
-    buscarCatalogo(estadoBusqueda.page || 1); // refrescar la vista
+    toast(`✏️ Aplicado a ${aplicados} documento(s)${extra}${etErr}${etCan}`, fallidos || cancelado || ocultosPorPadre ? 'warn' : 'ok');
+    if (typeof alTerminar === 'function') alTerminar();
+    else buscarCatalogo(estadoBusqueda.page || 1); // refrescar la vista
   };
 }
 

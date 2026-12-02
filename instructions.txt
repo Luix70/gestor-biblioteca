@@ -499,6 +499,12 @@ de ficheros clasificado por CDU.
         de cada doc (archivoOriginal, que solo mira EXT_DOC → una portada .jpg NO cuenta) y fija su formato:
         para PDFs mal catalogados como «papel». Los que no tengan documento digital en su carpeta se quedan
         igual (avisa de cuántos). Por-documento está en la ficha: ✏️ Editar → Soporte (💾 Digital/📄 Papel) + Tipo.
+      · VALORACIÓN (op:'valoracion', 2-dic): pone 1..5 estrellas a la selección o la QUITA (0 → $unset; para
+        el filtro de estrellas ausente = 0 = sin valorar). Solo los documentos, no su obra/colección.
+      · NSFW (op:'nsfw', 2-dic): marca o quita nsfw en los documentos. Al quitarla avisa de cuántos siguen
+        ocultos a invitados porque su OBRA o COLECCIÓN está marcada NSFW (el filtro mira también al padre).
+      · Desde la FICHA: ⚙️ Acciones → «✏️ Asignar datos» abre el MISMO diálogo para ese único documento y al
+        acabar recarga la ficha (asignarDatosLote(ids, {alTerminar})).
 
       AUTOCOMPLETADO (evita duplicados): al escribir en Autor/Contribuidor/Editorial se ofrece un
       desplegable de las entidades EXISTENTES (autores↔GET /autores?q=, editoriales↔GET /editoriales?q=)
