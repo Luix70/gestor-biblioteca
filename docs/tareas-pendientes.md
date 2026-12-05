@@ -23,6 +23,7 @@
 - Luego `--ejecutar` (el mismo comando). Dosifica con `--max-gb` (50 por defecto) para no atascar la ingesta.
 - Lo mismo con `_BIBLIOTHECA ALEXANDRINA`, `_THE ALL EMBRACING LIBRARY`, `World Tracker Library`, `_TRAINING`…
 - Fase 2 pendiente: volcado de IMDb → `imdb.db` (película/documental/año/3D), TMDB, MusicBrainz.
+- [ ] Censo de M: (`node scripts/scout-censo.js "M:\"`, 5-dic) → revisar las eventualidades con Claude y decidir su trato antes del seco de SCOUT. Ojo: M: es OTRA carpeta compartida (usbshare2): lo que vaya al Inbox/PreProceso de U: se COPIA por la red.
 
 ### 0.53 «null» escrito como texto en las fichas (1-dic) — en el NAS (borra entidades basura, no libros)
 Algunos modelos de IA responden "null"/"None"/"N/A" como texto: rechazo por esquema con `año_edicion`, y una editorial

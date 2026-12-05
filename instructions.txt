@@ -5430,5 +5430,15 @@ SCOUT — EXPLORADOR DE UNIDADES Y CARPETAS (5-dic)
     EN EL PC es lo más rápido si origen y destino están en la misma carpeta compartida (renombrado en el NAS):
       node scripts/scout.js "U:\_SIN CLASIFICAR" --inbox "U:\Inbox" --preproceso "U:\PreProceso"
     En el NAS el contenedor necesita ver la carpeta a explorar (un volumen montado).
+    CENSO (antes de soltar a SCOUT en una carpeta desconocida; solo lectura):
+      node scripts/scout-censo.js "M:\"
+    Recorre todo, lista cada comprimido sin abrirlo y lee la cabecera de cada documento. Informe
+    logs/scout/censo-<carpeta>-<fecha>.txt con: qué haría SCOUT con cada unidad, las EVENTUALIDADES (descargas a medias,
+    ficheros vacíos o rellenos de ceros, extensión engañosa, PDF cortado o cifrado, comprimido ilegible, RAR por volúmenes
+    incompleto, comprimidos anidados, nombres con ISBN o con la codificación rota, nombres personales, duplicados
+    probables, índices alfabéticos A-Z, carpetas vacías/guiadas/profundas, sueltos de la raíz), cada una con su número,
+    tamaño, ejemplos y cómo la trata SCOUT hoy; y el volumen por extensión. Inventario JSONL (un fichero por línea) junto al
+    informe para consultas sin volver a recorrer el disco.
+    Los documentos sueltos de 0 bytes o con nombre personal («factura 2023.pdf») ya no viajan con los libros.
     PENDIENTE (fase 2): volcado IMDb (datasets.imdbws.com) → imdb.db offline para confirmar película/documental,
     año y 3D (Beowulf 3D → la de 2007); TMDB para sinopsis/carteles; MusicBrainz/AcoustID para la música.

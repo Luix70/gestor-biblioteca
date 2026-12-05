@@ -93,27 +93,41 @@ function claseDe(nombre) {
  * En Windows no hay bsdtar con ese nombre, pero `tar` (el de Windows 10) ES bsdtar.
  */
 async function mirarComprimido(ruta) {
+  return (await detalleComprimido(ruta)).clase;
+}
+
+/**
+ * Lo mismo con el DETALLE que usa el censo (utils/scout-censo.js): cuántas entradas, de qué clase, si trae
+ * otros comprimidos dentro y, si no se pudo listar, el error (dañado, cifrado, formato raro).
+ * @returns {Promise<{clase:string, entradas:number, cuenta:object, anidados:number, ejemplos:string[], error?:string}>}
+ */
+export async function detalleComprimido(ruta) {
   let entradas = null;
-  try { entradas = await listarComprimido(ruta); } catch {
+  let error = null;
+  try { entradas = await listarComprimido(ruta); } catch (e1) {
     try {
       const { stdout } = await execFileP('tar', ['-tf', ruta], { maxBuffer: 64 * 1024 * 1024, timeout: 120000 });
       entradas = stdout.split(/\r?\n/).filter(Boolean);
-    } catch { return 'dudoso'; }
+    } catch (e2) { error = String(e2.stderr || e2.message || e1.message || 'ilegible').split('\n')[0].slice(0, 160); }
   }
+  const cuenta = { doc: 0, video: 0, audio: 0, software: 0, imagen: 0, comprimido: 0, otro: 0 };
+  if (!entradas) return { clase: 'dudoso', entradas: 0, cuenta, anidados: 0, ejemplos: [], error };
   const ficheros = entradas.filter((x) => !x.endsWith('/'));
-  if (!ficheros.length) return 'dudoso';
-  const cuenta = { doc: 0, video: 0, audio: 0, software: 0, imagen: 0 };
   for (const f of ficheros) {
     const c = claseDe(f);
     if (c === 'doc' || c === 'audiolibro') cuenta.doc++;
     else if (c in cuenta) cuenta[c]++;
+    else cuenta.otro++;
   }
-  if (cuenta.doc) return 'doc';
-  if (cuenta.software) return 'software';
-  if (cuenta.video) return 'video';
-  if (cuenta.audio) return 'audio';
-  if (cuenta.imagen >= ficheros.length * 0.8) return 'imagenes';   // láminas: un cómic o un escaneo
-  return 'otro';
+  const clase = !ficheros.length ? 'dudoso'
+    : cuenta.doc ? 'doc'
+      : cuenta.software ? 'software'
+        : cuenta.video ? 'video'
+          : cuenta.audio ? 'audio'
+            : cuenta.imagen >= ficheros.length * 0.8 ? 'imagenes'   // láminas: un cómic o un escaneo
+              : cuenta.comprimido ? 'dudoso'                         // solo otros comprimidos: hay que abrirlo
+                : 'otro';
+  return { clase, entradas: ficheros.length, cuenta, anidados: cuenta.comprimido, ejemplos: ficheros.slice(0, 5), error };
 }
 
 /**
@@ -139,10 +153,12 @@ export async function escanear(raiz, { profundidadMax = 14, alPasar = () => {} }
         let b = 0;
         try { b = (await fs.stat(hijoAbs)).size; } catch { /* sin tamaño */ }
         let clase = claseDe(e.name);
+        let comp = null;
         if (clase === 'comprimido') {
-          clase = RE_PARTE_NO_PRIMERA.test(e.name) ? 'parte' : `comprimido:${await mirarComprimido(hijoAbs)}`;
+          if (RE_PARTE_NO_PRIMERA.test(e.name)) clase = 'parte';
+          else { comp = await detalleComprimido(hijoAbs); clase = `comprimido:${comp.clase}`; }
         }
-        n.ficheros.push({ n: e.name, b, clase });
+        n.ficheros.push(comp ? { n: e.name, b, clase, comp } : { n: e.name, b, clase });
       }
     }
     // Totales del subárbol (los del propio nivel + los de los hijos).
@@ -166,7 +182,11 @@ export async function escanear(raiz, { profundidadMax = 14, alPasar = () => {} }
 
 const libDe = (t) => t.doc + t.audiolibro + t.compDoc;
 const subUtiles = (n) => n.hijos.filter((h) => !SUB_PORTADAS.test(h.nombre) && h.tot.ficheros > 0);
-const docsPropios = (n) => n.ficheros.filter((f) => ['doc', 'audiolibro', 'comprimido:doc', 'comprimido:imagenes', 'comprimido:dudoso', 'parte'].includes(f.clase));
+// Documentos propios de la carpeta que merecen ir a la biblioteca. Fuera, uno a uno (el censo lo destapó, 5-dic):
+// los de 0 bytes (nada que catalogar) y los de nombre PERSONAL (una «factura 2023.pdf» suelta entre libros
+// viajaba con ellos; la comprobación de «personal» solo miraba la carpeta entera).
+const docsPropios = (n) => n.ficheros.filter((f) => ['doc', 'audiolibro', 'comprimido:doc', 'comprimido:imagenes', 'comprimido:dudoso', 'parte'].includes(f.clase)
+  && f.b > 0 && !RE_PERSONAL.test(f.n.replace(/[._]/g, ' ')));
 const muestraNombres = (n, max = 12) => {
   const out = [];
   const visitar = (x) => { for (const f of x.ficheros) if (out.length < max && /^(doc|audiolibro|comprimido)/.test(f.clase)) out.push(x.rel ? `${x.rel}/${f.n}` : f.n); for (const h of x.hijos) visitar(h); };
