@@ -240,7 +240,8 @@ function textoInforme(lista) {
       lineas.push(origen);
       if (a.tipo === 'dejar') { lineas.push(`      ${a.motivo}${a.bytes ? ` · ${GB(a.bytes)}` : ''}`); continue; }
       const c = a.cat;
-      const destino = path.relative(RAIZ, destinoDe(a, RAIZ));
+      // Lo que se BORRA (copia idéntica, fichero suelto descartable) no tiene destino.
+      const destino = a.descartar ? '✖ se borra' : a.duplicadoDe ? `✖ se borra (copia idéntica de ${path.relative(RAIZ, a.duplicadoDe) || '(raíz)'})` : path.relative(RAIZ, destinoDe(a, RAIZ));
       lineas.push(`      → ${destino}${a.bytes ? ` · ${GB(a.bytes)}` : ''}`);
       lineas.push(`      ${c.conclusion} · confianza ${Math.round(c.confianza * 100)} % · ${c.candidatos.slice(0, 3).map((x) => `${x.tipo} ${Math.round(x.prob * 100)} %`).join(', ')}`);
       if (c.indicios?.length) lineas.push(`      indicios: ${c.indicios.slice(0, 6).join(' · ')}`);
@@ -337,7 +338,11 @@ async function deshacer(rutaDiario) {
   for (const m of lineas) {
     p.paso(path.basename(m.destino || m.origen || ''));
     // Una copia idéntica BORRADA (comprobada byte a byte) no se puede devolver: su original sigue donde se dejó.
-    if (m.borrado) { p.nota(`   ℹ️  copia idéntica borrada, no se deshace: ${m.origen} (= ${m.borrado.duplicado_de})`); continue; }
+    if (m.borrado) {
+      p.nota(m.borrado.duplicado_de ? `   ℹ️  copia idéntica borrada, no se deshace: ${m.origen} (= ${m.borrado.duplicado_de})`
+        : `   ℹ️  descartable borrado, no se deshace: ${path.join(m.origen, (m.borrado.ficheros || [])[0] || '')} (${m.borrado.descartable})`);
+      continue;
+    }
     if (!m.destino || !(await fs.stat(m.destino).catch(() => null))) { faltan++; p.nota(`   ⚠️  ya no está: ${m.destino}`); continue; }
     if (!EJECUTAR) { hechas++; continue; }
     // Una unidad EXPANDIDA de un comprimido: lo expandido sobra (está en el comprimido) y el original vuelve a su sitio.

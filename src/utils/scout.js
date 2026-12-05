@@ -73,6 +73,7 @@ export const CATEGORIAS = {
   incompleto: '_INCOMPLETOS',
   // Una carpeta IDÉNTICA a otra (mismos ficheros, byte a byte): no se mueve, se BORRA tras comprobarlo (usuario, 5-dic).
   duplicado: '_DUPLICADOS (se borran)',
+  descartable: '_DESCARTABLES (se borran)',
   indefinido: '_INDEFINIDOS',
 };
 /** Categorías de biblioteca: tienen bandejas Inbox/PreProceso y su guía no bloquea la ingesta. */
@@ -1224,6 +1225,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
   }
 
   await visitar(raizNodo);
+  descartablesSueltos(raizNodo, acciones);
   juntarPartesDeUnaObra(acciones);
   await notasDeRipeo(acciones);
   const conDuplicados = await marcarDuplicados(acciones);
@@ -1314,6 +1316,45 @@ async function borrarSiIdentica(copia, original) {
   }
   await fs.rm(copia, { recursive: true, force: true });
   return a.length;
+}
+
+/**
+ * FICHEROS SUELTOS DESCARTABLES (usuario, 5-dic: «torrents y srt huérfanos son descartables, así como otros tipos de
+ * archivo independientes (html, etc.) siempre que no formen parte de una carpeta de software o de otra unidad mayor»).
+ * Solo se miran los ficheros sueltos de la RAÍZ y de los cajones de sastre (esRaiz) que ninguna acción se ha llevado:
+ * lo que está dentro de una unidad (un programa, un libro con su web, una película con su .srt) viaja con ella. Un
+ * subtítulo que quedó aquí es huérfano (el vídeo de su nombre ya se habría llevado consigo los suyos).
+ * Cada uno es una acción `descartar` → _DESCARTABLES (se borran): en seco solo se lista; al ejecutar se borra.
+ */
+const RE_DESCARTABLE = /\.(torrent|srt|sub|idx|ass|ssa|vtt|smi|html?|mht(ml)?|url|lnk|webloc|desktop|nfo|diz|sfv|md5|sha1|sha256|par2|db|ini|ds_store|tmp|log)$/i;
+const RE_DESCARTABLE_NOMBRE = /^(thumbs\.db|desktop\.ini|\.ds_store|ehthumbs\.db)$/i;
+const MOTIVO_DESCARTE = (n) => (/\.torrent$/i.test(n) ? 'torrent'
+  : /\.(srt|sub|idx|ass|ssa|vtt|smi)$/i.test(n) ? 'subtítulo sin su vídeo'
+    : /\.(html?|mht(ml)?|url|lnk|webloc|desktop)$/i.test(n) ? 'página web / enlace suelto'
+      : /\.(nfo|diz)$/i.test(n) ? 'nota de ripeo suelta'
+        : /\.(sfv|md5|sha1|sha256|par2)$/i.test(n) ? 'suma de comprobación / reparación suelta'
+          : 'fichero de sistema / temporal');
+
+function descartablesSueltos(raizNodo, acciones) {
+  // Lo que ya se lleva alguna acción: carpetas enteras (y todo lo de dentro) y ficheros sueltos concretos.
+  const enteras = new Set(acciones.filter((a) => !a.ficheros).map((a) => a.abs));
+  const llevados = new Set(acciones.filter((a) => a.ficheros).flatMap((a) => a.ficheros.map((f) => path.join(a.abs, f))));
+  const recorrer = (n) => {
+    if (enteras.has(n.abs) || !esRaiz(n)) {
+      // Una unidad (o una carpeta que no es cajón): lo de dentro es suyo. Solo se baja si no es una unidad, por si
+      // hay cajones más abajo («Libros/Varios/…»).
+      if (!enteras.has(n.abs)) for (const h of n.hijos) recorrer(h);
+      return;
+    }
+    for (const f of n.ficheros) {
+      if (llevados.has(path.join(n.abs, f.n))) continue;
+      if (!RE_DESCARTABLE.test(f.n) && !RE_DESCARTABLE_NOMBRE.test(f.n)) continue;
+      acciones.push({ tipo: 'clasificar', abs: n.abs, rel: n.rel, ficheros: [f.n], motivo: 'fichero suelto descartable', n: 1, bytes: f.b,
+        descartar: true, cat: clasificacion({ descartable: 1 }, { indicios: [MOTIVO_DESCARTE(f.n)], conclusion: `${MOTIVO_DESCARTE(f.n)}: se borra` }) });
+    }
+    for (const h of n.hijos) recorrer(h);
+  };
+  recorrer(raizNodo);
 }
 
 /**
@@ -1500,6 +1541,18 @@ export async function aplicarAccion(a, { raiz }) {
   if (a.duplicadoDe) {
     const ficheros = await borrarSiIdentica(a.abs, a.duplicadoDe);
     return { destino: null, borrado: { duplicado_de: a.duplicadoDe, ficheros } };
+  }
+  // Fichero suelto descartable (torrent, .srt huérfano, .html suelto…): se borra si sigue siendo el mismo (tamaño).
+  if (a.descartar) {
+    const borrados = [];
+    for (const f of a.ficheros) {
+      const ruta = path.join(a.abs, f);
+      const st = await fs.stat(ruta).catch(() => null);
+      if (!st || (a.bytes != null && st.size !== a.bytes)) continue;   // cambió o ya no está: no se toca
+      await fs.rm(ruta, { force: true });
+      borrados.push(f);
+    }
+    return { destino: null, borrado: { descartable: a.cat.indicios[0], ficheros: borrados } };
   }
   // Notas de ripeo que son solo publicidad: se descartan antes de mover (se vuelve a leer cada una: si cambió, se queda).
   const descartadas = [];

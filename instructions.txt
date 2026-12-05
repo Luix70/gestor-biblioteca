@@ -5544,4 +5544,9 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
     cuentan «2nd Edition», «ebook», «pdf»… ni un autor delante de « - »). Sueltos en la raíz o en un cajón: una unidad
     por colección en _EBOOKS/Inbox/<serie> con la guía perfil.coleccion; en una carpeta, si la comparten ≥80 % de
     sus documentos, la carpeta entera es esa colección.
+    DESCARTABLES (5-dic): en la raíz y en los cajones, los ficheros sueltos que ninguna unidad se lleva y son .torrent,
+    subtítulos sin su vídeo (.srt .sub .idx .ass .vtt…), webs/enlaces (.html .htm .mht .url .lnk), notas y sumas de
+    descarga (.nfo .sfv .md5 .par2) o de sistema → _DESCARTABLES (se borran): el seco los lista con «✖ se borra» y
+    --ejecutar los borra (si siguen teniendo el mismo tamaño); no se deshace. Dentro de un programa, un libro o una
+    película viajan con su unidad.
     PENDIENTE: TMDB para sinopsis/carteles; MusicBrainz/AcoustID para la música.
