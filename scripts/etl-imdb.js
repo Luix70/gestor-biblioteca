@@ -150,7 +150,7 @@ if (!faseHecha('basics')) {
   marcarFase('basics');
 }
 const guardados = new Set(db.prepare('SELECT id FROM titulos').pluck().all());
-console.log(`   ${guardados.size.toLocaleString('es')} títulos guardados (sin episodios ni videojuegos).`);
+console.log(`   ${guardados.size.toLocaleString('es')} títulos guardados (sin videojuegos ni episodios sin título propio).`);
 
 // ─── FASE 2: title.ratings → nota y votos ─────────────────────────────────────────────────────────────────
 // tconst averageRating numVotes
