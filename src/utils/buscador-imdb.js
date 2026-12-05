@@ -65,6 +65,14 @@ function abrir() {
         FROM nombres n JOIN titulos t ON t.id = n.id
        WHERE n.clave = ?
        LIMIT 400`);
+    // Títulos que EMPIEZAN por la clave seguida de más palabras («hearts of darkness» → «hearts of darkness a
+    // filmmakers apocalypse»): las claves solo tienen letras, cifras y espacios, así que el rango [«k », «k!») es
+    // exactamente «k + espacio + lo que sea», por índice.
+    stmts.porPrefijo = db.prepare(`
+      SELECT t.*, n.titulo AS nombre_casado, n.region
+        FROM nombres n JOIN titulos t ON t.id = n.id
+       WHERE n.clave >= ? AND n.clave < ?
+       LIMIT 2000`);
     stmts.persona = db.prepare('SELECT nombre FROM personas WHERE id = ?');
     stmts.meta = db.prepare('SELECT v FROM meta WHERE k = ?');
   } catch (e) {
@@ -108,6 +116,7 @@ function fichaDe(fila) {
     directores: directores.length ? directores : undefined,
     adulto: fila.adulto ? true : undefined,
     nombre_casado: fila.nombre_casado,
+    por_prefijo: fila.por_prefijo ? true : undefined,   // casó «Título» con «Título: subtítulo» (mismo año)
     url: `https://www.imdb.com/title/tt${String(fila.id).padStart(7, '0')}/`,
   };
 }
@@ -124,18 +133,31 @@ export function buscarEnImdb(titulo, { anio = null, tipos = null, limite = 10 } 
   const clave = claveTitulo(titulo);
   if (clave.length < 2) return [];
   const vistos = new Map();
-  for (const f of stmts.porClave.all(clave)) {
-    if (tipos && !tipos.includes(f.tipo)) continue;
-    if (!vistos.has(f.id)) vistos.set(f.id, f);   // un título casa a veces por varios «aka»: una vez basta
-  }
+  const recoger = (filas) => {
+    for (const f of filas) {
+      if (tipos && !tipos.includes(f.tipo)) continue;
+      if (!vistos.has(f.id)) vistos.set(f.id, f);   // un título casa a veces por varios «aka»: una vez basta
+    }
+  };
+  recoger(stmts.porClave.all(clave));
   const esSerie = (f) => f.tipo === 'tvSeries' || f.tipo === 'tvMiniSeries';
   const distancia = (f) => {
     if (!anio || !f.anio) return anio ? 5 : 0;
     if (esSerie(f) && f.anio <= anio && anio <= (f.anio_fin || f.anio + 30)) return 0;   // una temporada dentro
     return Math.abs(f.anio - anio);
   };
+  // Con año, ¿alguno casa por año? Si no, el título del fichero puede ser el de IMDb sin su subtítulo («Flight
+  // from Death» = «Flight from Death: The Quest for Immortality», 2003): se buscan los que EMPIEZAN así, pero solo
+  // se aceptan con el MISMO año (sin año, un prefijo casaría con demasiado).
+  const conAnio = () => [...vistos.values()].some((f) => f.anio && distancia(f) <= 1);
+  if (anio && !conAnio() && clave.split(' ').length >= 2) {
+    recoger(stmts.porPrefijo.all(`${clave} `, `${clave}!`).filter((f) => f.anio === anio).map((f) => ({ ...f, por_prefijo: 1 })));
+  }
+  // Un candidato SIN año no compite con los que casan por año (la serie «Hearts of Darkness» sin fecha frente al
+  // documental de 1991).
+  const hayFechados = conAnio();
   return [...vistos.values()]
-    .filter((f) => !anio || !f.anio || distancia(f) <= 1)
+    .filter((f) => !anio || (f.anio ? distancia(f) <= 1 : !hayFechados))
     .sort((a, b) => distancia(a) - distancia(b) || (b.votos || 0) - (a.votos || 0))
     .slice(0, limite)
     .map(fichaDe);
@@ -166,6 +188,8 @@ export function identificarAudiovisual(titulo, { anio = null } = {}) {
     const t = TIPO_SCOUT[c.tipo_imdb] || 'pelicula';
     return t !== 'serie' && c.generos.includes('Documentary') ? 'documental' : t;
   };
+  // Pedido con año y el primero no lo tiene: nada que lo confirme.
+  if (anio && !primero.anio) return { tipo: tipoDe(primero), documental: primero.generos.includes('Documentary'), ficha: primero, candidatos, seguro: false };
   let seguro = candidatos.length === 1;
   if (!seguro && anio && primero.anio === anio && (!segundo || segundo.anio !== anio)) seguro = true;
   if (!seguro && primero.votos >= 10 * Math.max(segundo?.votos || 0, 1) && primero.votos >= 1000) seguro = true;

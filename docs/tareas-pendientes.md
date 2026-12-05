@@ -37,8 +37,8 @@
       nueva («se elimina el zip») pasaría por `--expandir` + la anualidad por carpeta. Decidir si se retira esa vía.
 - [x] Película o documental contrastado con IMDb local (`scripts/etl-imdb.js` → `imdb.db`, `utils/buscador-imdb.js`,
       `scout·contrastarConImdb`). Probado con un volcado de juguete: FDR → documental 92 %, The Godfather → película.
-- [ ] Construir el `imdb.db` real cuando estén los volcados en `U:\_DUMPEDCATALOGS\Imdb` (falta title.basics):
-      `node scripts/etl-imdb.js` → copiarlo a la carpeta del Fichero del NAS.
+- [x] `imdb.db` construido en el PC (5-dic, 770 MB, 2,89 M títulos, 6,8 min): `Fichero\imdb.db`. Solo hace falta
+      copiarlo al Fichero del NAS si SCOUT llega a correr allí. Rehacerlo con volcados nuevos: `--desde-cero`.
 - [ ] El censo de M: en marcha se lanzó con el código v1: repetirlo con el actual para la sección de decisiones.
 - [ ] Que el vigilante MUESTRE el `scout.aviso` de la guía al ingerir (hoy solo queda escrito en `_guia.json`).
 - [ ] Seco: `node scripts/scout.js "M:\\" --fichero "U:\Fichero\fichero.db"` → revisar `logs/scout/informe-*.txt`.

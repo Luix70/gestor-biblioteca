@@ -627,7 +627,13 @@ function contrastarConImdb(tipoNombre, pesos, datos, indicios = []) {
   const tipo = r.tipo === 'corto' || r.tipo === 'especial' ? 'pelicula' : r.tipo;
   const resumen = `IMDb: «${f.titulo}»${f.anio ? ` (${f.anio})` : ''} ${f.tipo_imdb}${f.generos.length ? ` · ${f.generos.join(', ')}` : ''} · ${f.imdb}`;
   if (tipoNombre === 'serie' && tipo !== 'serie') {
-    return { pesos, datos, indicios: [...indicios, `${resumen} — homónimo, no cambia la serie`] };
+    // Capítulos numerados que IMDb tiene como UNA obra («Stanley_Kubricks_Boxes1…5» = «Stanley Kubrick's Boxes»,
+    // tvMovie documental de 2008): sigue siendo una serie de capítulos (así la ve el usuario), pero con los datos
+    // de IMDb en la guía si la identificación es segura; si no, solo como indicio.
+    if (!r.seguro) return { pesos, datos, indicios: [...indicios, `${resumen} — dudoso, no cambia la serie`] };
+    return { pesos, datos: { ...datos, imdb: f.imdb, imdb_tipo: f.tipo_imdb, titulo_imdb: f.titulo, anio: f.anio || datos.anio,
+      generos: f.generos.length ? f.generos : undefined, minutos: f.minutos, nota_imdb: f.nota, directores: f.directores,
+      documental: r.documental || undefined }, indicios: [...indicios, `${resumen} — en IMDb es una obra; aquí, en capítulos`] };
   }
   if (!r.seguro) {
     const otros = r.candidatos.slice(1, 4).map((c) => `${c.titulo}${c.anio ? ` (${c.anio})` : ''} ${c.tipo_imdb}`).join('; ');
