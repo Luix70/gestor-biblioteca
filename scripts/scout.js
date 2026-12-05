@@ -76,7 +76,7 @@ console.log(`   Clasifica dentro de ${path.join(RAIZ, CARPETA_SCOUT)}${CON_IA ? 
 if (EJECUTAR) for (const r of await recuperarRestos(RAIZ)) console.log(`   ↩️  Recolocado de una ejecución cortada: ${r}`);
 
 // ── 1-2. Recorrer y decidir (o reutilizar el guion del seco) ─────────────────────────────────────────────────
-const guion = abrirGuion('scout', { parametros: { raiz: RAIZ, maxUnidades: Number.isFinite(MAX_UNIDADES) ? MAX_UNIDADES : null, ia: CON_IA, docs: DOCS, av: AV, version: 2 } });
+const guion = abrirGuion('scout', { parametros: { raiz: RAIZ, maxUnidades: Number.isFinite(MAX_UNIDADES) ? MAX_UNIDADES : null, ia: CON_IA, docs: DOCS, av: AV, version: 2 }, maxEdadHoras: 48 });
 const plan = EJECUTAR ? await guion.leer() : null;
 let acciones = plan?.acciones || null;
 
