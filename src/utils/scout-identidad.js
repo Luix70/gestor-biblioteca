@@ -232,6 +232,50 @@ export function coleccionDeCarpeta(nombreCarpeta, nombres) {
   return { nombre: nombre.length <= 3 ? nombre : nombre[0].toUpperCase() + nombre.slice(1), por: dice ? 'nombre de la carpeta' : 'prefijo de los ficheros', conNombre };
 }
 
+// Coletillas que repiten muchos ficheros sin ser una serie: edición, formato, ripeador…
+const RE_COLETILLA_NO_SERIE = /^(\d+(st|nd|rd|th)?\s+)?(ed|edition|edicion|ebook|e book|pdf|epub|mobi|retail|scan|ocr|true|vol|volume|tomo|by|www|com|org|net)\b|\b(edition|edicion|ebook|pdf|epub|retail|ocr|com|org|net)$/;
+
+/**
+ * COLECCIÓN entre documentos SUELTOS del mismo nivel (usuario, 5-dic: seis PDF en la raíz «Woodworker's Guide to
+ * Carving Straight Talk for Today's Woodworker.PDF», «… to Joinery Straight Talk…», «Woodworking Machines Straight
+ * Talk…» → «ha fallado en identificarlos como una colección»). El nombre de la serie va como COLETILLA común al final
+ * (o, menos a menudo, delante): ≥ 2 palabras y ≥ 8 letras, en ≥ 3 ficheros, y no una coletilla de edición/formato.
+ * Devuelve [{ nombre, miembros:[nombre de fichero], por:'final'|'principio' }] (la frase más larga y con más
+ * ficheros primero; cada fichero en un solo grupo).
+ */
+export function coleccionesEntreSueltos(nombres) {
+  const trozos = (n) => sinExtension(n).replace(/[._]+/g, ' ').split(/\s+/).filter(Boolean);
+  const candidatas = new Map();   // «final|palabras normalizadas» → { por, k, ficheros:Set, ejemplo }
+  for (const n of nombres) {
+    const t = trozos(n);
+    const p = t.map((w) => palabrasDe(w).join(''));
+    for (let k = 2; k <= Math.min(8, t.length - 1); k++) {   // siempre queda al menos una palabra propia
+      for (const por of ['final', 'principio']) {
+        const sel = por === 'final' ? p.slice(-k) : p.slice(0, k);
+        if (sel.some((w) => !w)) continue;
+        const clave = `${por}|${sel.join(' ')}`;
+        if (!candidatas.has(clave)) candidatas.set(clave, { por, k, ficheros: new Set(), ejemplo: (por === 'final' ? t.slice(-k) : t.slice(0, k)).join(' ') });
+        candidatas.get(clave).ficheros.add(n);
+      }
+    }
+  }
+  const validas = [...candidatas.entries()]
+    .map(([clave, c]) => ({ ...c, frase: clave.split('|')[1] }))
+    .filter((c) => c.ficheros.size >= 3 && c.frase.replace(/[^a-z]/g, '').length >= 8 && !RE_COLETILLA_NO_SERIE.test(c.frase))
+    // Una frase de PRINCIPIO que acaba antes de « - » es casi siempre un AUTOR («Stephen King - …»), no una serie.
+    .filter((c) => c.por === 'final' || ![...c.ficheros].some((f) => new RegExp(`^${c.ejemplo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*[-–]`, 'i').test(sinExtension(f).replace(/[._]+/g, ' '))))
+    .sort((a, b) => b.k - a.k || b.ficheros.size - a.ficheros.size);
+  const usados = new Set();
+  const grupos = [];
+  for (const c of validas) {
+    const libres = [...c.ficheros].filter((f) => !usados.has(f));
+    if (libres.length < 3 || libres.length < c.ficheros.size * 0.75) continue;   // la frase larga ya repartió casi todo
+    libres.forEach((f) => usados.add(f));
+    grupos.push({ nombre: c.ejemplo.replace(/^[\s\-–,;:]+|[\s\-–,;:]+$/g, ''), miembros: libres, por: c.por });
+  }
+  return grupos;
+}
+
 /**
  * ¿La colección ya está en la biblioteca? Busca la colección de LIBROS por nombre (sin mayúsculas ni acentos) y
  * dice, de cada fichero de la carpeta, si ya está (por nombre de fichero o porque su título casa con el de un

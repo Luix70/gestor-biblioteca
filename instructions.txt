@@ -5538,4 +5538,10 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
       · «Stanley_Kubricks_Boxes1…5.avi», «…E01», «S01E02», «How.Earth.Made.Us.04…» → UNA serie (_SERIES/<título>);
       · «God.Made.the.English.1of3/2of3», «…cd1/cd2», «part1/part2» → UNA obra partida (documental o película);
     con sus subtítulos/notas. «Standing.In.The.Shadows.Of.Motown.2002…avi» a su lado sigue siendo su propia obra.
+    COLECCIÓN POR COLETILLA (5-dic, «Back to basics.Woodworking»): documentos que repiten la serie al FINAL (o al
+    principio) del nombre — «Woodworker's Guide to Carving Straight Talk for Today's Woodworker.PDF» ×6, «… For
+    Dummies» — son UNA colección (scout-identidad·coleccionesEntreSueltos: ≥3 ficheros, ≥2 palabras y ≥8 letras; no
+    cuentan «2nd Edition», «ebook», «pdf»… ni un autor delante de « - »). Sueltos en la raíz o en un cajón: una unidad
+    por colección en _EBOOKS/Inbox/<serie> con la guía perfil.coleccion; en una carpeta, si la comparten ≥80 % de
+    sus documentos, la carpeta entera es esa colección.
     PENDIENTE: TMDB para sinopsis/carteles; MusicBrainz/AcoustID para la música.

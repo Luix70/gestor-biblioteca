@@ -42,7 +42,7 @@ import { leerNota, RE_NOTA } from './nota-ripeo.js';
 import { tituloPorIniciales, leerCaratula } from './audio-identidad.js';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { tituloComunDeTomos, cotejarObraEnBiblioteca, identificarTirada, perfilDeTirada, coleccionDeCarpeta, cotejarColeccionEnBiblioteca, materiaDeCarpeta, numerosAAMM, cabeceraEnTexto } from './scout-identidad.js';
+import { tituloComunDeTomos, cotejarObraEnBiblioteca, identificarTirada, perfilDeTirada, coleccionDeCarpeta, coleccionesEntreSueltos, cotejarColeccionEnBiblioteca, materiaDeCarpeta, numerosAAMM, cabeceraEnTexto } from './scout-identidad.js';
 
 const execFileP = promisify(execFile);
 
@@ -828,7 +828,13 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
       // COLECCIÓN DE LIBROS («Collection osez/Osez - Le Bondage.pdf…»): al Inbox marcada como colección. Si ya existe
       // en la biblioteca, con su nombre canónico y diciendo qué libros son NUEVOS para ella; si no, la ingesta la crea
       // (usuario, 5-dic).
-      const col = coleccionDeCarpeta(n.nombre, nombresDocs);
+      // El nombre de la carpeta o un prefijo común; si no, la serie como coletilla común de casi todos los ficheros
+      // («Back to basics.Woodworking/… Straight Talk for Today's Woodworker.PDF» ×6).
+      let col = coleccionDeCarpeta(n.nombre, nombresDocs);
+      if (!col) {
+        const [g] = coleccionesEntreSueltos(nombresDocs);
+        if (g && g.miembros.length >= nombresDocs.length * 0.8) col = { nombre: g.nombre, por: `serie al ${g.por} del nombre de ${g.miembros.length} fichero(s)` };
+      }
       if (col) {
         const cotejo = await cotejarColeccionEnBiblioteca(db, col.nombre, nombresDocs);
         const nombreCol = cotejo?.nombre || col.nombre;
@@ -888,7 +894,29 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     }
     // Demasiado grande (o la raíz): cada documento suelto, con sus acompañantes del mismo nombre (la portada «X.jpg»
     // de «X.pdf», su «X.opf»…), es una unidad; y se baja a cada subcarpeta.
-    for (const grupo of gruposDeSueltos(n, docsPropios(n))) {
+    // Antes, las COLECCIONES entre los sueltos (la serie como coletilla común: «… Straight Talk for Today's
+    // Woodworker.PDF» ×6): una unidad por colección, con la guía perfil.coleccion y el cotejo con la biblioteca.
+    let sueltos = docsPropios(n);
+    for (const col of coleccionesEntreSueltos(sueltos.map((f) => f.n))) {
+      const miembros = new Set(col.miembros);
+      const grupos = gruposDeSueltos(n, sueltos.filter((f) => miembros.has(f.n)));
+      const ficheros = grupos.flat();
+      sueltos = sueltos.filter((f) => !miembros.has(f.n));
+      const nodoCol = { ...n, ficheros: n.ficheros.filter((f) => ficheros.includes(f.n)), hijos: [] };
+      const dc = pesosDocumentales(nodoCol);
+      const cotejo = await cotejarColeccionEnBiblioteca(db, col.nombre, col.miembros);
+      const nombreCol = cotejo?.nombre || col.nombre;
+      const indicios = [`${col.miembros.length} documentos sueltos con la serie «${nombreCol}» al ${col.por} del nombre`, ...dc.indicios];
+      indicios.push(cotejo ? `ya está en la biblioteca con ${cotejo.miembros} libro(s): trae ${cotejo.nuevos.length} NUEVO(S) y ${cotejo.ya_estan.length} que ya están`
+        : 'colección nueva: la creará la ingesta');
+      clasificar({ abs: n.abs, rel: n.rel, ficheros, motivo: 'colección de libros (sueltos)', n: col.miembros.length,
+        bytes: nodoCol.ficheros.reduce((s, f) => s + f.b, 0), muestra: col.miembros.slice(0, 6), nombreDestino: nombreCol },
+      { ...clasificacion({ ...dc.pesos, ebook: dc.pesos.ebook + 2 }, { indicios,
+        datos: { coleccion: nombreCol, en_biblioteca: cotejo ? { ...cotejo, ya_estan: cotejo.ya_estan.slice(0, 50), nuevos: cotejo.nuevos.slice(0, 50) } : undefined },
+        conclusion: `colección «${nombreCol}», ${col.miembros.length} libro(s)${cotejo ? '' : ' (nueva)'}`, via: 'inbox' }),
+      guia: { perfil: { coleccion: nombreCol } } });
+    }
+    for (const grupo of gruposDeSueltos(n, sueltos)) {
       const nodoGrupo = { ...n, rel: n.rel, ficheros: n.ficheros.filter((f) => grupo.includes(f.n)), hijos: [] };
       const dg = pesosDocumentales(nodoGrupo);
       const bytes = nodoGrupo.ficheros.reduce((s, f) => s + f.b, 0);
