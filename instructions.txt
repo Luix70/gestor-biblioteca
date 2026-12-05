@@ -5533,4 +5533,9 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
     «Varios», «Misc», «Otros», «Descargas», «Nueva carpeta», «Unsorted», «Temp», «Escritorio»… (con «_», «#» o números
     delante también) NUNCA es una unidad: se recorre como la raíz, a cualquier profundidad — cada fichero suelto se
     decide por su cuenta (vídeo → su obra, audio → por sus etiquetas…) y cada subcarpeta se visita (scout·esRaiz).
+    VÍDEOS SUELTOS DEL MISMO NIVEL (5-dic): una obra por fichero, SALVO los que comparten nombre hasta un número de
+    capítulo o parte (nombre-audiovisual·agruparVideosSueltos; el año no cuenta como número):
+      · «Stanley_Kubricks_Boxes1…5.avi», «…E01», «S01E02», «How.Earth.Made.Us.04…» → UNA serie (_SERIES/<título>);
+      · «God.Made.the.English.1of3/2of3», «…cd1/cd2», «part1/part2» → UNA obra partida (documental o película);
+    con sus subtítulos/notas. «Standing.In.The.Shadows.Of.Motown.2002…avi» a su lado sigue siendo su propia obra.
     PENDIENTE: TMDB para sinopsis/carteles; MusicBrainz/AcoustID para la música.

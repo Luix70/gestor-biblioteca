@@ -33,7 +33,7 @@ import { esLibroHtml } from './libro-html.js';
 import { listarComprimido } from './extraer-archivo.js';
 import { moverArbol, destinoLibre, huella } from './mover-arbol.js';
 import { NOMBRE_GUIA, leerGuia } from './guia-ingesta.js';
-import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMuestra } from './nombre-audiovisual.js';
+import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMuestra, agruparVideosSueltos } from './nombre-audiovisual.js';
 import { identificarAudiovisual } from './buscador-imdb.js';
 import { musicaOAudiolibro } from './musica-o-audiolibro.js';
 import { clasificarPorNombre } from './revista-por-nombre.js';
@@ -1101,8 +1101,34 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
       else { recoger({ ficheros: n.ficheros, hijos: [] }); }
       const c = clasificarCarpetaVideo({ nombre, rutaRel: n.rel, videos: todosVideos, otros });
       if (c.tipo === 'coleccion-videos' || (esRaiz(n) && videos.length)) {
-        // Varias obras sueltas en la misma carpeta (o vídeos en la raíz): cada una es una unidad.
-        for (const v of videos.filter((v) => !esMuestra(v.n))) {
+        // Varias obras sueltas en la misma carpeta (o vídeos en la raíz): cada una es una unidad… salvo los CAPÍTULOS
+        // de una serie («Stanley_Kubricks_Boxes1…5.avi») o las PARTES de una obra («God.Made.the.English.1of3/2of3»,
+        // «…cd1/cd2»), que viajan juntos en una unidad propia (usuario, 5-dic: «el primero por un lado y los 5 de
+        // Stanley_Kubricks_BoxesX por otro»).
+        const { grupos, solos } = agruparVideosSueltos(videos.filter((v) => !esMuestra(v.n)));
+        for (const g of grupos) {
+          const nombres = g.miembros.map((v) => v.n);
+          // Acompañantes (subtítulos .srt, .nfo…) que empiezan como alguno de los vídeos del grupo.
+          const bases = g.miembros.map((v) => path.parse(v.n).name.toLowerCase());
+          const acomp = n.ficheros.filter((f) => !nombres.includes(f.n) && !esVideoF(f)
+            && bases.some((b) => path.parse(f.n).name.toLowerCase().startsWith(b))).map((f) => f.n);
+          const p = parsearNombreAudiovisual(g.miembros[0].n.replace(RE_PRIMERA_PARTIDA, ''));
+          // «Capitalism A Love Story DOCU»: la etiqueta de género del ripeo no es parte del título.
+          const titulo = (parsearNombreAudiovisual(g.titulo).titulo || p.titulo || g.titulo).replace(/\s+(docu|documental|documentary|doc)$/i, '').trim();
+          const pistas = pistasDeClase(`${n.rel} ${nombres.join(' ')}`);
+          const tipo = g.partes ? (pistas.includes('documental') ? 'documental' : 'pelicula') : 'serie';
+          const pesos = g.partes ? pesosVideo({ tipo, calidad: p.calidad }) : { serie: 0.9, documental: 0.1 };
+          const rango = `${g.numeros[0]}–${g.numeros[g.numeros.length - 1]}`;
+          const indicios = [g.partes ? `${nombres.length} partes de una misma obra (${rango})` : `${nombres.length} capítulos numerados (${rango}) con el mismo nombre`,
+            ...pistas.map((x) => `pista «${x}» en el nombre`)];
+          const datosNombre = { titulo, anio: p.anio, calidad: p.calidad, idiomas: p.idiomas, [g.partes ? 'partes' : 'capitulos']: g.numeros };
+          const im = contrastarConImdb(tipo, pesos, datosNombre, indicios);
+          clasificar({ abs: n.abs, rel: n.rel, ficheros: [...nombres, ...acomp], motivo: g.partes ? 'obra en partes (sueltas)' : 'capítulos sueltos de una serie',
+            n: nombres.length, bytes: g.miembros.reduce((s, v) => s + (v.b || 0), 0), muestra: nombres.slice(0, 4),
+            nombreDestino: g.partes ? undefined : nombreSeguro(im.datos.titulo) },
+          clasificacion(im.pesos, { indicios: im.indicios, datos: im.datos, conclusion: g.partes ? tituloConAnio(im.datos) : `${im.datos.titulo} (${nombres.length} capítulos)` }));
+        }
+        for (const v of solos) {
           const nombreVideo = v.n.replace(RE_PRIMERA_PARTIDA, '');
           const p = parsearNombreAudiovisual(nombreVideo);
           const pistas = pistasDeClase(`${n.rel} ${nombreVideo}`);

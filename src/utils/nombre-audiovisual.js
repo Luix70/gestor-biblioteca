@@ -250,3 +250,74 @@ export function clasificarCarpetaAudio({ nombre, audios = [] }) {
     señales: m ? ['nombre «Artista - Álbum»'] : [],
   };
 }
+
+// ── Vídeos sueltos del mismo nivel: ¿capítulos de una serie, partes de una obra, u obras distintas? ─────────────
+// Usuario, 5-dic: en «SIN CLASIFICAR» conviven «Standing.In.The.Shadows.Of.Motown.2002.DVDRip…avi» (un documental) y
+// «Stanley_Kubricks_Boxes1.avi … Boxes5.avi» (una serie documental): «no deben clasificarse juntas: el primero por
+// un lado y los 5 de Stanley_Kubricks_BoxesX por otro».
+//
+// La CLAVE de un vídeo es su nombre hasta el número de capítulo/parte: «Boxes1» → «stanley kubricks boxes»,
+// «God.Made.the.English.1of3» → «god made the english», «…S01E02…» → lo de antes. El AÑO no cuenta como número
+// (Alien.1979 y Alien.1986 son dos películas). Dos o más vídeos con la misma clave y números distintos = un grupo:
+//   · marcas de PARTE (1of3, cd1/cd2, part1, disc 2) → UNA obra partida (documental o película);
+//   · el resto (Boxes1…5, E01, 1x02, S01E03, «04.Fire») → una SERIE de capítulos.
+// Lo que no se agrupa se queda solo (una obra por fichero, como siempre).
+
+const RE_MARCA_PARTE = /^(?:cd|dis[ck]o?|part[e]?|pt)$/i;
+
+/** Clave y número de un nombre de vídeo, o null si no lleva número de capítulo/parte. */
+export function capituloDeNombre(nombreFichero) {
+  const base = path.parse(String(nombreFichero || '')).name.replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const patrones = [
+    // S01E02 / 1x02
+    { re: /(?:^|[\s-])s(\d{1,2})\s?e(\d{1,3})(?=$|[\s-])/i, num: (m) => Number(m[1]) * 1000 + Number(m[2]), parte: false },
+    { re: /(?:^|[\s-])(\d{1,2})x(\d{2,3})(?=$|[\s-])/i, num: (m) => Number(m[1]) * 1000 + Number(m[2]), parte: false },
+    // 1of3 / 1 of 3 (partes de una obra)
+    { re: /(?:^|[\s-])(?:part\s?)?(\d{1,2})\s?of\s?\d{1,2}(?=$|[\s-])/i, num: (m) => Number(m[1]), parte: true },
+    // cd1 / CD 2 / part1 / Parte 2 / disc 1 / pt2
+    { re: /(?:^|[\s-])(cd|dis[ck]o?|part[e]?|pt)\s?(\d{1,2})(?=$|[\s-(])/i, num: (m) => Number(m[2]), parte: true },
+    // Episode 04 / Ep 4 / E04 / Capitulo 3 / Chapter 2 / Vol 3
+    { re: /(?:^|[\s-])(?:episode|episodio|ep|e|cap(?:itulo|ítulo)?|chapter|vol(?:ume)?)\s?(\d{1,3})(?=$|[\s-])/i, num: (m) => Number(m[1]), parte: false },
+    // «How Earth Made Us 04 Fire»: un número suelto de 1-3 cifras tras el título (no un año)
+    { re: /(?:^|[\s-])(\d{1,3})(?=$|[\s-])/, num: (m) => Number(m[1]), parte: false },
+    // «Stanley Kubricks Boxes1»: cifras pegadas al final de la última palabra
+    { re: /(?<=[a-z])(\d{1,3})$/i, num: (m) => Number(m[1]), parte: false },
+  ];
+  for (const { re, num, parte } of patrones) {
+    const m = base.match(re);
+    if (!m) continue;
+    const titulo = base.slice(0, m.index).replace(/[\s-]+$/, '').trim();
+    const clave = claveTexto(titulo).replace(/\b(19|20)\d{2}\b/g, ' ').replace(/\s+/g, ' ').trim();
+    if ((clave.match(/[a-z]/g) || []).length < 4) continue;   // «04.avi», «E01.mkv»: sin título no hay grupo
+    return { clave, titulo, numero: num(m), parte: parte && RE_MARCA_PARTE.test(m[1] || '') || /of\s?\d/i.test(m[0]) };
+  }
+  return null;
+}
+
+/**
+ * Agrupa vídeos sueltos del mismo nivel. `videos` = [{ n, b }]. Devuelve
+ *   { grupos: [{ titulo, miembros:[{n,b}], numeros:number[], partes:boolean }], solos: [{n,b}] }
+ */
+export function agruparVideosSueltos(videos) {
+  const porClave = new Map();
+  for (const v of videos) {
+    const c = capituloDeNombre(v.n);
+    if (!c) continue;
+    if (!porClave.has(c.clave)) porClave.set(c.clave, []);
+    porClave.get(c.clave).push({ v, c });
+  }
+  const enGrupo = new Set();
+  const grupos = [];
+  for (const lista of porClave.values()) {
+    const numeros = [...new Set(lista.map((x) => x.c.numero))];
+    if (lista.length < 2 || numeros.length < 2) continue;   // un solo número: copias o una obra, no un grupo
+    lista.forEach((x) => enGrupo.add(x.v.n));
+    grupos.push({
+      titulo: lista[0].c.titulo,
+      miembros: lista.map((x) => x.v).sort((a, b) => a.n.localeCompare(b.n, 'es', { numeric: true })),
+      numeros: numeros.sort((a, b) => a - b),
+      partes: lista.some((x) => x.c.parte),
+    });
+  }
+  return { grupos, solos: videos.filter((v) => !enGrupo.has(v.n)) };
+}
