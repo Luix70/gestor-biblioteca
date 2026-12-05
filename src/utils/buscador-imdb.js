@@ -1,0 +1,180 @@
+/**
+ * CONSULTAS al índice local de IMDb (`imdb.db`, lo construye scripts/etl-imdb.js con los volcados públicos de
+ * datasets.imdbws.com — uso personal, no comercial).
+ *
+ * Para qué: SCOUT (y mañana la videoteca) adivina por el NOMBRE si una carpeta es película, documental o serie
+ * («FDR.A.Presidency.Revealed.2005.1of2.mkv» salía película 72 % / documental 28 %). IMDb lo SABE: el título de
+ * 2005 «FDR: A Presidency Revealed» es un tvMovie con género Documentary. Sin red, sin IA, en milisegundos.
+ *
+ *   buscarEnImdb(titulo, {anio, tipos, limite})  → candidatos ordenados (título exacto en cualquier idioma, año, votos)
+ *   identificarAudiovisual(titulo, {anio})       → { tipo: pelicula|documental|serie|corto…, documental, ficha, seguro } o null
+ *   claveTitulo(texto)                            → la clave de comparación (la usa también el ETL: UNA sola regla)
+ *
+ * Solo lectura y síncrono (better-sqlite3), todas las consultas por índice. Sin `imdb.db`, `disponible()` es false
+ * y todo devuelve vacío/null — nunca rompe a quien llama.
+ * Ruta: PATH_IMDB, o `imdb.db` junto a fichero.db (PATH_FICHERO).
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import Database from 'better-sqlite3';
+
+const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+/** Dónde está (o se construye) imdb.db. */
+export function rutaImdb() {
+  const v = process.env.PATH_IMDB;
+  if (v && v.trim()) return path.isAbsolute(v) ? v : path.resolve(RAIZ, v);
+  const f = process.env.PATH_FICHERO;
+  const base = f && path.isAbsolute(f) ? f : path.resolve(RAIZ, f || 'Fichero');
+  return path.join(/\.db$/i.test(base) ? path.dirname(base) : base, 'imdb.db');
+}
+
+// Artículos iniciales que no distinguen («The Matrix» = «Matrix»), en los idiomas habituales de los ripeos.
+const ARTICULOS = new Set(['the', 'a', 'an', 'el', 'la', 'los', 'las', 'le', 'les', 'l', 'il', 'lo', 'gli', 'i',
+  'der', 'die', 'das', 'de', 'het', 'o', 'os', 'as', 'un', 'una', 'une']);
+
+/**
+ * Clave de comparación de un título: minúsculas, sin tildes, «&» = «and», solo letras y cifras separadas por un
+ * espacio, sin artículo inicial. «FDR: A Presidency Revealed» y «FDR.A.Presidency.Revealed» dan la misma.
+ */
+export function claveTitulo(texto) {
+  const palabras = String(texto || '')
+    .toLowerCase()
+    .normalize('NFD').replace(new RegExp('[̀-ͯ]', 'g'), '')
+    .replace(/&/g, ' and ')
+    .replace(/['’]/g, '')
+    .match(/[\p{L}\p{N}]+/gu) || [];
+  if (palabras.length > 1 && ARTICULOS.has(palabras[0])) palabras.shift();
+  return palabras.join(' ');
+}
+
+let db = null, intentado = false;
+const stmts = {};
+
+function abrir() {
+  if (intentado) return db;
+  intentado = true;
+  const ruta = rutaImdb();
+  if (!fs.existsSync(ruta)) return null;
+  try {
+    db = new Database(ruta, { readonly: true, fileMustExist: true });
+    // Todos los títulos cuyo nombre (original, principal o cualquier «aka») tiene esa clave.
+    stmts.porClave = db.prepare(`
+      SELECT t.*, n.titulo AS nombre_casado, n.region
+        FROM nombres n JOIN titulos t ON t.id = n.id
+       WHERE n.clave = ?
+       LIMIT 400`);
+    stmts.persona = db.prepare('SELECT nombre FROM personas WHERE id = ?');
+    stmts.meta = db.prepare('SELECT v FROM meta WHERE k = ?');
+  } catch (e) {
+    console.warn(`   [imdb] no se pudo abrir ${ruta}: ${e.message}`);
+    db = null;
+  }
+  return db;
+}
+
+/** ¿Está construido el índice? */
+export function disponible() {
+  return !!abrir();
+}
+
+/** Cierra la conexión (tests y scripts que la reabren). */
+export function cerrarImdb() {
+  try { db?.close(); } catch { /* ya cerrada */ }
+  db = null; intentado = false;
+  for (const k of Object.keys(stmts)) delete stmts[k];
+}
+
+/** La ficha en forma cómoda: géneros como lista, directores por nombre, enlace a IMDb. */
+function fichaDe(fila) {
+  const generos = fila.generos ? fila.generos.split(',') : [];
+  const directores = (fila.directores || '').split(',').filter(Boolean)
+    .map((id) => stmts.persona.get(Number(id))?.nombre)
+    .filter(Boolean);
+  return {
+    imdb: `tt${String(fila.id).padStart(7, '0')}`,
+    tipo_imdb: fila.tipo,
+    titulo: fila.titulo,
+    titulo_original: fila.original && fila.original !== fila.titulo ? fila.original : undefined,
+    anio: fila.anio || null,
+    anio_fin: fila.anio_fin || undefined,
+    minutos: fila.minutos || undefined,
+    generos,
+    nota: fila.nota ?? undefined,
+    votos: fila.votos || 0,
+    temporadas: fila.temporadas || undefined,
+    episodios: fila.episodios || undefined,
+    directores: directores.length ? directores : undefined,
+    adulto: fila.adulto ? true : undefined,
+    nombre_casado: fila.nombre_casado,
+    url: `https://www.imdb.com/title/tt${String(fila.id).padStart(7, '0')}/`,
+  };
+}
+
+/**
+ * Títulos de IMDb que se llaman EXACTAMENTE así (en cualquier idioma/región), mejor primero:
+ * año igual > año ±1 > sin año pedido; a igualdad, más votos (la obra conocida antes que el homónimo oscuro).
+ * Con `anio`, los que distan más de 1 año se descartan (salvo series: su año es el de inicio).
+ * @param {string} titulo
+ * @param {{anio?:number, tipos?:string[], limite?:number}} [op]
+ */
+export function buscarEnImdb(titulo, { anio = null, tipos = null, limite = 10 } = {}) {
+  if (!abrir()) return [];
+  const clave = claveTitulo(titulo);
+  if (clave.length < 2) return [];
+  const vistos = new Map();
+  for (const f of stmts.porClave.all(clave)) {
+    if (tipos && !tipos.includes(f.tipo)) continue;
+    if (!vistos.has(f.id)) vistos.set(f.id, f);   // un título casa a veces por varios «aka»: una vez basta
+  }
+  const esSerie = (f) => f.tipo === 'tvSeries' || f.tipo === 'tvMiniSeries';
+  const distancia = (f) => {
+    if (!anio || !f.anio) return anio ? 5 : 0;
+    if (esSerie(f) && f.anio <= anio && anio <= (f.anio_fin || f.anio + 30)) return 0;   // una temporada dentro
+    return Math.abs(f.anio - anio);
+  };
+  return [...vistos.values()]
+    .filter((f) => !anio || !f.anio || distancia(f) <= 1)
+    .sort((a, b) => distancia(a) - distancia(b) || (b.votos || 0) - (a.votos || 0))
+    .slice(0, limite)
+    .map(fichaDe);
+}
+
+// Tipo de IMDb → tipo de SCOUT. El género Documentary manda sobre el formato (un tvMovie documental es documental).
+const TIPO_SCOUT = {
+  movie: 'pelicula', tvMovie: 'pelicula', video: 'pelicula',
+  short: 'corto', tvShort: 'corto',
+  tvSeries: 'serie', tvMiniSeries: 'serie',
+  tvSpecial: 'especial',
+};
+
+/**
+ * ¿Qué es esta obra audiovisual según IMDb? Devuelve
+ *   { tipo:'documental'|'pelicula'|'serie'|'corto'|'especial', ficha, candidatos, seguro }
+ * o null si IMDb no la conoce. `seguro` = un solo candidato, o el primero con el año exacto y muchos más votos que
+ * el segundo (los homónimos existen: «Legion» hay decenas). Sin año y con varios candidatos de TIPOS distintos,
+ * no es seguro.
+ */
+export function identificarAudiovisual(titulo, { anio = null } = {}) {
+  const candidatos = buscarEnImdb(titulo, { anio, limite: 5 });
+  if (!candidatos.length) return null;
+  const [primero, segundo] = candidatos;
+  // Una serie de documentales sigue siendo una SERIE (va unida a _SERIES; usuario, 5-dic, «faith_01…06»): el género
+  // solo convierte en documental lo que es una obra suelta (película, tvMovie, especial, corto).
+  const tipoDe = (c) => {
+    const t = TIPO_SCOUT[c.tipo_imdb] || 'pelicula';
+    return t !== 'serie' && c.generos.includes('Documentary') ? 'documental' : t;
+  };
+  let seguro = candidatos.length === 1;
+  if (!seguro && anio && primero.anio === anio && (!segundo || segundo.anio !== anio)) seguro = true;
+  if (!seguro && primero.votos >= 10 * Math.max(segundo?.votos || 0, 1) && primero.votos >= 1000) seguro = true;
+  if (!seguro && candidatos.every((c) => tipoDe(c) === tipoDe(primero))) seguro = true;   // todos dicen lo mismo
+  return { tipo: tipoDe(primero), documental: primero.generos.includes('Documentary'), ficha: primero, candidatos, seguro };
+}
+
+/** Fecha de los volcados con que se construyó (meta del ETL), o null. */
+export function fechaVolcado() {
+  if (!abrir()) return null;
+  return stmts.meta.get('fecha_volcado')?.v || null;
+}

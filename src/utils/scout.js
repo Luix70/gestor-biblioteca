@@ -34,6 +34,7 @@ import { listarComprimido } from './extraer-archivo.js';
 import { moverArbol, destinoLibre, huella } from './mover-arbol.js';
 import { NOMBRE_GUIA, leerGuia } from './guia-ingesta.js';
 import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMuestra } from './nombre-audiovisual.js';
+import { identificarAudiovisual } from './buscador-imdb.js';
 import { musicaOAudiolibro } from './musica-o-audiolibro.js';
 import { clasificarPorNombre } from './revista-por-nombre.js';
 import { primeraParte, partesDe, multiparteIncompleto, RE_DESCARGA_INCOMPLETA } from './scout-expandir.js';
@@ -592,6 +593,57 @@ function pesosVideo(c) {
 }
 
 /**
+ * CONTRASTE CON IMDb (fase 2, índice local imdb.db de scripts/etl-imdb.js). El nombre solo sugiere película /
+ * documental / serie; IMDb lo SABE (tipo + género Documentary). Usuario, 5-dic, sobre «FDR.A.Presidency.Revealed
+ * .2005.1of2» (película 72 %): «cualquiera se da cuenta de que es un documental».
+ *   - Identificación SEGURA (un candidato, o año exacto, o todos los candidatos dicen lo mismo) → el tipo de IMDb
+ *     manda, y los datos (título oficial, año, géneros, duración, nota, directores, enlace) van a la guía.
+ *   - Dudosa (homónimos de tipos distintos) → solo un empujón hacia el primero y los candidatos como indicio.
+ *   - Una SERIE por numeración de episodios no se vuelve película porque un homónimo lo sea: solo se enriquece.
+ * Sin imdb.db (aún no construido, o en el NAS sin copiar) no hace nada.
+ * Devuelve { pesos, datos, indicios } (los mismos si no hay nada que añadir).
+ */
+const TIPOS_CON_IMDB = new Set(['pelicula', 'documental', 'serie']);
+function contrastarConImdb(tipoNombre, pesos, datos, indicios = []) {
+  if (!TIPOS_CON_IMDB.has(tipoNombre) || !datos?.titulo) return { pesos, datos, indicios };
+  let r = null;
+  try { r = identificarAudiovisual(datos.titulo, { anio: datos.anio || null }); } catch { r = null; }
+  if (!r) return { pesos, datos, indicios };
+  const f = r.ficha;
+  // corto/especial de IMDb se archivan como película (no hay categoría propia); el género Documentary ya los hizo documental.
+  const tipo = r.tipo === 'corto' || r.tipo === 'especial' ? 'pelicula' : r.tipo;
+  const resumen = `IMDb: «${f.titulo}»${f.anio ? ` (${f.anio})` : ''} ${f.tipo_imdb}${f.generos.length ? ` · ${f.generos.join(', ')}` : ''} · ${f.imdb}`;
+  if (tipoNombre === 'serie' && tipo !== 'serie') {
+    return { pesos, datos, indicios: [...indicios, `${resumen} — homónimo, no cambia la serie`] };
+  }
+  if (!r.seguro) {
+    const otros = r.candidatos.slice(1, 4).map((c) => `${c.titulo}${c.anio ? ` (${c.anio})` : ''} ${c.tipo_imdb}`).join('; ');
+    const empujado = { ...pesos, [tipo]: (pesos[tipo] || 0) + 0.15 };
+    return { pesos: empujado, datos, indicios: [...indicios, `${resumen} — DUDOSO, otros: ${otros}`] };
+  }
+  const nuevos = tipo === 'documental' ? { documental: 0.92, pelicula: 0.08 }
+    : tipo === 'serie' ? { serie: 0.92, documental: 0.08 }
+      : { pelicula: 0.9, documental: 0.1 };
+  const datosImdb = {
+    ...datos,
+    titulo: f.titulo,
+    titulo_original: f.titulo_original,
+    anio: f.anio || datos.anio,
+    imdb: f.imdb,
+    imdb_tipo: f.tipo_imdb,
+    generos: f.generos.length ? f.generos : undefined,
+    minutos: f.minutos,
+    nota_imdb: f.nota,
+    votos_imdb: f.votos || undefined,
+    directores: f.directores,
+    serie_documental: tipo === 'serie' && r.documental ? true : undefined,
+    temporadas: f.temporadas,
+    episodios_imdb: f.episodios,
+  };
+  return { pesos: nuevos, datos: datosImdb, indicios: [...indicios, resumen] };
+}
+
+/**
  * Decide qué hacer con cada parte del árbol. Devuelve la lista de ACCIONES:
  *   { tipo:'clasificar'|'dejar', abs, rel, ficheros?:string[], motivo, n, bytes, muestra?, señales?, cat? }
  * `cat` = la clasificación (tipo de categoría, bandeja, confianza, candidatos, indicios, datos, conclusión).
@@ -1046,10 +1098,11 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
             : pistas.includes('documental') ? 'documental' : pistas.includes('tutorial') ? 'tutorial' : 'pelicula';
           const base = path.parse(v.n).name.toLowerCase();
           const acomp = n.ficheros.filter((f) => f.n !== v.n && path.parse(f.n).name.toLowerCase().startsWith(base)).map((f) => f.n);
-          const datos = { titulo: p.titulo || v.n, anio: p.anio, tres_d: p.tres_d || undefined, calidad: p.calidad, idiomas: p.idiomas };
+          const datosNombre = { titulo: p.titulo || v.n, anio: p.anio, tres_d: p.tres_d || undefined, calidad: p.calidad, idiomas: p.idiomas };
+          const im = contrastarConImdb(tipo, pesosVideo({ tipo, calidad: p.calidad, confianza: pistas.length ? 'media' : 'baja' }), datosNombre,
+            pistas.length ? pistas.map((x) => `pista «${x}» en el nombre`) : ['sin pistas en el nombre']);
           clasificar({ abs: n.abs, rel: n.rel, ficheros: [v.n, ...acomp], motivo: 'vídeo suelto', n: 1, bytes: v.b },
-            clasificacion(pesosVideo({ tipo, calidad: p.calidad, confianza: pistas.length ? 'media' : 'baja' }),
-              { indicios: pistas.length ? pistas.map((x) => `pista «${x}» en el nombre`) : ['sin pistas en el nombre'], datos, conclusion: tituloConAnio(datos) }));
+            clasificacion(im.pesos, { indicios: im.indicios, datos: im.datos, conclusion: tituloConAnio(im.datos) }));
         }
         await audiosSueltosDeLaRaiz(n);
         for (const h of n.hijos) await visitar(h);
@@ -1065,8 +1118,9 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
             { indicios: [...(señales || []), 'clases universitarias/conferencias (nombre o ruta)'], datos, conclusion: tituloConAnio(datos) }));
         return;
       }
+      const im = contrastarConImdb(c.tipo, pesosVideo(c), datos, señales || []);
       clasificar({ abs: n.abs, rel: n.rel, motivo: c.tipo, n: todosVideos.length, bytes: n.tot.bytes },
-        clasificacion(pesosVideo(c), { indicios: señales || [], datos, conclusion: tituloConAnio(datos) }));
+        clasificacion(im.pesos, { indicios: im.indicios, datos: im.datos, conclusion: tituloConAnio(im.datos) }));
       return;
     }
     // El audio suelto de la RAÍZ: a _INDEFINIDOS, uno a uno.
@@ -1257,7 +1311,8 @@ const OCULTA = '.scout-';
 const existe = (p) => fs.access(p).then(() => true, () => false);
 
 /** Nombre de carpeta seguro en Windows y Linux. */
-const nombreSeguro = (s) => String(s || 'sin nombre').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '').trim().slice(0, 150) || 'sin nombre';
+// «Título: subtítulo» → «Título - subtítulo» (los dos puntos no valen en Windows y «FDR_ A…» se lee mal).
+const nombreSeguro = (s) => String(s || 'sin nombre').replace(/\s*:\s+/g, ' - ').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '').trim().slice(0, 150) || 'sin nombre';
 
 /**
  * Dónde va una unidad dentro de SCOUT/:

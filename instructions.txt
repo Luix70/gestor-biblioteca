@@ -5515,5 +5515,18 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
     comprimido ilegible, RAR por volúmenes incompleto, comprimidos anidados, nombres con ISBN, con la codificación rota
     o personales, duplicados probables, índices alfabéticos A-Z, carpetas vacías/guiadas/profundas…), cada una con su
     número, tamaño, ejemplos y cómo la trata SCOUT hoy; más el volumen por extensión y un inventario JSONL.
-    PENDIENTE (fase 2): volcado IMDb (datasets.imdbws.com) → imdb.db offline para confirmar película/documental,
-    año y 3D (Beowulf 3D → la de 2007); TMDB para sinopsis/carteles; MusicBrainz/AcoustID para la música.
+    IMDb LOCAL (5-dic, fase 2): el nombre solo SUGIERE película/documental/serie; IMDb lo sabe. Se baja el volcado
+    público (https://datasets.imdbws.com, uso personal no comercial: title.basics IMPRESCINDIBLE; title.ratings,
+    title.episode, title.akas, title.crew y name.basics opcionales) a U:\_DUMPEDCATALOGS\Imdb y se construye UNA vez:
+        node scripts/etl-imdb.js [--origen U:\_DUMPEDCATALOGS\Imdb] [--destino <ruta>\imdb.db] [--desde-cero]
+    → imdb.db junto a fichero.db (PATH_IMDB lo cambia). Reanuda por fases; se construye en imdb.db.tmp y se renombra
+    al acabar. Guarda todo menos episodios y videojuegos (los episodios solo se cuentan por serie), con los títulos en
+    cada idioma (El Padrino → The Godfather), nota, votos, géneros, duración y directores. Derivado: no va en git ni en
+    el despliegue; para que SCOUT lo use en el NAS, cópialo a la carpeta del Fichero del NAS.
+    SCOUT lo consulta (utils/buscador-imdb.js, sin red ni IA) para cada película/documental/serie: identificación
+    SEGURA (un candidato, año exacto, o todos dicen lo mismo) → manda el tipo de IMDb (género Documentary = documental;
+    una serie de documentales sigue siendo SERIE) y la guía lleva título oficial, año, géneros, minutos, nota,
+    directores y el enlace tt…; con homónimos de tipos distintos solo empuja y lista los candidatos. Una serie por
+    numeración de episodios no se vuelve película por un homónimo. Sin imdb.db todo sigue como antes.
+    «Título: subtítulo» da carpeta «Título - subtítulo».
+    PENDIENTE: TMDB para sinopsis/carteles; MusicBrainz/AcoustID para la música.

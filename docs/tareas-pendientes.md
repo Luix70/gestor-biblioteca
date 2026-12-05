@@ -35,13 +35,16 @@
 - [ ] Probar `--expandir` con un 7z partido real («We Are Legion (1080p HD).m4v.7z.001…») sobre una copia.
 - [ ] La anualidad en comprimido (d1fe0siga4h) aún guarda el original en SCOUT/_COMPRIMIDOS_EXPANDIDOS: con la regla
       nueva («se elimina el zip») pasaría por `--expandir` + la anualidad por carpeta. Decidir si se retira esa vía.
-- [ ] Película o documental: contrastar con IMDb (title.basics: géneros «Documentary», tvMovie/tvMiniSeries) en la fase 2.
+- [x] Película o documental contrastado con IMDb local (`scripts/etl-imdb.js` → `imdb.db`, `utils/buscador-imdb.js`,
+      `scout·contrastarConImdb`). Probado con un volcado de juguete: FDR → documental 92 %, The Godfather → película.
+- [ ] Construir el `imdb.db` real cuando estén los volcados en `U:\_DUMPEDCATALOGS\Imdb` (falta title.basics):
+      `node scripts/etl-imdb.js` → copiarlo a la carpeta del Fichero del NAS.
 - [ ] El censo de M: en marcha se lanzó con el código v1: repetirlo con el actual para la sección de decisiones.
 - [ ] Que el vigilante MUESTRE el `scout.aviso` de la guía al ingerir (hoy solo queda escrito en `_guia.json`).
 - [ ] Seco: `node scripts/scout.js "M:\\" --fichero "U:\Fichero\fichero.db"` → revisar `logs/scout/informe-*.txt`.
 - [ ] `--ejecutar` (todo queda en `M:\SCOUT\<categoría>`; deshacer con `--deshacer <diario>`).
 - [ ] Más adelante: llevar `SCOUT/_EBOOKS|_REVISTAS|_COMICS|_AUDIOLIBROS/Inbox` al Inbox y `…/PreProceso` a PreProceso.
-- Fase 2 pendiente: volcado de IMDb → `imdb.db` (película/documental/año/3D), TMDB, MusicBrainz.
+- Fase 2: IMDb hecho (ver arriba); pendientes TMDB (sinopsis/carteles) y MusicBrainz.
 
 ### 0.53 «null» escrito como texto en las fichas (1-dic) — en el NAS (borra entidades basura, no libros)
 Algunos modelos de IA responden "null"/"None"/"N/A" como texto: rechazo por esquema con `año_edicion`, y una editorial
