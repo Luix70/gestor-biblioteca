@@ -10,6 +10,10 @@
  *   node scripts/scout.js "<ruta a explorar>" [opciones]
  *   node scripts/scout.js "<ruta a explorar>" [opciones] --ejecutar
  *   node scripts/scout.js --deshacer logs/scout/movimientos-<fecha>.jsonl [--ejecutar]
+ *   node scripts/scout.js "<ruta>" --expandir [--ejecutar]   FASE PREVIA: abre los comprimidos (RAR por volúmenes, zip,
+ *                         7z partido en .001…) cada uno en su carpeta, recursivamente, y BORRA el comprimido tras
+ *                         verificar (no se quieren duplicados). No abre cómics, ISO, software ni láminas. Después, el
+ *                         SCOUT normal clasifica el árbol ya legible.
  *
  * Opciones:
  *   --max-unidades <N>    tope de unidades a clasificar en una ejecución (sin tope por defecto)
@@ -54,6 +58,7 @@ const GB = (b) => `${(b / 1024 ** 3).toFixed(b >= 10 * 1024 ** 3 ? 0 : 1)} GB`;
 const sello = new Date().toISOString().slice(0, 16).replace('T', ' ').replace(':', 'h');
 
 if (opcion('--deshacer')) { await deshacer(opcion('--deshacer')); process.exit(0); }
+if (bandera('--expandir')) { await expandirTodo(posicionales[0] ? path.resolve(posicionales[0]) : null); process.exit(0); }
 
 const RAIZ = posicionales[0] ? path.resolve(posicionales[0]) : null;
 if (!RAIZ || !(await fs.stat(RAIZ).catch(() => null))?.isDirectory()) {
@@ -118,9 +123,9 @@ for (const a of aplicables) {
   p3.paso(a.rel || path.basename(a.abs));
   try {
     if (!(await sigueComoEnSeco(a))) { saltadas++; p3.nota(`   ⏭  ha cambiado desde el seco, no se toca: ${a.rel}`); continue; }
-    const { destino, original_en } = await aplicarAccion(a, { raiz: RAIZ });
+    const { destino, original_en, juntados } = await aplicarAccion(a, { raiz: RAIZ });
     hechas++;
-    await fs.appendFile(diario, JSON.stringify({ fecha: new Date(), categoria: a.cat.tipo, bandeja: a.cat.via, origen: a.abs, ficheros: a.ficheros, destino, original_en }) + '\n');
+    await fs.appendFile(diario, JSON.stringify({ fecha: new Date(), categoria: a.cat.tipo, bandeja: a.cat.via, origen: a.abs, ficheros: a.ficheros, destino, original_en, juntados }) + '\n');
   } catch (e) {
     fallidas++;
     p3.nota(`   ❌ ${a.rel}: ${e.message}`);
@@ -246,6 +251,82 @@ function textoInforme(lista) {
  * Deshace una ejecución a partir de su diario: cada destino vuelve a su origen (la carpeta, o los ficheros a su
  * carpeta). Seco por defecto. Si el origen ya está ocupado, se deja con otro nombre libre al lado (nunca se pisa).
  */
+/**
+ * FASE PREVIA «--expandir» (usuario, 5-dic): lo que no se puede saber sin abrirlo se abre. Cada comprimido en su
+ * carpeta, recursivamente (lo que sale de uno se mira en la vuelta siguiente), y el comprimido se BORRA tras verificar.
+ * Los multiparte incompletos y los que el extractor da por cortados van a SCOUT/_INCOMPLETOS/<nombre>/. En seco solo
+ * informa de la primera vuelta (lo anidado no se ve sin abrir).
+ */
+async function expandirTodo(raiz) {
+  if (!raiz || !(await fs.stat(raiz).catch(() => null))?.isDirectory()) {
+    console.log('Uso: node scripts/scout.js "<ruta>" --expandir [--ejecutar]');
+    process.exit(1);
+  }
+  const { buscarComprimidos, expandirComprimido, multiparteIncompleto, moverAIncompletos, primeraParte, RE_ERROR_INCOMPLETO } = await import('../src/utils/scout-expandir.js');
+  const { detalleComprimido } = await import('../src/utils/scout.js');
+  const excluir = (nombre, nivel) => nivel === 0 && ['scout', 'cdu', 'inbox', 'preproceso', 'cuarentena', 'papelera', 'fichero'].includes(nombre.toLowerCase());
+  // No se abren los instaladores (software intacto) ni los comprimidos de solo imágenes (cómics).
+  const quedarse = async (ruta) => {
+    const d = await detalleComprimido(ruta).catch(() => null);
+    if (d?.clase === 'software') return 'software (se conserva intacto)';
+    if (d?.clase === 'imagenes') return 'solo imágenes (cómic: lo renombra el vigilante a .cbz)';
+    return null;
+  };
+  console.log(`\n${EJECUTAR ? '⚙️  EXPANSIÓN' : '🔍 SECO de la expansión (no se abre ni se borra nada)'} · «${raiz}»\n`);
+  const diario = path.join(RAIZ_APP, 'logs', 'scout', `expansiones-${sello.replace(/[: ]/g, '-')}.jsonl`);
+  await fs.mkdir(path.dirname(diario), { recursive: true });
+  const totales = { expandidos: 0, ficheros: 0, incompletos: 0, fallidos: 0, dejados: 0 };
+  for (let vuelta = 1; vuelta <= 8; vuelta++) {
+    const p0 = progreso(0, `Buscando comprimidos (vuelta ${vuelta})`);
+    const { aExpandir, dejados } = await buscarComprimidos(raiz, { excluir, quedarse, alPasar: (d) => p0.paso(path.relative(raiz, d)) });
+    p0.fin();
+    if (vuelta === 1) {
+      totales.dejados = dejados.length;
+      for (const d of dejados.slice(0, 20)) console.log(`   ✋ ${path.relative(raiz, path.join(d.dir, d.nombre))} — ${d.motivo}`);
+    }
+    if (!aExpandir.length) break;
+    const bytes = aExpandir.reduce((s, c) => s + c.bytes, 0);
+    console.log(`   Vuelta ${vuelta}: ${aExpandir.length} comprimido(s), ${GB(bytes)}`);
+    if (!EJECUTAR) {
+      for (const c of aExpandir.slice(0, 40)) {
+        const inc = await multiparteIncompleto(c.dir, c.partes);
+        console.log(`   ${inc ? '⚠️ ' : '📦'} ${path.relative(raiz, path.join(c.dir, c.nombre))}${c.partes.length > 1 ? ` (+${c.partes.length - 1} parte(s))` : ''} · ${GB(c.bytes)}${inc ? ` → _INCOMPLETOS: ${inc}` : ''}`);
+      }
+      if (aExpandir.length > 40) console.log(`   … y ${aExpandir.length - 40} más`);
+      console.log('\n(Seco: lo que salga de estos comprimidos se verá al expandir. Repite con --ejecutar.)');
+      return;
+    }
+    const p = progreso(aExpandir.length, `Expandiendo (vuelta ${vuelta})`);
+    for (const c of aExpandir) {
+      p.paso(c.nombre);
+      const base = primeraParte(c.nombre, c.partes)?.base || c.nombre;
+      const inc = await multiparteIncompleto(c.dir, c.partes);
+      let r;
+      if (inc) r = { ok: false, motivo: inc, incompleto: true };
+      else {
+        const hermanos = await fs.readdir(c.dir).catch(() => c.partes);
+        r = await expandirComprimido(c.dir, c.nombre, hermanos);
+        if (!r.ok && c.partes.length > 1 && RE_ERROR_INCOMPLETO.test(r.motivo)) r.incompleto = true;
+      }
+      if (r.ok) { totales.expandidos++; totales.ficheros += r.ficheros; }
+      else if (r.incompleto) {
+        r.destino = await moverAIncompletos(raiz, c.dir, c.partes, base, r.motivo).catch((e) => { r.motivo += ` · no se pudo apartar: ${e.message}`; return null; });
+        totales.incompletos++;
+        p.nota(`   ⚠️  incompleto: ${path.relative(raiz, path.join(c.dir, c.nombre))} — ${r.motivo}`);
+      } else {
+        totales.fallidos++;
+        p.nota(`   ❌ ${path.relative(raiz, path.join(c.dir, c.nombre))} — ${r.motivo}`);
+      }
+      await fs.appendFile(diario, JSON.stringify({ fecha: new Date(), dir: c.dir, comprimido: c.nombre, partes: c.partes, ...r }) + '\n');
+    }
+    p.fin();
+    // Un comprimido que falló sin estar incompleto se queda donde está: la vuelta siguiente lo volvería a intentar.
+    if (totales.fallidos) break;
+  }
+  console.log(`\n✅ Expandidos ${totales.expandidos} (${totales.ficheros} ficheros) · a _INCOMPLETOS ${totales.incompletos} · con error ${totales.fallidos} · no se abren ${totales.dejados}`);
+  if (EJECUTAR) console.log(`   Diario: ${diario}\n   Ahora: node scripts/scout.js "${raiz}"   (seco de la clasificación)`);
+}
+
 async function deshacer(rutaDiario) {
   const lineas = (await fs.readFile(rutaDiario, 'utf8')).split('\n').filter(Boolean).map((l) => JSON.parse(l)).reverse();
   console.log(`\n${EJECUTAR ? '⚙️  DESHACIENDO' : '🔍 SECO del deshacer'} · ${lineas.length} movimiento(s) de ${rutaDiario}\n`);
@@ -261,6 +342,18 @@ async function deshacer(rutaDiario) {
       await fs.mkdir(path.dirname(m.origen), { recursive: true });
       await moverArbol(m.original_en, await destinoLibre(m.origen));
       await fs.rm(m.destino, { recursive: true, force: true });
+      hechas++;
+      continue;
+    }
+    // Una PARTE que se juntó en la carpeta de otra (misma obra en dos carpetas): vuelve solo lo suyo, con su nombre
+    // de origen, a su carpeta de origen; la carpeta común se queda para la otra parte (que, al deshacerse después —
+    // el diario se recorre al revés —, se la lleva entera).
+    if (m.juntados) {
+      await fs.mkdir(m.origen, { recursive: true });
+      for (const { de, en } of m.juntados) {
+        const desde = path.join(m.destino, en);
+        if (await fs.stat(desde).catch(() => null)) await moverArbol(desde, await destinoLibre(path.join(m.origen, de)));
+      }
       hechas++;
       continue;
     }

@@ -44,7 +44,7 @@ const IDIOMAS = {
 const TRES_D = new Set(['3d', 'sbs', 'hsbs', 'half-sbs', 'ou', 'hou', 'h-ou', 'tab']);
 
 // Pistas de CLASE (en el nombre del fichero, de la carpeta o de cualquier carpeta de la ruta).
-const RE_DOCUMENTAL = /\b(documentar(y|ies)|documental(es)?|docu|national\s*geographic|nat\s*geo|bbc\s*(earth|four|two|horizon)?|discovery(\s*channel)?|history\s*channel|pbs|nova|frontline|arte\s*tv|redes|cosmos|planet\s*earth|blue\s*planet|france\s*[2-5]|fr[2-5]|france\s*culture|arte|la\s*2|tve|rtve|canal\s*historia|odisea|tntrip|tvrip|dvbrip|satrip|emission|[ée]mission|reportaje|reportage)\b/i;
+const RE_DOCUMENTAL = /\b(documentar(y|ies)|documental(es)?|docu|national\s*geographic|nat\s*geo|bbc\s*(earth|four|two|horizon)?|discovery(\s*channel)?|history\s*channel|pbs|nova|frontline|arte\s*tv|redes|cosmos|planet\s*earth|blue\s*planet|france\s*[2-5]|fr[2-5]|france\s*culture|arte|la\s*2|tve|rtve|canal\s*historia|odisea|tntrip|tvrip|dvbrip|satrip|emission|[ée]mission|reportaje|reportage|\d{1,2}\s?of\s?\d{1,2})\b/i;   // «1of2»: partes de un documental de TV (FDR.A.Presidency.Revealed.2005.1of2)
 // (Un ripeo de la TELEVISIÓN — «TNTrip», «TVRip», «Fr5» = France 5, Arte, La 2 — es casi siempre un documental o un
 // reportaje: «Empreintes - Claude Chabrol (TNTrip.Fr5.25-11-2007).avi». Las películas se ripean de DVD/BD/web.)
 const RE_TUTORIAL = /\b(udemy|lynda|pluralsight|coursera|edx|masterclass|skillshare|domestika|linkedin\s*learning|video2brain|packt|infiniteskills|cbt\s*nuggets|o'?reilly|tuts\s*\+|tutorial(es|s)?|course|curso|lesson|lecci[oó]n|clase|training|workshop|taller|webinar|bootcamp|m[oó]dulo|module|modulo)\b/i;

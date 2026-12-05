@@ -25,6 +25,14 @@
       Claude Chabrol (documental 2007), Classic Experiments (capítulos → PreProceso), Collection osez (colección ya existente).
       Después: Death Note vol01-12 (manga en láminas → _COMICS/PreProceso + cbz), Differential Equations Books (materia 517.9).
       d1fe0siga4h.zip (Scientific American 2014 expandida limpia; probado sobre una copia: ejecutar + deshacer).
+      Después: Th.Wo.Im.Th.mp3 en la raíz (_INDEFINIDOS), fdr_01/fdr_02.part1 (documental «1of2/2of2» juntado en una
+      carpeta), _INCOMPLETOS y _INTERES DUDOSO (probado sobre un árbol sintético: ejecutar + deshacer).
+- [ ] DVD1_A_Angus77.part1: `node scripts/scout.js "M:\\DVD1_A_Angus77.part1" --expandir` (seco) → `--ejecutar`
+      (borra los .partNN.rar tras expandir y comprobar) → clasificar: debería ir a _INTERES DUDOSO.
+- [ ] Probar `--expandir` con un 7z partido real («We Are Legion (1080p HD).m4v.7z.001…») sobre una copia.
+- [ ] La anualidad en comprimido (d1fe0siga4h) aún guarda el original en SCOUT/_COMPRIMIDOS_EXPANDIDOS: con la regla
+      nueva («se elimina el zip») pasaría por `--expandir` + la anualidad por carpeta. Decidir si se retira esa vía.
+- [ ] Película o documental: contrastar con IMDb (title.basics: géneros «Documentary», tvMovie/tvMiniSeries) en la fase 2.
 - [ ] El censo de M: en marcha se lanzó con el código v1: repetirlo con el actual para la sección de decisiones.
 - [ ] Que el vigilante MUESTRE el `scout.aviso` de la guía al ingerir (hoy solo queda escrito en `_guia.json`).
 - [ ] Seco: `node scripts/scout.js "M:\\" --fichero "U:\Fichero\fichero.db"` → revisar `logs/scout/informe-*.txt`.

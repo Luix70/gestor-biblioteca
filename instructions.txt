@@ -5455,6 +5455,24 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
       «Lecture 42 - …», universidad, conferencias). La numeración dice si el curso está INCOMPLETO (lecciones
       42–47: faltan 1–41). _TRAINING queda para los cursos técnicos (Lynda «146013_01_02_…», Udemy, Pluralsight).
     - Ripeo de TV («TNTrip», «TVRip», «Fr5» = France 5, Arte, La 2) → documental; la fecha de emisión da el año.
+      Partes «1of2», «2of2» en el nombre → documental (así se emiten y se ripean los documentales de TV).
+    - Una MISMA OBRA repartida en carpetas vecinas («fdr_01.part1/FDR.A.Presidency.Revealed.2005.1of2.mkv» y
+      «fdr_02.part1/…2of2.mkv») → UNA carpeta («_DOCUMENTALES/FDR A Presidency Revealed (2005)/»). Si dos ficheros se
+      llaman igual («léeme.txt») el segundo entra como «léeme (2).txt». --deshacer devuelve cada parte a su carpeta.
+    - COMPRIMIDOS: primero «node scripts/scout.js <ruta> --expandir» (seco: solo los lista). Cada comprimido se
+      expande en su PROPIA carpeta con su nombre (si dentro hay una sola carpeta, esa toma el nombre; un solo fichero
+      queda suelto), de forma recursiva, y tras comprobar que está todo SE BORRA el comprimido con todas sus partes:
+      ni duplicados comprimido/descomprimido ni contenidos de dos comprimidos mezclados. RAR por volúmenes
+      («X.part01.rar…», «X.rar + X.r00…») con UnRAR/unar; 7z/zip partido («X.m4v.7z.001, .002…») se une y se abre.
+      No se abren: .cbz/.cbr/.cb7, ISO/IMG, instaladores, comprimidos de solo imágenes. Diario en
+      logs/scout/expansiones-*.jsonl. Luego, la clasificación normal.
+    - _INCOMPLETOS/<nombre>/: descargas a medias (.part, .crdownload, .!qB, .aria2…) y comprimidos por volúmenes a
+      los que les falta alguna parte (huecos, una parte intermedia más pequeña, o sin la primera). Cada uno en su
+      subcarpeta con todas sus partes; una carpeta cuyo contenido es solo eso va entera.
+    - _INTERES DUDOSO: carpeta con ≥ 10 documentos (sueltos o dentro de sus comprimidos) y ≥ 60 % en .doc/.docx/
+      .rtf/.txt/.wri/.odt (p. ej. «DVD1_A_Angus77», una colección de libros en Word) → entera, sin mirar el tamaño;
+      ni al Inbox ni al PreProceso. Un libro por capítulos en Word no cuenta (eso lo cose el preproceso).
+    - Audio SUELTO en la raíz («Th.Wo.Im.Th.mp3»: sin carpeta no se sabe qué es) → _INDEFINIDOS, uno a uno.
     - Una carpeta con _guia.json de otro (usuario/agente) no se toca.
     Seguridad: el seco guarda un guion (24 h) que --ejecutar aplica comprobando que cada carpeta sigue igual; cada
     unidad pasa por SCOUT/.scout-<n> con una nota de su destino (un corte se termina de colocar en la siguiente

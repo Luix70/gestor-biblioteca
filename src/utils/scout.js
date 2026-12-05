@@ -36,6 +36,7 @@ import { NOMBRE_GUIA, leerGuia } from './guia-ingesta.js';
 import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMuestra } from './nombre-audiovisual.js';
 import { musicaOAudiolibro } from './musica-o-audiolibro.js';
 import { clasificarPorNombre } from './revista-por-nombre.js';
+import { primeraParte, partesDe, multiparteIncompleto, RE_DESCARGA_INCOMPLETA } from './scout-expandir.js';
 import { tituloComunDeTomos, cotejarObraEnBiblioteca, identificarTirada, perfilDeTirada, coleccionDeCarpeta, cotejarColeccionEnBiblioteca, materiaDeCarpeta, numerosAAMM, cabeceraEnTexto } from './scout-identidad.js';
 
 const execFileP = promisify(execFile);
@@ -60,6 +61,11 @@ export const CATEGORIAS = {
   concierto: '_MUSICA Y PODCASTS',
   software: '_SOFTWARE',
   personal: '_PERSONALES',
+  // Documentos de poco provecho para la biblioteca (una colección de libros en .doc/.rtf/.txt): legibles, pero ni al
+  // Inbox ni al PreProceso (usuario, 5-dic: «DVD1_A_Angus77»).
+  dudoso: '_INTERES DUDOSO',
+  // Descargas a medias y comprimidos por volúmenes a los que les faltan partes, cada uno en su subcarpeta.
+  incompleto: '_INCOMPLETOS',
   indefinido: '_INDEFINIDOS',
 };
 /** Categorías de biblioteca: tienen bandejas Inbox/PreProceso y su guía no bloquea la ingesta. */
@@ -83,7 +89,11 @@ const EXT_SOFTWARE = /\.(exe|msi|dmg|apk|ipa|app|iso|nrg|mdf|mds|bin|cue|img|ccd
 const EXT_DOC_EXTRA = /\.(fb2|lit|pdb|prc|rtf|odt)$/i;   // ebooks/textos que el lector no abre, pero son libros
 const EXT_AUDIOLIBRO = /\.(m4b|aa|aax)$/i;
 // Segunda y siguientes partes de un comprimido por volúmenes: se mira solo la primera.
-const RE_PARTE_NO_PRIMERA = /\.(part0*([2-9]|\d{2,})\.rar|r\d{2}|z\d{2}|7z\.0*([2-9]|\d{2,}))$/i;
+// (Con «0*(\d{2,})», «part01» también casaba: el 0* cedía el cero y «01» pasaba por un número de 2 cifras. El número
+// tras los ceros tiene que ser ≥ 2 de verdad.)
+const RE_PARTE_NO_PRIMERA = /\.(part0*([2-9]|[1-9]\d+)\.rar|r\d{2}|z\d{2}|(7z|zip|rar|tar)\.0*([2-9]|[1-9]\d+))$/i;
+// Primera parte de un comprimido PARTIDO en .001/.002…: «We Are Legion (1080p HD).m4v.7z.001» es UN comprimido.
+const RE_PRIMERA_PARTIDA = /\.(7z|zip|rar|tar)\.0*1$/i;
 
 // Documentos PERSONALES o administrativos: nunca a la biblioteca (se dejan y se informa).
 const RE_PERSONAL = /\b(factura|facturas|n[oó]mina|n[oó]minas|extracto|recibo|dni|nie|pasaporte|contrato|presupuesto|curr[ií]cul(um|o)|\bcv\b|declaraci[oó]n|hacienda|irpf|renta\s*20\d\d|p[oó]liza|seguro|albar[aá]n|ticket|invoice|receipt|payslip|bank\s*statement|tax\s*return|escritura|hipoteca|certificado\s+de|vida\s+laboral|justificante|multa)\b/i;
@@ -100,7 +110,7 @@ function claseDe(nombre) {
   if (EXT_AUDIOLIBRO.test(nombre)) return 'audiolibro';
   if (formatoDocumento(nombre) || EXT_DOC_EXTRA.test(nombre)) return 'doc';
   if (/\.(cbz|cbr|cb7)$/i.test(nombre)) return 'doc';
-  if (EXT_COMPRIMIDO.test(nombre) || /\.iso$/i.test(nombre)) return 'comprimido';   // una ISO se LISTA (bsdtar lee ISO 9660)
+  if (EXT_COMPRIMIDO.test(nombre) || /\.iso$/i.test(nombre) || RE_PRIMERA_PARTIDA.test(nombre)) return 'comprimido';   // una ISO se LISTA (bsdtar lee ISO 9660)
   if (esVideo(nombre)) return 'video';
   if (esAudio(nombre)) return 'audio';
   if (esImagenArchivo(nombre)) return 'imagen';
@@ -215,8 +225,13 @@ export async function escanear(raiz, { profundidadMax = 14, alPasar = () => {} }
         let clase = claseDe(e.name);
         let comp = null;
         if (clase === 'comprimido') {
+          const dentro = RE_PRIMERA_PARTIDA.test(e.name) ? claseDe(e.name.replace(/\.(7z|zip|rar|tar)\.0*1$/i, '')) : null;
           if (RE_PARTE_NO_PRIMERA.test(e.name)) clase = 'parte';
-          else {
+          else if (dentro && !['otro', 'comprimido'].includes(dentro)) {
+            // Un 7z/zip PARTIDO no se lista con su primera parte, pero su nombre dice qué lleva dentro
+            // («We Are Legion (1080p HD).m4v.7z.001» = un vídeo).
+            clase = `comprimido:${dentro === 'doc' || dentro === 'audiolibro' ? 'doc' : dentro === 'imagen' ? 'imagenes' : dentro}`;
+          } else {
             comp = await detalleComprimido(hijoAbs);
             // Una IMAGEN DE DISCO que no se deja listar (UDF raro, dañada) es software, no un «comprimido dudoso» que
             // contaría como documento y arrastraría a _EBOOKS la carpeta de un instalador.
@@ -397,6 +412,77 @@ function candidatosDe(pesos) {
  * La CLASIFICACIÓN de una unidad: el candidato ganador si llega al umbral; si no, «indefinido» (conservando los
  * candidatos, que son justo lo que hay que mirar). `via` = bandeja (inbox|preproceso) para lo de biblioteca.
  */
+/**
+ * Lo INCOMPLETO de una carpeta (solo sus ficheros, no los de las subcarpetas): [{ base, ficheros, motivo }].
+ *   · descargas a medias («X.mkv.part», «X.crdownload», «X.!qB»…);
+ *   · comprimidos por volúmenes con huecos en la numeración o una parte intermedia más pequeña (scout-expandir);
+ *   · partes sueltas sin su primera parte («X.part02.rar» sin «X.part01.rar»).
+ * Cada grupo lleva TODAS sus partes: van juntas a su propia subcarpeta de _INCOMPLETOS.
+ */
+async function incompletosDe(n) {
+  const nombres = n.ficheros.map((f) => f.n);
+  const grupos = [];
+  const usados = new Set();
+  for (const f of n.ficheros) {
+    if (usados.has(f.n)) continue;
+    if (RE_DESCARGA_INCOMPLETA.test(f.n)) {
+      usados.add(f.n);
+      grupos.push({ base: f.n.replace(RE_DESCARGA_INCOMPLETA, ''), ficheros: [f.n], motivo: `descarga a medias (${path.extname(f.n)})` });
+      continue;
+    }
+    const p = primeraParte(f.n, nombres);
+    if (!p?.multiparte) continue;
+    const partes = partesDe(f.n, nombres);
+    partes.forEach((x) => usados.add(x));
+    const motivo = await multiparteIncompleto(n.abs, partes);
+    if (motivo) grupos.push({ base: p.base, ficheros: partes, motivo });
+  }
+  // Partes huérfanas: ni ellas ni ningún hermano son la primera parte de su serie.
+  const huerfanas = new Map();
+  for (const f of n.ficheros.filter((x) => x.clase === 'parte' && !usados.has(x.n))) {
+    const base = f.n.replace(/\.(part\d+\.rar|r\d{2}|z\d{2}|(7z|zip|rar|tar)\.\d{1,3})$/i, '');
+    const tienePrimera = nombres.some((h) => h.toLowerCase().startsWith(`${base.toLowerCase()}.`) && !RE_PARTE_NO_PRIMERA.test(h));
+    if (tienePrimera) continue;
+    if (!huerfanas.has(base)) huerfanas.set(base, []);
+    huerfanas.get(base).push(f.n);
+  }
+  for (const [base, ficheros] of huerfanas) grupos.push({ base, ficheros, motivo: 'falta la primera parte' });
+  return grupos;
+}
+
+/** Formatos de documento de poco provecho para la biblioteca (texto de procesador, sin maquetación de libro). */
+const RE_DOC_POBRE = /\.(doc|docx|rtf|txt|wri|wpd|odt|sxw|wps)$/i;
+const MIN_DUDOSO = 10;
+const PROPORCION_DUDOSO = 0.6;
+
+/**
+ * ¿Es una carpeta de documentos de INTERÉS DUDOSO? Al menos 10 documentos (los sueltos del subárbol y los que hay
+ * dentro de sus comprimidos) y ≥ 60 % de ellos en .doc/.rtf/.txt… Devuelve { total, pobres, formatos, sinExpandir } o null.
+ */
+function deInteresDudoso(n) {
+  let total = 0;
+  let pobres = 0;
+  let sinExpandir = 0;
+  const formatos = new Map();
+  const contar = (nombre) => {
+    total++;
+    if (!RE_DOC_POBRE.test(nombre)) return;
+    pobres++;
+    const ext = path.extname(nombre).toLowerCase();
+    formatos.set(ext, (formatos.get(ext) || 0) + 1);
+  };
+  const visitar = (x) => {
+    for (const f of x.ficheros) {
+      if (f.clase === 'doc') contar(f.n);
+      else if (f.comp?.docs?.length) { sinExpandir++; f.comp.docs.forEach(contar); }
+    }
+    for (const h of x.hijos) visitar(h);
+  };
+  visitar(n);
+  if (total < MIN_DUDOSO || pobres < total * PROPORCION_DUDOSO) return null;
+  return { total, pobres, formatos: [...formatos.entries()].sort((a, b) => b[1] - a[1]).map(([e]) => e), sinExpandir: sinExpandir || undefined };
+}
+
 function clasificacion(pesos, { indicios = [], datos = {}, conclusion = '', via = null } = {}) {
   const candidatos = candidatosDe(pesos);
   const top = candidatos[0] || { tipo: 'indefinido', prob: 0 };
@@ -480,6 +566,26 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     const env = envoltorio(n);
     if (env === 'colapsar') { await visitar(n.hijos[0]); return; }
     if (env === 'unidad') n.esUnidad = true;
+
+    // ── Incompletos: descargas a medias y comprimidos por volúmenes con partes de menos (usuario, 5-dic) ───────
+    // Una carpeta hoja cuyo contenido principal es solo eso ES una descarga incompleta: entera a _INCOMPLETOS. Si no,
+    // cada incompleto (con todas sus partes) va a su propia subcarpeta de _INCOMPLETOS y el resto se decide aparte.
+    const incompletos = await incompletosDe(n);
+    if (incompletos.length) {
+      const enIncompletos = new Set(incompletos.flatMap((g) => g.ficheros));
+      const principales = n.ficheros.filter((f) => /^(doc|audiolibro|video|audio|parte|comprimido(:.*)?)$/.test(f.clase) || enIncompletos.has(f.n));
+      if (n.rel && !n.hijos.length && principales.every((f) => enIncompletos.has(f.n))) {
+        clasificar({ abs: n.abs, rel: n.rel, motivo: 'descarga incompleta', n: enIncompletos.size, bytes: n.tot.bytes, muestra: [...enIncompletos].slice(0, 4) },
+          clasificacion({ incompleto: 1 }, { indicios: incompletos.map((g) => `«${g.base}»: ${g.motivo}`), conclusion: `incompleto: ${incompletos[0].motivo}` }));
+        return;
+      }
+      for (const g of incompletos) {
+        const bytes = n.ficheros.filter((f) => g.ficheros.includes(f.n)).reduce((s, f) => s + f.b, 0);
+        clasificar({ abs: n.abs, rel: n.rel, ficheros: g.ficheros, motivo: 'descarga incompleta', n: g.ficheros.length, bytes, muestra: g.ficheros.slice(0, 4) },
+          clasificacion({ incompleto: 1 }, { indicios: [g.motivo], datos: { titulo: g.base }, conclusion: `incompleto: ${g.motivo}` }));
+      }
+      n.ficheros = n.ficheros.filter((f) => !enIncompletos.has(f.n));
+    }
     const t = n.tot;
     const lib = libDe(t);
 
@@ -501,6 +607,17 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     if (n.rel && pareceePersonal(n)) {
       clasificar({ abs: n.abs, rel: n.rel, motivo: 'documentos personales', n: lib, bytes: t.bytes, muestra: muestraNombres(n, 6) },
         clasificacion({ personal: 1 }, { indicios: ['nombres de documentos personales/administrativos'], conclusion: 'documentos personales' }));
+      return;
+    }
+    // DE INTERÉS DUDOSO: una colección de libros en formatos de poco provecho (.doc/.rtf/.txt…). Entera, sin mirar
+    // el tamaño, a _INTERES DUDOSO: ni al Inbox ni al PreProceso (usuario, 5-dic: «DVD1_A_Angus77»). Un libro POR
+    // CAPÍTULOS en Word no lo es (el preproceso lo convierte y cose).
+    const dudoso = n.rel ? deInteresDudoso(n) : null;
+    if (dudoso && await pareceLibroPorCapitulos(n.abs, '', 0).catch(() => null) !== '.') {
+      const indicios = [`${dudoso.pobres} de ${dudoso.total} documentos en formatos de poco provecho (${dudoso.formatos.join(', ')})`];
+      if (dudoso.sinExpandir) indicios.push(`quedan ${dudoso.sinExpandir} comprimido(s) sin expandir: pasa antes «scout --expandir»`);
+      clasificar({ abs: n.abs, rel: n.rel, motivo: 'documentos de interés dudoso', n: dudoso.total, bytes: t.bytes, muestra: muestraNombres(n, 6) },
+        clasificacion({ dudoso: 0.9, ebook: 0.1 }, { indicios, datos: dudoso, conclusion: `${dudoso.total} documentos, casi todos ${dudoso.formatos[0]}` }));
       return;
     }
     const subs = subUtiles(n);
@@ -670,6 +787,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
         clasificacion({ personal: 1 }, { indicios: ['nombre de documento personal'], conclusion: 'documento personal' }));
     }
     if (n.ficheros.some((f) => /^(software|comprimido:software)$/.test(f.clase))) await decidirSoftware(n, { soloFicheros: true });
+    audiosSueltosDeLaRaiz(n);
     for (const h of n.hijos) await visitar(h);
   }
 
@@ -753,9 +871,28 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     if (!soloFicheros) for (const h of n.hijos) await visitar(h);
   }
 
+  /**
+   * Audio SUELTO en la RAÍZ («Th.Wo.Im.Th.mp3»): sin carpeta que dé contexto no se sabe si es música, un audiolibro o
+   * un podcast → cada uno (con sus acompañantes del mismo nombre) a _INDEFINIDOS (usuario, 5-dic).
+   */
+  function audiosSueltosDeLaRaiz(n) {
+    if (n.rel) return;
+    // El audio que acompaña a un documento del mismo nombre («X.pdf» + «X.mp3») ya viaja con él.
+    const basesDocs = new Set(docsPropios(n).map((f) => path.parse(f.n).name.toLowerCase()));
+    const audios = n.ficheros.filter((f) => f.clase === 'audio' && !basesDocs.has(path.parse(f.n).name.toLowerCase()));
+    for (const grupo of gruposDeSueltos(n, audios)) {
+      const bytes = grupo.reduce((s, x) => s + (n.ficheros.find((f) => f.n === x)?.b || 0), 0);
+      clasificar({ abs: n.abs, rel: n.rel, ficheros: grupo, motivo: 'audio suelto en la raíz', n: 1, bytes, muestra: grupo },
+        clasificacion({ musica: 0.4, audiolibro: 0.3, podcast: 0.3 },
+          { indicios: ['audio suelto en la raíz: sin carpeta que diga de qué es'], datos: { titulo: path.parse(grupo[0]).name }, conclusion: 'audio sin contexto' }));
+    }
+  }
+
   /** Lo audiovisual de una carpeta sin documentos (o donde domina el vídeo). */
   async function decidirAudiovisual(n) {
-    const videos = n.ficheros.filter((f) => f.clase === 'video');
+    // Un vídeo dentro de un comprimido partido («X.m4v.7z.001») cuenta como vídeo; sus otras partes, como acompañantes.
+    const esVideoF = (f) => f.clase === 'video' || f.clase === 'comprimido:video';
+    const videos = n.ficheros.filter(esVideoF);
     const audios = n.ficheros.filter((f) => f.clase === 'audio');
     // UNA cosa: sus subcarpetas son partes (temporadas, módulos, CD1/CD2, «Exercise Files»…) o es un envoltorio cuya
     // carpeta de dentro tiene un nombre genérico («X/contents/…»).
@@ -768,7 +905,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
       const todosVideos = [];
       const otros = [];
       const recoger = (x) => {
-        for (const f of x.ficheros) (f.clase === 'video' ? todosVideos.push({ n: f.n, b: f.b }) : otros.push(f.n));
+        for (const f of x.ficheros) (esVideoF(f) ? todosVideos.push({ n: f.n.replace(RE_PRIMERA_PARTIDA, ''), b: f.b }) : otros.push(f.n));
         for (const h of x.hijos) recoger(h);
       };
       if (unaSolaCosa) recoger(n);
@@ -777,8 +914,9 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
       if (c.tipo === 'coleccion-videos' || (!n.rel && videos.length)) {
         // Varias obras sueltas en la misma carpeta (o vídeos en la raíz): cada una es una unidad.
         for (const v of videos.filter((v) => !esMuestra(v.n))) {
-          const p = parsearNombreAudiovisual(v.n);
-          const pistas = pistasDeClase(`${n.rel} ${v.n}`);
+          const nombreVideo = v.n.replace(RE_PRIMERA_PARTIDA, '');
+          const p = parsearNombreAudiovisual(nombreVideo);
+          const pistas = pistasDeClase(`${n.rel} ${nombreVideo}`);
           const tipo = pistas.includes('serie') && p.episodio != null ? 'serie'
             : pistas.includes('documental') ? 'documental' : pistas.includes('tutorial') ? 'tutorial' : 'pelicula';
           const base = path.parse(v.n).name.toLowerCase();
@@ -788,6 +926,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
             clasificacion(pesosVideo({ tipo, calidad: p.calidad, confianza: pistas.length ? 'media' : 'baja' }),
               { indicios: pistas.length ? pistas.map((x) => `pista «${x}» en el nombre`) : ['sin pistas en el nombre'], datos, conclusion: tituloConAnio(datos) }));
         }
+        audiosSueltosDeLaRaiz(n);
         for (const h of n.hijos) await visitar(h);
         return;
       }
@@ -805,7 +944,8 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
         clasificacion(pesosVideo(c), { indicios: señales || [], datos, conclusion: tituloConAnio(datos) }));
       return;
     }
-    // El audio suelto de la RAÍZ no se mueve: no se sabe de qué es (y sería mover medio disco a una categoría).
+    // El audio suelto de la RAÍZ: a _INDEFINIDOS, uno a uno.
+    audiosSueltosDeLaRaiz(n);
     if (n.rel && (audios.length || (unaSolaCosa && n.tot.audio))) {
       // ¿Clases grabadas en audio («Lecture 42 - …» de The Great Courses)? → _APRENDIZAJE/_AUDIO. La numeración
       // dice si el curso está incompleto (usuario, 5-dic: «Classics of American Literature», lecciones 42-47).
@@ -835,7 +975,37 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
   }
 
   await visitar(raizNodo);
+  juntarPartesDeUnaObra(acciones);
   return acciones;
+}
+
+/**
+ * PARTES DE UNA MISMA OBRA en carpetas vecinas (usuario, 5-dic: «fdr_01.part1/FDR.A.Presidency.Revealed.2005.1of2.mkv»
+ * y «fdr_02.part1/…2of2.mkv»): las unidades audiovisuales de ORÍGENES distintos con el mismo título y año van a UNA
+ * sola carpeta. Comparten la clasificación de la más segura (si no, una acabaría en _CINE y la otra en _DOCUMENTALES)
+ * y se marcan `juntar`: al ejecutar, la segunda se añade a la carpeta de la primera en vez de crear «Título (2)».
+ */
+const TIPOS_OBRA_AV = new Set(['pelicula', 'documental', 'concierto']);
+function juntarPartesDeUnaObra(acciones) {
+  const grupos = new Map();
+  for (const a of acciones) {
+    if (a.tipo !== 'clasificar' || !a.cat?.datos?.titulo) continue;
+    // Solo lo que pudo acabar como obra audiovisual (o dudar entre ellas: en _INDEFINIDOS se quedan separadas).
+    if (!TIPOS_OBRA_AV.has(a.cat.tipo)) continue;
+    const clave = tituloConAnio({ ...a.cat.datos, artista: undefined, tres_d: false }).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    if (!clave) continue;
+    if (!grupos.has(clave)) grupos.set(clave, []);
+    grupos.get(clave).push(a);
+  }
+  for (const grupo of grupos.values()) {
+    const origenes = new Set(grupo.map((a) => `${a.abs}|${a.ficheros?.join('|') || ''}`));
+    if (grupo.length < 2 || origenes.size < 2) continue;
+    const mejor = grupo.reduce((x, y) => (y.cat.confianza > x.cat.confianza ? y : x));
+    for (const a of grupo) {
+      a.cat = { ...mejor.cat, indicios: [...a.cat.indicios, `parte de una obra repartida en ${grupo.length} carpetas: se juntan en una`] };
+      a.juntar = true;
+    }
+  }
 }
 
 /** Datos de una carpeta de audio: los de la obra conocida (autor, título, ISBN del libro) si la hay; si no, los del disco. */
@@ -949,6 +1119,26 @@ async function moverUnidad(a, final, raiz) {
   await fs.rm(nota, { force: true });
 }
 
+/**
+ * Mueve la unidad `a` DENTRO de una carpeta que ya existe (otra parte de la misma obra): primero a una carpeta oculta
+ * de SCOUT (como moverUnidad: con nota de recuperación) y de ahí, entrada a entrada, a `final` con nombre libre.
+ * Devuelve [{ de, en }]: el nombre en el origen y el que tomó en `final`. La _guia.json del origen no se trae (la
+ * escribe SCOUT para la obra entera).
+ */
+async function juntarEnCarpeta(a, final, raiz) {
+  const dirScout = path.join(raiz, CARPETA_SCOUT);
+  const oculta = path.join(dirScout, `${OCULTA}${process.pid}-${Date.now()}-${++contadorOculta}`);
+  await moverUnidad(a, oculta, raiz);
+  const juntados = [];
+  for (const e of await fs.readdir(oculta)) {
+    const destino = await destinoLibre(path.join(final, e));
+    await moverArbol(path.join(oculta, e), destino);
+    juntados.push({ de: e, en: path.basename(destino) });
+  }
+  await fs.rmdir(oculta);
+  return juntados;
+}
+
 /** ¿Sigue el origen como lo vio el seco? (existe y con los mismos ficheros y bytes) */
 export async function sigueComoEnSeco(a) {
   if (!a.ficheros) {
@@ -966,6 +1156,14 @@ export async function aplicarAccion(a, { raiz }) {
   if (a.tipo !== 'clasificar') return { destino: null };
   // Una carpeta de PreProceso conserva la ruta relativa: si ya existe (otra unidad de la misma ruta), se le da otro
   // nombre libre — nunca se mezclan dos unidades en una carpeta.
+  // Una PARTE de una obra repartida en varias carpetas (ver juntarPartesDeUnaObra) se AÑADE a la carpeta de la obra
+  // si otra parte ya la creó: sus ficheros entran con nombre libre (dos «léeme.txt» no se pisan). El diario guarda
+  // qué entró y con qué nombre (`juntados`) para que deshacer devuelva solo eso.
+  if (a.juntar && await existe(destinoDe(a, raiz))) {
+    const juntados = await juntarEnCarpeta(a, destinoDe(a, raiz), raiz);
+    await escribirGuiaScout(destinoDe(a, raiz), a);
+    return { destino: destinoDe(a, raiz), juntados };
+  }
   const final = await destinoLibre(destinoDe(a, raiz));
   if (a.expandir) {
     const original_en = await expandirUnidad(a, final, raiz);

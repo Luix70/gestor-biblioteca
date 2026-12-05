@@ -1,0 +1,268 @@
+/**
+ * SCOUT — EXPANSIÓN PREVIA de comprimidos (usuario, 5-dic): lo que no se puede saber sin abrirlo se abre.
+ *
+ *   «DVD1_A_Angus77.part1/DVD1_A.part01.rar … part23.rar»: un RAR por volúmenes; dentro, un árbol A/<autor>/<libro>.ZIP.
+ *   «We Are Legion (1080p HD).m4v.7z.001 … .003»: un 7z partido.
+ *
+ * Reglas (del usuario):
+ *   · Cada comprimido se expande en SU carpeta, con su nombre (sin «.part01.rar», «.7z.001», «.zip»…): nunca se mezcla
+ *     el contenido de dos comprimidos ni con el de la carpeta donde estaba. Si trae una sola carpeta arriba, esa es la
+ *     carpeta (con el nombre del comprimido); si trae UN solo fichero, queda suelto en su sitio (no puede mezclarse).
+ *   · RECURSIVO: los comprimidos que salen de otro se expanden igual (los .ZIP de cada libro del DVD).
+ *   · Verificado (están todas las entradas listadas, ninguna vacía si no lo estaba) el comprimido se BORRA, con todas
+ *     sus partes: no se quieren duplicados comprimido/descomprimido. Si algo falla, no se borra nada y se informa.
+ *   · No se abren: cómics (.cbz/.cbr/.cb7), imágenes de disco (.iso/.img/.nrg) ni lo que se lista como SOFTWARE
+ *     (un instalador se conserva intacto) o como solo IMÁGENES (un cómic sin renombrar: lo resuelve el vigilante).
+ *
+ * Extractores: zip/7z/tar/rar de un volumen → bsdtar (en Windows, System32\tar.exe). RAR por volúmenes → UnRAR.exe
+ * (WinRAR, en el PC) o unar (NAS). 7z/zip PARTIDOS en .001/.002… son un corte del fichero: se juntan las partes en un
+ * temporal y se abre con bsdtar.
+ */
+import fs from 'node:fs/promises';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { destinoLibre } from './mover-arbol.js';
+
+const execFileP = promisify(execFile);
+
+const TAR_LECTOR = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'bsdtar';
+const UNRAR_WIN = ['C:\\Program Files\\WinRAR\\UnRAR.exe', 'C:\\Program Files (x86)\\WinRAR\\UnRAR.exe'];
+
+// ── Reconocer comprimidos y sus partes ──────────────────────────────────────────────────────────────────────
+
+/** Nunca se abren: cómics, imágenes de disco. */
+const RE_NO_SE_ABRE = /\.(cbz|cbr|cb7|iso|img|nrg|mdf|bin|cue)$/i;
+/**
+ * ¿Es el PRIMER fichero de un comprimido (el que se abre)? Devuelve { base, tipo, multiparte } o null.
+ *   «X.part01.rar»/«X.part1.rar» → base «X», rar multiparte · «X.rar» (con «X.r00» al lado) → rar multiparte
+ *   «X.7z.001»/«X.zip.001» → base «X», partido · «X.zip»/«X.7z»/«X.rar»/«X.tar.gz» → base «X»
+ * Las demás partes («.part02.rar», «.r00», «.7z.002») NO son primeras.
+ */
+export function primeraParte(nombre, hermanos = []) {
+  if (RE_NO_SE_ABRE.test(nombre)) return null;
+  let m = nombre.match(/^(.*)\.part0*(\d+)\.rar$/i);
+  if (m) return Number(m[2]) === 1 ? { base: m[1], tipo: 'rar', multiparte: true } : null;
+  m = nombre.match(/^(.*)\.(7z|zip|rar|tar)\.0*(\d{1,3})$/i);
+  if (m) return Number(m[3]) === 1 ? { base: m[1], tipo: m[2].toLowerCase(), partido: true, multiparte: true } : null;
+  m = nombre.match(/^(.*)\.(zip|7z|rar|tar|tgz|tar\.gz|tar\.bz2|tar\.xz)$/i);
+  if (!m) return null;
+  const tipo = m[2].toLowerCase();
+  // «X.rar» con «X.r00», «X.r01»… al lado: RAR por volúmenes al estilo antiguo.
+  const antiguo = tipo === 'rar' && hermanos.some((h) => h.toLowerCase().startsWith(`${m[1].toLowerCase()}.r`) && /\.r\d{2}$/i.test(h));
+  return { base: m[1], tipo, multiparte: antiguo };
+}
+
+/** Todas las partes de un comprimido (la primera incluida), en orden. */
+export function partesDe(nombre, hermanos) {
+  const p = primeraParte(nombre, hermanos);
+  if (!p || !p.multiparte) return [nombre];
+  const b = p.base.toLowerCase();
+  const casan = hermanos.filter((h) => {
+    const x = h.toLowerCase();
+    if (!x.startsWith(b + '.')) return false;
+    const resto = x.slice(b.length);
+    return /^\.part\d+\.rar$/.test(resto) || /^\.(7z|zip|rar|tar)\.\d{1,3}$/.test(resto) || /^\.r\d{2}$/.test(resto) || resto === '.rar';
+  });
+  const orden = (x) => Number((x.match(/(\d+)(\.rar)?$/i) || [0, x.toLowerCase().endsWith('.rar') ? -1 : 0])[1]);
+  return casan.sort((a, c) => orden(a) - orden(c));
+}
+
+// ── Listar y extraer ─────────────────────────────────────────────────────────────────────────────────────────
+
+async function unrar() {
+  if (process.platform !== 'win32') return null;
+  for (const u of UNRAR_WIN) if (await fs.access(u).then(() => true, () => false)) return u;
+  return null;
+}
+
+/** Junta las partes de un 7z/zip partido en un temporal (son un corte del fichero). */
+async function juntarPartes(dir, partes, destino) {
+  const out = createWriteStream(destino);
+  for (const p of partes) {
+    await pipeline(createReadStream(path.join(dir, p)), out, { end: false });
+  }
+  await new Promise((ok, mal) => out.end((e) => (e ? mal(e) : ok())));
+}
+
+/**
+ * Entradas (FICHEROS, sin directorios) de un comprimido. Un nombre que es prefijo «<nombre>/» de otro es una carpeta.
+ * `archivo` = ruta del fichero que se abre (para un partido, el temporal ya juntado).
+ */
+async function listarFicheros(archivo, { rarMulti = false } = {}) {
+  let lineas = [];
+  const u = rarMulti ? await unrar() : null;
+  if (u) {
+    const { stdout } = await execFileP(u, ['lb', archivo], { maxBuffer: 256 << 20, timeout: 600000 });
+    lineas = stdout.split(/\r?\n/);
+  } else if (rarMulti) {
+    const { stdout } = await execFileP('lsar', [archivo], { maxBuffer: 256 << 20, timeout: 600000 });
+    lineas = stdout.split(/\r?\n/).slice(1);
+  } else {
+    const { stdout } = await execFileP(TAR_LECTOR, ['-tf', path.basename(archivo)], { cwd: path.dirname(archivo), maxBuffer: 256 << 20, timeout: 600000 });
+    lineas = stdout.split(/\r?\n/);
+  }
+  const todas = lineas.map((l) => l.trim().replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean);
+  const dirs = new Set();
+  for (const e of todas) {
+    const partes = e.replace(/\/$/, '').split('/');
+    for (let i = 1; i < partes.length; i++) dirs.add(partes.slice(0, i).join('/'));
+  }
+  return todas.filter((e) => !e.endsWith('/') && !dirs.has(e));
+}
+
+/** Extrae `archivo` dentro de `dir` (vacío). */
+async function extraerEn(archivo, dir, { rarMulti = false } = {}) {
+  const largo = { maxBuffer: 64 << 20, timeout: 12 * 3600 * 1000 };
+  if (rarMulti) {
+    const u = await unrar();
+    if (u) { await execFileP(u, ['x', '-o-', '-inul', '-y', archivo, dir + path.sep], largo); return; }
+    await execFileP('unar', ['-force-overwrite', '-no-directory', '-output-directory', dir, archivo], largo);
+    return;
+  }
+  await execFileP(TAR_LECTOR, ['-xf', path.basename(archivo), '-C', dir], { ...largo, cwd: path.dirname(archivo) });
+}
+
+/** Lista recursiva de ficheros bajo `dir` (rutas relativas con «/»). */
+async function ficherosBajo(dir, rel = '') {
+  const out = [];
+  for (const e of await fs.readdir(path.join(dir, rel), { withFileTypes: true })) {
+    const r = rel ? `${rel}/${e.name}` : e.name;
+    if (e.isDirectory()) out.push(...(await ficherosBajo(dir, r)));
+    else out.push(r);
+  }
+  return out;
+}
+
+let contador = 0;
+
+/**
+ * Expande UN comprimido de `dir` (su primera parte `nombre`). Devuelve
+ *   { ok:true, resultado:<ruta de la carpeta o fichero>, ficheros:N, borradas:[partes] }  o  { ok:false, motivo }.
+ * Nada se borra si la verificación no cuadra.
+ */
+export async function expandirComprimido(dir, nombre, hermanos) {
+  const p = primeraParte(nombre, hermanos);
+  if (!p) return { ok: false, motivo: 'no es la primera parte de un comprimido' };
+  const partes = partesDe(nombre, hermanos);
+  const tmp = path.join(dir, `.scout-x-${process.pid}-${Date.now()}-${++contador}`);
+  let juntado = null;
+  try {
+    await fs.mkdir(tmp, { recursive: true });
+    let archivo = path.join(dir, nombre);
+    if (p.partido) {
+      juntado = path.join(dir, `.scout-j-${process.pid}-${contador}.${p.tipo}`);
+      await juntarPartes(dir, partes, juntado);
+      archivo = juntado;
+    }
+    const rarMulti = p.tipo === 'rar' && p.multiparte;
+    let listadas = null;
+    try { listadas = await listarFicheros(archivo, { rarMulti }); } catch { listadas = null; }
+    await extraerEn(archivo, tmp, { rarMulti });
+    const salidos = await ficherosBajo(tmp);
+    if (!salidos.length) throw new Error('no salió ningún fichero');
+    // Verificación: cada fichero listado tiene que estar (por su nombre; en Windows algunos nombres se adaptan, así que
+    // se cuenta además el total). Sin listado, al menos el mismo número que se pudo extraer y nada a medias.
+    if (listadas?.length) {
+      const nombresSalidos = new Set(salidos.map((s) => path.posix.basename(s).toLowerCase()));
+      const faltan = listadas.filter((e) => !nombresSalidos.has(path.posix.basename(e).toLowerCase()));
+      if (faltan.length && salidos.length < listadas.length) throw new Error(`faltan ${faltan.length} de ${listadas.length} entradas (p. ej. «${faltan[0]}»)`);
+    }
+    // Colocación: una carpeta arriba → esa carpeta con el nombre del comprimido; un fichero → suelto; varios → carpeta.
+    const arriba = await fs.readdir(tmp, { withFileTypes: true });
+    let resultado;
+    if (arriba.length === 1 && arriba[0].isFile()) {
+      resultado = await destinoLibre(path.join(dir, arriba[0].name));
+      await fs.rename(path.join(tmp, arriba[0].name), resultado);
+    } else if (arriba.length === 1 && arriba[0].isDirectory()) {
+      resultado = await destinoLibre(path.join(dir, p.base));
+      await fs.rename(path.join(tmp, arriba[0].name), resultado);
+    } else {
+      resultado = await destinoLibre(path.join(dir, p.base));
+      await fs.rename(tmp, resultado);
+    }
+    // Verificado y colocado: fuera el comprimido, con todas sus partes.
+    for (const parte of partes) await fs.rm(path.join(dir, parte), { force: true });
+    return { ok: true, resultado, ficheros: salidos.length, borradas: partes };
+  } catch (e) {
+    return { ok: false, motivo: String(e.stderr || e.message || e).split('\n')[0].slice(0, 200) };
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
+    if (juntado) await fs.rm(juntado, { force: true }).catch(() => {});
+  }
+}
+
+// ── Incompletos (usuario, 5-dic): a SCOUT/_INCOMPLETOS/<su nombre>/ ─────────────────────────────────────────────
+
+/** Extensiones de una DESCARGA a medias (navegadores, torrent, gestores de descarga). */
+export const RE_DESCARGA_INCOMPLETA = /\.(part|crdownload|download|partial|!ut|!qb|!qB|bc!|aria2|opdownload|tmp)$/i;
+
+/**
+ * ¿Le faltan partes a un comprimido por volúmenes? Huecos en la numeración, o una parte intermedia más pequeña que
+ * la primera (las partes de un corte miden lo mismo salvo la última). Sin la última no se puede saber por la
+ * numeración: lo dirá el extractor («falta el volumen siguiente»). Devuelve el motivo o null.
+ */
+export async function multiparteIncompleto(dir, partes) {
+  if (partes.length < 2) {
+    // Una sola parte de un multiparte: «X.part01.rar» sin las demás, o «X.7z.001» solo.
+    const p = primeraParte(partes[0] || '', partes);
+    return p?.multiparte ? 'solo está la primera parte' : null;
+  }
+  const num = (x) => Number((x.match(/(\d+)(\.rar)?$/i) || [0, 0])[1]);
+  const nums = partes.filter((x) => !/\.rar$/i.test(x) || /\.part\d+\.rar$/i.test(x)).map(num).sort((a, b) => a - b);
+  for (let i = 1; i < nums.length; i++) if (nums[i] !== nums[i - 1] + 1) return `falta la parte ${nums[i - 1] + 1}`;
+  const tam = [];
+  for (const p of partes) tam.push((await fs.stat(path.join(dir, p)).catch(() => ({ size: 0 }))).size);
+  const intermedias = tam.slice(0, -1);
+  if (intermedias.some((t) => t !== intermedias[0])) return 'partes intermedias de tamaño distinto (alguna a medio bajar)';
+  return null;
+}
+
+/** ¿El error del extractor dice que el comprimido está cortado o le falta un volumen? */
+export const RE_ERROR_INCOMPLETO = /volume|volumen|unexpected end|truncated|eof|premature|incomplete|missing|need.*next|corrupt/i;
+
+/**
+ * Lleva a `<raiz>/SCOUT/_INCOMPLETOS/<base>/` los ficheros `nombres` de `dir` (todas las partes juntas, en su propia
+ * subcarpeta: nunca se mezclan dos incompletos), con una nota del motivo. Devuelve la carpeta.
+ */
+export async function moverAIncompletos(raiz, dir, nombres, base, motivo) {
+  const destino = await destinoLibre(path.join(raiz, 'SCOUT', '_INCOMPLETOS', String(base || nombres[0]).replace(/[<>:"/\\|?*]/g, '_').trim() || 'incompleto'));
+  await fs.mkdir(destino, { recursive: true });
+  for (const n of nombres) await fs.rename(path.join(dir, n), path.join(destino, n));
+  await fs.writeFile(path.join(destino, '_INCOMPLETO.txt'),
+    `Incompleto: ${motivo}\nEstaba en: ${dir}\nFicheros: ${nombres.join(', ')}\n(SCOUT, ${new Date().toISOString().slice(0, 10)})\n`, 'utf8');
+  return destino;
+}
+
+// ── El árbol ────────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Comprimidos a expandir bajo `raiz` (sin entrar en SCOUT ni en carpetas excluidas): [{ dir, nombre, partes, bytes }].
+ * `quedarse(dir, nombre)` → motivo para NO abrirlo (software, solo imágenes…) o null.
+ */
+export async function buscarComprimidos(raiz, { excluir = () => false, quedarse = async () => null, alPasar = () => {} } = {}) {
+  const out = [], dejados = [];
+  async function visitar(dir, nivel) {
+    let ents;
+    try { ents = await fs.readdir(dir, { withFileTypes: true }); } catch { return; }
+    alPasar(dir);
+    const nombres = ents.filter((e) => e.isFile()).map((e) => e.name);
+    for (const n of nombres) {
+      if (n.startsWith('.scout-')) continue;
+      if (!primeraParte(n, nombres)) continue;
+      const partes = partesDe(n, nombres);
+      let bytes = 0;
+      for (const p of partes) bytes += (await fs.stat(path.join(dir, p)).catch(() => ({ size: 0 }))).size;
+      const motivo = await quedarse(path.join(dir, n));
+      (motivo ? dejados : out).push({ dir, nombre: n, partes, bytes, motivo });
+    }
+    for (const e of ents) {
+      if (!e.isDirectory() || e.name.startsWith('.') || excluir(e.name, nivel)) continue;
+      await visitar(path.join(dir, e.name), nivel + 1);
+    }
+  }
+  await visitar(path.resolve(raiz), 0);
+  return { aExpandir: out, dejados };
+}
