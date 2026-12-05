@@ -74,6 +74,7 @@ function abrir() {
        WHERE n.clave >= ? AND n.clave < ?
        LIMIT 2000`);
     stmts.persona = db.prepare('SELECT nombre FROM personas WHERE id = ?');
+    stmts.serie = db.prepare('SELECT titulo, anio FROM titulos WHERE id = ?');
     stmts.meta = db.prepare('SELECT v FROM meta WHERE k = ?');
   } catch (e) {
     console.warn(`   [imdb] no se pudo abrir ${ruta}: ${e.message}`);
@@ -115,6 +116,11 @@ function fichaDe(fila) {
     episodios: fila.episodios || undefined,
     directores: directores.length ? directores : undefined,
     adulto: fila.adulto ? true : undefined,
+    // Episodio documental: la serie a la que pertenece («Secret History», 9x4).
+    ...(fila.tipo === 'tvEpisode' && fila.padre ? (() => {
+      const serie = stmts.serie.get(fila.padre);
+      return { serie: serie?.titulo, serie_imdb: `tt${String(fila.padre).padStart(7, '0')}`, temporada: fila.temporada ?? undefined, episodio: fila.episodio ?? undefined };
+    })() : {}),
     nombre_casado: fila.nombre_casado,
     por_prefijo: fila.por_prefijo ? true : undefined,   // casó «Título» con «Título: subtítulo» (mismo año)
     url: `https://www.imdb.com/title/tt${String(fila.id).padStart(7, '0')}/`,
@@ -126,9 +132,12 @@ function fichaDe(fila) {
  * año igual > año ±1 > sin año pedido; a igualdad, más votos (la obra conocida antes que el homónimo oscuro).
  * Con `anio`, los que distan más de 1 año se descartan (salvo series: su año es el de inicio).
  * @param {string} titulo
- * @param {{anio?:number, tipos?:string[], limite?:number}} [op]
+ * `episodios`: 'documentales' (por defecto: un documental suelto puede ser un episodio de una serie de la tele),
+ * 'todos' o 'ninguno'. Los de FICCIÓN quedan fuera por defecto: sus títulos («Pilot», «The Beginning», «Helvetica»…)
+ * casarían con cualquier película; para ellos está `episodioDeSerie` (serie + temporada + nº).
+ * @param {{anio?:number, tipos?:string[], limite?:number, episodios?:'documentales'|'todos'|'ninguno'}} [op]
  */
-export function buscarEnImdb(titulo, { anio = null, tipos = null, limite = 10 } = {}) {
+export function buscarEnImdb(titulo, { anio = null, tipos = null, limite = 10, episodios = 'documentales' } = {}) {
   if (!abrir()) return [];
   const clave = claveTitulo(titulo);
   if (clave.length < 2) return [];
@@ -136,6 +145,7 @@ export function buscarEnImdb(titulo, { anio = null, tipos = null, limite = 10 } 
   const recoger = (filas) => {
     for (const f of filas) {
       if (tipos && !tipos.includes(f.tipo)) continue;
+      if (f.tipo === 'tvEpisode' && episodios !== 'todos' && !(episodios === 'documentales' && /Documentary/.test(f.generos || ''))) continue;
       if (!vistos.has(f.id)) vistos.set(f.id, f);   // un título casa a veces por varios «aka»: una vez basta
     }
   };
@@ -158,7 +168,8 @@ export function buscarEnImdb(titulo, { anio = null, tipos = null, limite = 10 } 
   const hayFechados = conAnio();
   return [...vistos.values()]
     .filter((f) => !anio || (f.anio ? distancia(f) <= 1 : !hayFechados))
-    .sort((a, b) => distancia(a) - distancia(b) || (b.votos || 0) - (a.votos || 0))
+    // A igual año, la obra antes que un episodio que se llame igual; luego, los votos.
+    .sort((a, b) => distancia(a) - distancia(b) || (a.tipo === 'tvEpisode') - (b.tipo === 'tvEpisode') || (b.votos || 0) - (a.votos || 0))
     .slice(0, limite)
     .map(fichaDe);
 }
@@ -169,6 +180,7 @@ const TIPO_SCOUT = {
   short: 'corto', tvShort: 'corto',
   tvSeries: 'serie', tvMiniSeries: 'serie',
   tvSpecial: 'especial',
+  tvEpisode: 'episodio',   // un episodio documental (con el género) se trata como documental: una obra suelta
 };
 
 /**
@@ -195,6 +207,20 @@ export function identificarAudiovisual(titulo, { anio = null } = {}) {
   if (!seguro && primero.votos >= 10 * Math.max(segundo?.votos || 0, 1) && primero.votos >= 1000) seguro = true;
   if (!seguro && candidatos.every((c) => tipoDe(c) === tipoDe(primero))) seguro = true;   // todos dicen lo mismo
   return { tipo: tipoDe(primero), documental: primero.generos.includes('Documentary'), ficha: primero, candidatos, seguro };
+}
+
+/**
+ * El EPISODIO `temporada`x`episodio` de la serie `titulo` («Breaking Bad», 1, 2 → «Cat's in the Bag…»), para
+ * clasificar episodios de series descargadas (usuario, 6-dic). La serie es la más votada con ese título (o la del año,
+ * si se da). Devuelve { serie: <ficha>, episodio: <ficha> | null } o null si la serie no está.
+ */
+export function episodioDeSerie(titulo, temporada, episodio, { anio = null } = {}) {
+  if (!abrir()) return null;
+  const [serie] = buscarEnImdb(titulo, { anio, tipos: ['tvSeries', 'tvMiniSeries'], limite: 1, episodios: 'ninguno' });
+  if (!serie) return null;
+  stmts.episodio ||= db.prepare('SELECT * FROM titulos WHERE padre = ? AND temporada = ? AND episodio = ? LIMIT 1');
+  const fila = stmts.episodio.get(Number(serie.imdb.slice(2)), temporada, episodio);
+  return { serie, episodio: fila ? fichaDe(fila) : null };
 }
 
 /** Fecha de los volcados con que se construyó (meta del ETL), o null. */

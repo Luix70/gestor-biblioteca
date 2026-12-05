@@ -5463,7 +5463,9 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
       expande en su PROPIA carpeta con su nombre (si dentro hay una sola carpeta, esa toma el nombre; un solo fichero
       queda suelto), de forma recursiva, y tras comprobar que está todo SE BORRA el comprimido con todas sus partes:
       ni duplicados comprimido/descomprimido ni contenidos de dos comprimidos mezclados. RAR por volúmenes
-      («X.part01.rar…», «X.rar + X.r00…») con UnRAR/unar; 7z/zip partido («X.m4v.7z.001, .002…») se une y se abre.
+      («X.part01.rar…», «X Part1.RAR…», «X.rar + X.r00…») con UnRAR/unar; 7z/zip partido («X.m4v.7z.001, .002…») se
+      une y se abre. TODO .rar (no solo los multiparte) se abre con UnRAR/unar: el lector de bsdtar no sabe RAR con
+      filtros ni PPMd (6-dic, tres RAR de DVD1_A).
       No se abren: .cbz/.cbr/.cb7, ISO/IMG, instaladores, comprimidos de solo imágenes. Diario en
       logs/scout/expansiones-*.jsonl. Luego, la clasificación normal.
     - _INCOMPLETOS/<nombre>/: descargas a medias (.part, .crdownload, .!qB, .aria2…) y comprimidos por volúmenes a
@@ -5528,6 +5530,10 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
     una serie de documentales sigue siendo SERIE) y la guía lleva título oficial, año, géneros, minutos, nota,
     directores y el enlace tt…; con homónimos de tipos distintos solo empuja y lista los candidatos. Una serie por
     numeración de episodios no se vuelve película por un homónimo. Sin imdb.db todo sigue como antes.
+    Episodios (6-dic): se guardan los ~4,5 M con título propio, con su serie, temporada y nº («The Lost Legions of
+    Varus» = «Secret History» 9x4, documental). SCOUT solo casa por título los episodios DOCUMENTALES (los de ficción
+    —«Pilot», «The Beginning»…— casarían con cualquier película); para series descargadas está
+    buscador-imdb·episodioDeSerie(serie, temporada, nº). Con año, «Título» casa con «Título: subtítulo» del mismo año.
     «Título: subtítulo» da carpeta «Título - subtítulo».
     CAJÓN DE SASTRE = OTRA RAÍZ (5-dic, «M:\SIN CLASIFICAR»): una carpeta llamada «Sin clasificar», «Por clasificar»,
     «Varios», «Misc», «Otros», «Descargas», «Nueva carpeta», «Unsorted», «Temp», «Escritorio»… (con «_», «#» o números

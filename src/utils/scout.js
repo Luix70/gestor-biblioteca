@@ -656,6 +656,8 @@ function contrastarConImdb(tipoNombre, pesos, datos, indicios = []) {
     votos_imdb: f.votos || undefined,
     directores: f.directores,
     serie_documental: tipo === 'serie' && r.documental ? true : undefined,
+    // Episodio documental de una serie de la tele («The Lost Legions of Varus» = «Secret History» 9x4).
+    episodio_de: f.serie ? { serie: f.serie, imdb: f.serie_imdb, temporada: f.temporada, episodio: f.episodio } : undefined,
     temporadas: f.temporadas,
     episodios_imdb: f.episodios,
   };

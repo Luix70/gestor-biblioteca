@@ -24,9 +24,11 @@
  * Los opcionales que falten se saltan con aviso; se pueden añadir después con --desde-cero.
  *
  * Qué se guarda: todo lo que no es episodio ni videojuego (movie, tvMovie, video, short, tvShort, tvSeries,
- * tvMiniSeries, tvSpecial), adultos incluidos con su marca.
+ * tvMiniSeries, tvSpecial), adultos incluidos con su marca; y los episodios con título propio (~4,5 M, documentales
+ * y de ficción), con su serie, temporada y número.
  * Tablas:
- *   titulos(id, tipo, titulo, original, anio, anio_fin, minutos, generos, adulto, nota, votos, temporadas, episodios, directores)
+ *   titulos(id, tipo, titulo, original, anio, anio_fin, minutos, generos, adulto, nota, votos, temporadas, episodios,
+ *           directores, padre, temporada, episodio)   — padre/temporada/episodio solo en los episodios
  *   nombres(id, clave, titulo, region, fuente)   — clave = buscador-imdb·claveTitulo (UNA sola regla con la consulta)
  *   personas(id, nombre)      meta(k, v)
  */
@@ -49,6 +51,14 @@ const DESTINO = arg('--destino') || rutaImdb();
 const TMP = `${DESTINO}.tmp`;
 
 const TIPOS_GUARDADOS = new Set(['movie', 'tvMovie', 'video', 'short', 'tvShort', 'tvSeries', 'tvMiniSeries', 'tvSpecial']);
+// EPISODIOS con título propio (~4,5 M de 10 M), con su serie, temporada y número:
+//   · los DOCUMENTALES (usuario, 5-dic: «The Lost Legions of Varus», 2001, no salía — es el 9x4 de «Secret History»):
+//     muchos documentales sueltos son episodios de una serie de la tele;
+//   · y los de FICCIÓN (usuario, 6-dic: «nos podría ser útil en el futuro para clasificar los episodios de las series
+//     descargadas»): «Breaking.Bad.S01E02.mkv» → serie + 1x02 → «Cat's in the Bag…».
+// «Episode #1.2», «Folge 12», «12/03/2001»: sin título propio, no se guardan (la numeración ya está en la serie).
+const RE_EPISODIO_SIN_TITULO = /^(episode|épisode|episodio|epizod|folge|afl(evering)?|cap[ií]tulo|programa|part|parte|#|\d)[\s#.\d/:-]*$|^[\d\s.#/:-]+$/i;
+const guardarEpisodio = (tipo, titulo) => tipo === 'tvEpisode' && !RE_EPISODIO_SIN_TITULO.test(String(titulo).trim());
 const LOTE = 50_000;   // filas por transacción
 
 const fichero = (nombre) => path.join(ORIGEN, `${nombre}.tsv.gz`);
@@ -69,7 +79,8 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS titulos (
     id INTEGER PRIMARY KEY, tipo TEXT, titulo TEXT, original TEXT, anio INTEGER, anio_fin INTEGER,
     minutos INTEGER, generos TEXT, adulto INTEGER, nota REAL, votos INTEGER,
-    temporadas INTEGER, episodios INTEGER, directores TEXT
+    temporadas INTEGER, episodios INTEGER, directores TEXT,
+    padre INTEGER, temporada INTEGER, episodio INTEGER
   );
   CREATE TABLE IF NOT EXISTS nombres (id INTEGER, clave TEXT, titulo TEXT, region TEXT, fuente INTEGER);
   CREATE TABLE IF NOT EXISTS personas (id INTEGER PRIMARY KEY, nombre TEXT);
@@ -126,7 +137,7 @@ if (!faseHecha('basics')) {
   const insNombre = db.prepare('INSERT INTO nombres (id, clave, titulo, region, fuente) VALUES (?, ?, ?, ?, 0)');
   const guardar = db.transaction((filas) => {
     for (const [tconst, tipo, principal, original, adulto, desde, hasta, minutos, generos] of filas) {
-      if (!TIPOS_GUARDADOS.has(tipo)) continue;
+      if (!TIPOS_GUARDADOS.has(tipo) && !guardarEpisodio(tipo, principal)) continue;
       const id = idNum(tconst);
       insTitulo.run(id, tipo, principal, nulo(original), entero(desde), entero(hasta), entero(minutos), nulo(generos), adulto === '1' ? 1 : 0);
       const c1 = claveTitulo(principal);
@@ -158,8 +169,11 @@ if (!faseHecha('ratings') && hay('title.ratings')) {
 // tconst parentTconst seasonNumber episodeNumber  (los episodios no se guardan: solo se cuentan)
 if (!faseHecha('episode') && hay('title.episode')) {
   const porSerie = new Map();   // id de la serie → [episodios, temporada máxima]
+  const deEpisodio = [];         // episodios documentales guardados: [id, serie, temporada, nº]
   await recorrer('title.episode', 'Episodios', (filas) => {
-    for (const [, padre, temporada] of filas) {
+    for (const [hijo, padre, temporada, numero] of filas) {
+      const idHijo = idNum(hijo);
+      if (guardados.has(idHijo)) deEpisodio.push([idHijo, idNum(padre), entero(temporada), entero(numero)]);
       const id = idNum(padre);
       if (!guardados.has(id)) continue;
       const a = porSerie.get(id) || [0, 0];
@@ -170,6 +184,9 @@ if (!faseHecha('episode') && hay('title.episode')) {
   });
   const upd = db.prepare('UPDATE titulos SET episodios = ?, temporadas = ? WHERE id = ?');
   db.transaction(() => { for (const [id, [n, t]] of porSerie) upd.run(n, t || null, id); })();
+  const updEp = db.prepare('UPDATE titulos SET padre = ?, temporada = ?, episodio = ? WHERE id = ?');
+  db.transaction(() => { for (const [id, padre, t, e] of deEpisodio) updEp.run(padre, t, e, id); })();
+  console.log(`   ${deEpisodio.length.toLocaleString('es')} episodios con su serie, temporada y número.`);
   console.log(`   ${porSerie.size.toLocaleString('es')} series con episodios.`);
   marcarFase('episode');
 } else if (!hay('title.episode')) console.warn('   ⚠ falta title.episode: las series no llevarán nº de episodios.');
@@ -236,6 +253,7 @@ console.log('   Creando índices…');
 db.exec(`
   CREATE INDEX IF NOT EXISTS nombres_clave ON nombres (clave);
   CREATE INDEX IF NOT EXISTS nombres_id ON nombres (id);
+  CREATE INDEX IF NOT EXISTS titulos_episodio ON titulos (padre, temporada, episodio) WHERE padre IS NOT NULL;
 `);
 ponerMeta('fecha_volcado', fs.statSync(fichero('title.basics')).mtime.toISOString().slice(0, 10));
 ponerMeta('construido', new Date().toISOString());

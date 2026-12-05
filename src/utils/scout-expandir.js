@@ -43,8 +43,10 @@ const RE_NO_SE_ABRE = /\.(cbz|cbr|cb7|iso|img|nrg|mdf|bin|cue)$/i;
  */
 export function primeraParte(nombre, hermanos = []) {
   if (RE_NO_SE_ABRE.test(nombre)) return null;
-  let m = nombre.match(/^(.*)\.part0*(\d+)\.rar$/i);
-  if (m) return Number(m[2]) === 1 ? { base: m[1], tipo: 'rar', multiparte: true } : null;
+  // «X.part01.rar», y también «X Part1.RAR» / «X_part1.rar» (5-dic, DVD1_A/Anon: «Como Recargar Cartuchos De Tinta
+  // Part1.RAR … Part3.RAR» se abrían cada uno por su lado y fallaban).
+  let m = nombre.match(/^(.*?)([\s._-])part0*(\d+)\.rar$/i);
+  if (m) return Number(m[3]) === 1 ? { base: m[1], sep: m[2], tipo: 'rar', multiparte: true } : null;
   m = nombre.match(/^(.*)\.(7z|zip|rar|tar)\.0*(\d{1,3})$/i);
   if (m) return Number(m[3]) === 1 ? { base: m[1], tipo: m[2].toLowerCase(), partido: true, multiparte: true } : null;
   m = nombre.match(/^(.*)\.(zip|7z|rar|tar|tgz|tar\.gz|tar\.bz2|tar\.xz)$/i);
@@ -60,6 +62,12 @@ export function partesDe(nombre, hermanos) {
   const p = primeraParte(nombre, hermanos);
   if (!p || !p.multiparte) return [nombre];
   const b = p.base.toLowerCase();
+  if (p.sep !== undefined) {
+    // RAR «.partN»: la misma base, el mismo separador y «partN.rar».
+    const escapar = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`^${escapar(p.base)}${escapar(p.sep)}part0*(\\d+)\\.rar$`, 'i');
+    return hermanos.filter((h) => re.test(h)).sort((a, c) => Number(a.match(re)[1]) - Number(c.match(re)[1]));
+  }
   const casan = hermanos.filter((h) => {
     const x = h.toLowerCase();
     if (!x.startsWith(b + '.')) return false;
@@ -157,7 +165,9 @@ export async function expandirComprimido(dir, nombre, hermanos) {
       await juntarPartes(dir, partes, juntado);
       archivo = juntado;
     }
-    const rarMulti = p.tipo === 'rar' && p.multiparte;
+    // CUALQUIER rar con UnRAR/unar, no solo los multiparte: el lector de bsdtar no sabe RAR con filtros, PPMd ni muchos
+    // RAR5 («Parsing filters is unsupported», «Invalid PPMd sequence», 5-dic).
+    const rarMulti = p.tipo === 'rar';
     let listadas = null;
     try { listadas = await listarFicheros(archivo, { rarMulti }); } catch { listadas = null; }
     await extraerEn(archivo, tmp, { rarMulti });
