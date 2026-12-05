@@ -498,6 +498,24 @@ const colAudioVistas = new Set();
 // «ya catalogado»): se DEJAN de reintentar para no entrar en bucle (se reprocesarían en cada escaneo). El
 // origen se conserva en el Inbox (con .noborrar); el usuario decide qué hacer. Se olvida al desaparecer.
 const omitidasDefinitivas = new Set();
+// Carpetas-unidad que fallaron SIN ser definitivas (copia no íntegra, nada detectado, error inesperado…): se
+// APLAZAN `VIGILANTE_REINTENTO_FALLO_MIN` en vez de reintentarse en cada escaneo (cada 10 s el log se llenaba
+// con el mismo «✗ … se CONSERVA el origen», 5-dic). ruta → instante (ms) a partir del cual se puede reintentar.
+// En memoria: un reinicio lo olvida, y eso es una forma razonable de «reintentar ya».
+const carpetasAplazadas = new Map();
+function aplazarCarpeta(ruta, motivo) {
+    const min = Number(process.env.VIGILANTE_REINTENTO_FALLO_MIN) || 360;
+    const hasta = Date.now() + min * 60000;
+    carpetasAplazadas.set(ruta, hasta);
+    const hora = new Date(hasta).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+    console.warn(`  ⏸️  ${path.basename(ruta)}: aplazada ${min} min (hasta las ${hora}) — ${motivo}. Reiniciar o mover la carpeta la reintenta antes.`);
+}
+function estaAplazada(ruta) {
+    const hasta = carpetasAplazadas.get(ruta);
+    if (!hasta) return false;
+    if (Date.now() >= hasta) { carpetasAplazadas.delete(ruta); return false; }
+    return true;
+}
 // Carpetas con acción OMITIR en su _guia.json (para no repetir el log en cada escaneo). Se olvida al desaparecer.
 const omitidasGuia = new Set();
 // Carpetas avisadas como NO CATALOGABLES (una vez por carpeta y arranque, no en cada escaneo).
@@ -685,11 +703,12 @@ async function listarUnidades() {
     for (const conjunto of [omitidasDefinitivas, omitidasGuia, noCatalogablesAvisadas]) {
         for (const dir of conjunto) if (!dirsActuales.has(dir) && !(await rutaExiste(dir))) conjunto.delete(dir);
     }
+    for (const dir of carpetasAplazadas.keys()) if (!dirsActuales.has(dir) && !(await rutaExiste(dir))) carpetasAplazadas.delete(dir);
 
     // Unidades de CARPETA que ya fallaron sin remedio (libro + material sin libro, software duplicado…): la comprobación
     // de clasificarDirectorio solo mira el primer nivel, así que una anidada se volvía a intentar en cada escaneo.
     return unidades.filter((u) => !(u.carpeta && (u.rutas || []).length === 1 && u.rutas[0] === u.carpeta
-        && omitidasDefinitivas.has(u.carpeta)));
+        && (omitidasDefinitivas.has(u.carpeta) || estaAplazada(u.carpeta))));
 }
 
 // ══════════════════════════════ DRY-RUN: el PLAN, sin tocar nada ══════════════════════════════
@@ -1030,7 +1049,7 @@ async function clasificarDirectorio(dir, esRaiz, unidades) {
             // carpeta de primer nivel ya superó ambas comprobaciones antes de recurrir.
             // Rechazada para siempre en esta sesión (duplicado, material sin documento…): a cualquier profundidad, o
             // una subcarpeta rechazada se reintentaría —y avisaría— en cada pasada.
-            if (omitidasDefinitivas.has(ruta)) continue;
+            if (omitidasDefinitivas.has(ruta) || estaAplazada(ruta)) continue;
             if (esRaiz) {
                 if (!(await carpetaEstable(ruta))) {
                     console.log(`  ⏳ ${e.name}: carpeta aún copiándose — se espera a que termine (no se procesa a medias).`);
@@ -2700,8 +2719,9 @@ async function procesarCola() {
                         } else {
                             console.warn(`  ✗ software: ${rs.motivo} (se CONSERVA el origen)`);
                             if (rs.permanente) omitidasDefinitivas.add(u.carpeta);
+                            else aplazarCarpeta(u.carpeta, rs.motivo);
                         }
-                    } catch (err) { console.error(`  ✗ software falló: ${err.message} (se CONSERVA el origen)`); }
+                    } catch (err) { console.error(`  ✗ software falló: ${err.message} (se CONSERVA el origen)`); aplazarCarpeta(u.carpeta, err.message); }
                     continue;
                 }
                 // INTACTA (guía): la carpeta se conserva ÍNTEGRA en el árbol CDU y deja UN registro que apunta
@@ -2716,8 +2736,9 @@ async function procesarCola() {
                         } else {
                             console.warn(`  ✗ intacta: ${ri.motivo} (se CONSERVA el origen)`);
                             if (ri.permanente) omitidasDefinitivas.add(u.carpeta);
+                            else aplazarCarpeta(u.carpeta, ri.motivo);
                         }
-                    } catch (err) { console.error(`  ✗ intacta falló: ${err.message} (se CONSERVA el origen)`); }
+                    } catch (err) { console.error(`  ✗ intacta falló: ${err.message} (se CONSERVA el origen)`); aplazarCarpeta(u.carpeta, err.message); }
                     continue;
                 }
                 // LIBRO + MATERIAL AUXILIAR (guía): el documento principal por el PIPELINE NORMAL (libro de
@@ -2736,9 +2757,9 @@ async function procesarCola() {
                                 omitidasDefinitivas.add(u.carpeta);
                                 await escribirAvisoNoCatalogable(u.carpeta, { motivo: rlm.motivo, porExtension: {}, faltanSfv: [] },
                                     { donde: 'se queda en el Inbox sin catalogar' });
-                            }
+                            } else aplazarCarpeta(u.carpeta, rlm.motivo);
                         }
-                    } catch (err) { console.error(`  ✗ libro + material falló: ${err.message} (se CONSERVA el origen)`); }
+                    } catch (err) { console.error(`  ✗ libro + material falló: ${err.message} (se CONSERVA el origen)`); aplazarCarpeta(u.carpeta, err.message); }
                     continue;
                 }
                 // TRANSMEDIA: copia el árbol verbatim al CDU + cataloga (un doc por PDF, audios, ruta_fija) y
@@ -2755,8 +2776,9 @@ async function procesarCola() {
                         } else {
                             console.warn(`  ✗ transmedia: ${rt.motivo} (se CONSERVA el origen)`);
                             if (rt.permanente) omitidasDefinitivas.add(u.carpeta); // duplicado real: no reintentar (evita bucle)
+                            else aplazarCarpeta(u.carpeta, rt.motivo);
                         }
-                    } catch (err) { console.error(`  ✗ transmedia falló: ${err.message} (se CONSERVA el origen)`); }
+                    } catch (err) { console.error(`  ✗ transmedia falló: ${err.message} (se CONSERVA el origen)`); aplazarCarpeta(u.carpeta, err.message); }
                     continue;
                 }
                 // AUDIOLIBRO PURO: copia verbatim + 1 documento (playlist + carrusel) por audiolibro; recicla el
@@ -2770,8 +2792,9 @@ async function procesarCola() {
                         else {
                             console.warn(`  ✗ audiolibro: ${(ra.resultados || [])[0]?.motivo || 'sin resultado'} (se CONSERVA el origen)`);
                             if (ra.permanente) omitidasDefinitivas.add(u.carpeta); // ya catalogado: no reintentar (evita bucle)
+                            else aplazarCarpeta(u.carpeta, (ra.resultados || [])[0]?.motivo || ra.motivo || 'sin resultado');
                         }
-                    } catch (err) { console.error(`  ✗ audiolibro falló: ${err.message} (se CONSERVA el origen)`); }
+                    } catch (err) { console.error(`  ✗ audiolibro falló: ${err.message} (se CONSERVA el origen)`); aplazarCarpeta(u.carpeta, err.message); }
                     continue;
                 }
                 // COLECCIÓN DE AUDIOLIBROS: copia verbatim + una colección con un doc por libro (audiolibro),
@@ -2781,12 +2804,31 @@ async function procesarCola() {
                     try {
                         const rc = await ingestarColeccionAudiolibros(u.carpeta, {});
                         const oks = (rc.resultados || []).filter((r) => r.ok);
+                        // Motivo: el de la colección o, si no se detectó ninguna, el general (antes se perdía y el
+                        // log decía solo «sin resultado»).
+                        const motivoCol = (rc.resultados || [])[0]?.motivo || rc.motivo || 'sin resultado';
+                        const definitivo = rc.permanente || (rc.resultados || []).some((r) => r.permanente);
                         if (rc.ok) { oks.forEach((r) => console.log(`  ✔ «${r.coleccion}» · ${r.insertados} miembro(s)${r.videos ? ` (incl. ${r.videos} vídeo/s)` : ''}`)); tally.coleccionAudio = (tally.coleccionAudio || 0) + oks.length; procesadas++; }
-                        else {
-                            console.warn(`  ✗ colección de audiolibros: ${(rc.resultados || [])[0]?.motivo || 'sin resultado'} (se CONSERVA el origen)`);
-                            if (rc.permanente) omitidasDefinitivas.add(u.carpeta); // ya existe: no reintentar (evita bucle)
+                        else if (!(rc.resultados || []).length) {
+                            // NO HAY COLECCIÓN dentro (p. ej. la guía dijo «colección» de un único audiolibro de
+                            // 20 pistas, «20 Philosophers in 90 Minutes», 5-dic): se intenta como AUDIOLIBRO suelto,
+                            // que es lo que es. Si tampoco, se aplaza (no se reintenta cada 10 s).
+                            console.warn(`  ✗ colección de audiolibros: ${motivoCol} → se intenta como AUDIOLIBRO suelto…`);
+                            const ra = await ingestarAudiolibro(u.carpeta, {});
+                            const oka = (ra.resultados || []).filter((r) => r.ok);
+                            if (ra.ok) { oka.forEach((r) => console.log(`  ✔ «${r.titulo}» · ${r.audios} pistas · ${r.imagenes} imágenes`)); tally.audiolibro = (tally.audiolibro || 0) + oka.length; procesadas++; }
+                            else {
+                                const motivoA = (ra.resultados || [])[0]?.motivo || ra.motivo || 'sin resultado';
+                                console.warn(`  ✗ audiolibro: ${motivoA} (se CONSERVA el origen)`);
+                                if (ra.permanente) omitidasDefinitivas.add(u.carpeta);
+                                else aplazarCarpeta(u.carpeta, `ni colección ni audiolibro (${motivoA})`);
+                            }
+                        } else {
+                            console.warn(`  ✗ colección de audiolibros: ${motivoCol} (se CONSERVA el origen)`);
+                            if (definitivo) omitidasDefinitivas.add(u.carpeta); // ya existe: no reintentar (evita bucle)
+                            else aplazarCarpeta(u.carpeta, motivoCol);
                         }
-                    } catch (err) { console.error(`  ✗ colección de audiolibros falló: ${err.message} (se CONSERVA el origen)`); }
+                    } catch (err) { console.error(`  ✗ colección de audiolibros falló: ${err.message} (se CONSERVA el origen)`); aplazarCarpeta(u.carpeta, err.message); }
                     continue;
                 }
                 // Comprobar si el archivo terminó de escribirse (o es un fantasma de 0 bytes).

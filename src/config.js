@@ -84,6 +84,7 @@ export const AJUSTES = {
     IA_PRECIO_SALIDA_USD_M: 2.50,    // … y de salida (los de razonamiento se cobran como salida)
     IA_USD_A_EUR: 0.92,              // cambio para mostrar el coste en euros
     ESCANEO_PDF_MIN_PAGINAS: 12,     // carpeta de la RAÍZ del Inbox de solo imágenes con al menos N páginas (o algún TIF) → un PDF por libro antes de clasificar (utils/escaneo-a-pdf.js); con menos, servicio-ingesta las une en un PDF al catalogarlas: nunca son «papel» si no vienen de una captura del panel
+    VIGILANTE_REINTENTO_FALLO_MIN: 360, // carpeta-unidad (colección de audiolibros, transmedia, software…) que falló SIN ser definitiva: no se reintenta hasta pasados N min (o reinicio). Antes se reintentaba cada 10 s, en bucle (5-dic, «20 Philosophers in 90 Minutes»)
     INSPECCION_IA_REINTENTO_MIN: 15, // si la IA no responde, la carpeta ESPERA en el Inbox y se reintenta cada N min…
     INSPECCION_IA_ESPERA_MAX_H: 6,   // …hasta este tope; pasado, se ingiere con las reglas de siempre (sin guías de la IA)
     INSPECCION_IA_VISION: 1,         // 1 = en cada TIRADA DE REVISTAS, UNA llamada de visión con la portada, las primeras
