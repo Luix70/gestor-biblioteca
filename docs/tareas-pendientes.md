@@ -17,6 +17,13 @@
 
 ## 1. Scripts por ejecutar
 
+### 0.50 SCOUT: explorador de unidades (5-dic) — en el PC, sobre U: (mueve carpetas)
+- Primero en seco y revisar el informe (`logs/scout/informe-*.txt`):
+  `node scripts/scout.js "U:\_SIN CLASIFICAR" --inbox "U:\Inbox" --preproceso "U:\PreProceso"`
+- Luego `--ejecutar` (el mismo comando). Dosifica con `--max-gb` (50 por defecto) para no atascar la ingesta.
+- Lo mismo con `_BIBLIOTHECA ALEXANDRINA`, `_THE ALL EMBRACING LIBRARY`, `World Tracker Library`, `_TRAINING`…
+- Fase 2 pendiente: volcado de IMDb → `imdb.db` (película/documental/año/3D), TMDB, MusicBrainz.
+
 ### 0.53 «null» escrito como texto en las fichas (1-dic) — en el NAS (borra entidades basura, no libros)
 Algunos modelos de IA responden "null"/"None"/"N/A" como texto: rechazo por esquema con `año_edicion`, y una editorial
 «null» (84 libros el 1-dic, y subiendo hasta desplegar), autores «NONE»/«n/a», sinopsis y palabras clave «N/A»/«-», un

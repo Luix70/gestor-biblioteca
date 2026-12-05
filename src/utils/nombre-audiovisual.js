@@ -1,0 +1,202 @@
+/**
+ * NOMBRES AUDIOVISUALES — qué dice el nombre de un vídeo (o de su carpeta) sobre lo que es, SIN abrirlo y SIN IA.
+ *
+ * Los ficheros de vídeo que circulan llevan el nombre de su «release», con una gramática bastante fija:
+ *   Titulo.Del.Titulo.AÑO.[3D.SBS].CALIDAD.ORIGEN.AUDIO.VIDEO-GRUPO.ext
+ *   Cormans.World.2011.DVDRiP.AC3-5.1.XviD-SiC.avi
+ *   Beowulf.3D.SBS.BDrip.1080.Spanish.Ac3.English.DTS.Baalberith.mkv
+ * El TÍTULO es lo que va antes del primer elemento técnico (año, calidad, origen, códec, idioma…); el AÑO es el
+ * primero tras el título; «S01E02» o «1x02» es un episodio de serie; «3D SBS» un 3D estereoscópico (una señal que
+ * más adelante desambigua: de Beowulf solo la de 2007 se estrenó en 3D).
+ *
+ * Además se buscan PISTAS de clase (documental, tutorial/curso, concierto) en el nombre y en la ruta. Son eso,
+ * pistas: el tipo definitivo de una película/documental lo dará el cotejo con IMDb (fase 2 de SCOUT); aquí, sin
+ * pista, un vídeo suelto queda como «película» con `por_confirmar`.
+ *
+ * Lo usa utils/scout.js para clasificar las carpetas audiovisuales y dejarles su `_guia.json`.
+ */
+import path from 'node:path';
+
+// Elementos técnicos de un nombre de release (en minúsculas, sin puntos). El título acaba en el primero de ellos.
+const TECNICOS = new Set([
+  // origen
+  'dvdrip', 'bdrip', 'brrip', 'bluray', 'blu-ray', 'bd', 'bdremux', 'remux', 'hdrip', 'webrip', 'web-dl', 'webdl', 'web',
+  'hdtv', 'pdtv', 'dsr', 'dvd', 'dvd5', 'dvd9', 'dvdscr', 'screener', 'cam', 'ts', 'tc', 'vhsrip', 'tvrip', 'satrip',
+  'microhd', 'hdtvrip', 'uhd', 'hdr', 'hdr10', 'dv',
+  // calidad
+  '480p', '576p', '720p', '1080p', '1080i', '2160p', '4k', '1080', '720', '2160', 'hd', 'fullhd', 'sd',
+  // códecs
+  'xvid', 'divx', 'x264', 'x265', 'h264', 'h265', 'hevc', 'avc', 'mpeg2', 'vc1', '10bit',
+  'ac3', 'dts', 'dts-hd', 'aac', 'mp3', 'flac', 'truehd', 'atmos', 'dd5', 'dd51', 'eac3', '51ch', '71ch', '20ch',
+  // 3D
+  '3d', 'sbs', 'hsbs', 'half-sbs', 'ou', 'hou', 'h-ou', 'tab',
+  // idiomas y subtítulos
+  'spanish', 'castellano', 'espanol', 'español', 'esp', 'spa', 'latino', 'lat', 'english', 'eng', 'ingles', 'inglés',
+  'vose', 'vos', 'vo', 'dual', 'multi', 'multisub', 'subs', 'subbed', 'french', 'german', 'italian', 'catalan', 'català',
+  // marcas de edición
+  'proper', 'repack', 'internal', 'extended', 'unrated', 'uncut', 'remastered', 'limited', 'dc', 'directors', 'cut',
+  'imax', 'complete', 'rip',
+]);
+const IDIOMAS = {
+  spanish: 'es', castellano: 'es', espanol: 'es', 'español': 'es', esp: 'es', spa: 'es', latino: 'es-419', lat: 'es-419',
+  english: 'en', eng: 'en', ingles: 'en', 'inglés': 'en', french: 'fr', german: 'de', italian: 'it', catalan: 'ca', 'català': 'ca',
+};
+const TRES_D = new Set(['3d', 'sbs', 'hsbs', 'half-sbs', 'ou', 'hou', 'h-ou', 'tab']);
+
+// Pistas de CLASE (en el nombre del fichero, de la carpeta o de cualquier carpeta de la ruta).
+const RE_DOCUMENTAL = /\b(documentar(y|ies)|documental(es)?|docu|national\s*geographic|nat\s*geo|bbc\s*(earth|four|two|horizon)?|discovery(\s*channel)?|history\s*channel|pbs|nova|frontline|arte\s*tv|redes|cosmos|planet\s*earth|blue\s*planet)\b/i;
+const RE_TUTORIAL = /\b(udemy|lynda|pluralsight|coursera|edx|masterclass|skillshare|domestika|linkedin\s*learning|video2brain|packt|infiniteskills|cbt\s*nuggets|o'?reilly|tuts\s*\+|tutorial(es|s)?|course|curso|lesson|lecci[oó]n|clase|training|workshop|taller|webinar|bootcamp|m[oó]dulo|module|modulo)\b/i;
+const RE_CONCIERTO = /\b(live\s+(at|in|from)|en\s+directo|concierto|concert|unplugged|tour)\b/i;
+const RE_EPISODIO = /^(?:s(\d{1,2})e(\d{1,3})|(\d{1,2})x(\d{2,3}))$/i;
+const RE_TEMPORADA = /\b(season|temporada|series|serie|miniseries|mini-serie)\b/i;
+const RE_MUESTRA = /(^|[\s._-])(sample|muestra|trailer|preview)([\s._-]|$)/i;
+
+const AÑO_MAX = new Date().getFullYear() + 1;
+const esAño = (t) => /^(18|19|20)\d{2}$/.test(t) && Number(t) >= 1895 && Number(t) <= AÑO_MAX;
+
+/**
+ * Descompone el nombre de un vídeo (o de una carpeta de release).
+ * @returns {{titulo:string, anio:number|null, temporada:number|null, episodio:number|null, tres_d:boolean,
+ *            calidad:string|null, idiomas:string[], grupo:string|null}}
+ */
+export function parsearNombreAudiovisual(nombre) {
+  let base = path.basename(String(nombre || ''));
+  base = base.replace(/\.(avi|mp4|mkv|mov|webm|wmv|flv|m4v|mpe?g|ogv|m2ts|ts|vob|divx|3gp|iso)$/i, '');
+  // «5.1» y «7.1» (canales de audio) antes de quitar los puntos, o se quedan en «5 1».
+  base = base.replace(/\b([257])\.([01])\b/g, '$1$2ch');
+  // Grupo de release: «-SiC» al final.
+  let grupo = null;
+  const mg = base.match(/-([A-Za-z0-9]{2,20})$/);
+  if (mg) { grupo = mg[1]; base = base.slice(0, -mg[0].length); }
+
+  const tokens = base.replace(/[._]/g, ' ').split(/[\s\[\]\(\){}]+|\s-\s/).map((t) => t.trim()).filter(Boolean);
+  let fin = tokens.length;
+  let anio = null, temporada = null, episodio = null;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i].toLowerCase();
+    const ep = t.match(RE_EPISODIO);
+    if (ep) { temporada = Number(ep[1] || ep[3]); episodio = Number(ep[2] || ep[4]); fin = Math.min(fin, i); break; }
+    // Un año en la primera posición es parte del título («2001 A Space Odyssey 1968»).
+    if (i > 0 && esAño(t)) { anio = Number(t); fin = Math.min(fin, i); break; }
+    if (i > 0 && TECNICOS.has(t.replace(/\./g, ''))) { fin = Math.min(fin, i); break; }
+  }
+  // El año puede venir DESPUÉS del primer técnico («Beowulf 3D 2007 …»): se busca en lo que queda.
+  if (!anio) anio = Number(tokens.slice(fin).find((t) => esAño(t))) || null;
+
+  const resto = tokens.slice(fin).map((t) => t.toLowerCase());
+  const tres_d = resto.some((t) => TRES_D.has(t));
+  const calidad = resto.find((t) => /^(480|576|720|1080|2160)[pi]?$|^4k$/.test(t)) || null;
+  const idiomas = [...new Set(resto.map((t) => IDIOMAS[t]).filter(Boolean))];
+  const titulo = tokens.slice(0, fin).join(' ').replace(/\s+/g, ' ').trim();
+  return { titulo, anio, temporada, episodio, tres_d, calidad, idiomas, grupo };
+}
+
+/** ¿Es un vídeo de muestra/tráiler que acompaña al de verdad? */
+export const esMuestra = (nombre) => RE_MUESTRA.test(path.basename(String(nombre || ''), path.extname(String(nombre || ''))));
+
+/** Las pistas de clase que da un texto (nombre o ruta). */
+export function pistasDeClase(texto) {
+  const s = String(texto || '').replace(/[._]/g, ' ');
+  const p = [];
+  if (RE_DOCUMENTAL.test(s)) p.push('documental');
+  if (RE_TUTORIAL.test(s)) p.push('tutorial');
+  if (RE_CONCIERTO.test(s)) p.push('concierto');
+  if (RE_TEMPORADA.test(s)) p.push('serie');
+  return p;
+}
+
+// Vídeo numerado como una lección: «01 - Introducción.mp4», «1.2 Variables.mp4», «Lesson 03.mp4».
+const RE_NUMERADO = /^(\d{1,3}([.\-_ ]\d{1,3})?|(lesson|lecci[oó]n|clase|tema|unit|unidad|part|parte|cap[ií]tulo|chapter)\s*\d{1,3})[\s._-]/i;
+
+/**
+ * Clasifica una CARPETA con vídeos (sin documentos) por sus nombres.
+ * @param {{nombre:string, rutaRel:string, videos:{n:string,b:number}[], otros:string[]}} carpeta
+ * @returns {{tipo:'pelicula'|'documental'|'serie'|'tutorial'|'concierto'|'coleccion-videos', titulo:string|null,
+ *            anio:number|null, tres_d?:boolean, temporada?:number, confianza:'alta'|'media'|'baja', por_confirmar:boolean,
+ *            señales:string[], ficheros?:object}}
+ */
+export function clasificarCarpetaVideo({ nombre, rutaRel = '', videos = [], otros = [] }) {
+  const señales = [];
+  const reales = videos.filter((v) => !esMuestra(v.n));
+  const lista = reales.length ? reales : videos;
+  const pistasRuta = pistasDeClase(`${rutaRel} ${nombre}`);
+  const pistasFicheros = pistasDeClase(lista.map((v) => v.n).join(' '));
+  const parseados = lista.map((v) => ({ ...v, p: parsearNombreAudiovisual(v.n) }));
+
+  // 1) SERIE: episodios SxxEyy / 1x02.
+  const episodios = parseados.filter((v) => v.p.episodio != null);
+  if (episodios.length && episodios.length >= Math.ceil(lista.length / 2)) {
+    const p = episodios[0].p;
+    señales.push(`${episodios.length} episodio(s) «SxxEyy»`);
+    const temporadas = [...new Set(episodios.map((v) => v.p.temporada))].sort((a, b) => a - b);
+    return { tipo: 'serie', titulo: p.titulo || parsearNombreAudiovisual(nombre).titulo || nombre, anio: p.anio,
+      temporadas, confianza: 'alta', por_confirmar: false, señales };
+  }
+
+  // 2) TUTORIAL / CURSO: pistas en la ruta (Udemy, «Curso»…) o 3+ vídeos numerados como lecciones sin año de estreno.
+  const numerados = lista.filter((v) => RE_NUMERADO.test(v.n));
+  const conAño = parseados.filter((v) => v.p.anio).length;
+  const pareceCurso = numerados.length >= 3 && numerados.length >= lista.length * 0.6 && conAño < lista.length / 2;
+  const materialDeCurso = otros.some((o) => /\.(zip|rar|7z|pdf|pptx?|ipynb|py|js|java|c|cpp|psd|ai|blend|sketch|fig|xlsx?)$/i.test(o));
+  if (pistasRuta.includes('tutorial') || pistasFicheros.includes('tutorial') || pareceCurso) {
+    if (pistasRuta.includes('tutorial') || pistasFicheros.includes('tutorial')) señales.push('nombre de curso/plataforma');
+    if (pareceCurso) señales.push(`${numerados.length} vídeo(s) numerados como lecciones`);
+    if (materialDeCurso) señales.push('material de ejercicios al lado');
+    return { tipo: 'tutorial', titulo: nombre, anio: null, lecciones: lista.length,
+      confianza: señales.length >= 2 ? 'alta' : 'media', por_confirmar: señales.length < 2, señales };
+  }
+
+  // 3) CONCIERTO.
+  if (pistasRuta.includes('concierto') || pistasFicheros.includes('concierto')) {
+    const p = parsearNombreAudiovisual(lista.length === 1 ? lista[0].n : nombre);
+    señales.push('pista de concierto en el nombre');
+    return { tipo: 'concierto', titulo: p.titulo || nombre, anio: p.anio, confianza: 'media', por_confirmar: true, señales };
+  }
+
+  // 4) UNA obra (un vídeo, o varias partes «CD1/CD2» del mismo título): película o documental.
+  const titulos = [...new Set(parseados.map((v) => v.p.titulo.toLowerCase().replace(/\b(cd|disc|disco|part|parte)\s*\d+\b/g, '').trim()))];
+  const esDoc = pistasRuta.includes('documental') || pistasFicheros.includes('documental');
+  if (titulos.length <= 1) {
+    // El nombre del vídeo suele ser el release; si no dice nada (vacío o «VIDEO_TS»), el de la carpeta.
+    const pv = parseados[0]?.p || {};
+    const pc = parsearNombreAudiovisual(nombre);
+    // El de la carpeta manda si dice más: trae el año y el del fichero no, o el del fichero es una sola palabra
+    // («oceanos.mkv» dentro de «National Geographic - Oceanos (2010)»).
+    const carpetaDiceMas = pc.titulo && ((pc.anio && !pv.anio) || (!/\s/.test(pv.titulo || '') && pc.titulo.length > (pv.titulo || '').length));
+    const p = pv.titulo && pv.titulo.length >= 2 && !carpetaDiceMas ? pv : pc;
+    if (esDoc) señales.push('pista de documental en el nombre');
+    if (p.tres_d || pc.tres_d) señales.push('3D estereoscópico');
+    if (p.anio || pc.anio) señales.push(`año ${p.anio || pc.anio}`);
+    return { tipo: esDoc ? 'documental' : 'pelicula', titulo: p.titulo || nombre, anio: p.anio || pc.anio || null,
+      tres_d: !!(p.tres_d || pc.tres_d), calidad: p.calidad || pc.calidad || null,
+      idiomas: [...new Set([...(p.idiomas || []), ...(pc.idiomas || [])])],
+      // Sin pista explícita, película/documental lo decide el cotejo con IMDb (fase 2).
+      confianza: esDoc ? 'media' : 'baja', por_confirmar: true, señales };
+  }
+
+  // 5) VARIAS obras distintas en la misma carpeta: una entrada por fichero.
+  const ficheros = {};
+  for (const v of parseados) {
+    const pf = pistasDeClase(v.n);
+    ficheros[v.n] = { tipo: pf.includes('documental') || esDoc ? 'documental' : 'pelicula', titulo: v.p.titulo || v.n,
+      anio: v.p.anio, tres_d: v.p.tres_d || undefined, por_confirmar: true };
+  }
+  señales.push(`${titulos.length} títulos distintos`);
+  return { tipo: 'coleccion-videos', titulo: nombre, anio: null, confianza: 'media', por_confirmar: true, señales, ficheros };
+}
+
+/** Clasifica una carpeta de AUDIO sin documentos (música): «Artista - Álbum (Año)». */
+export function clasificarCarpetaAudio({ nombre, audios = [] }) {
+  const m = String(nombre || '').match(/^(.+?)\s+-\s+(.+?)(?:\s*[\[(](\d{4})[\])])?$/);
+  const anio = m?.[3] ? Number(m[3]) : (String(nombre).match(/\b(19|20)\d{2}\b/)?.[0] ? Number(String(nombre).match(/\b(19|20)\d{2}\b/)[0]) : null);
+  return {
+    tipo: 'musica',
+    artista: m ? m[1].trim() : null,
+    titulo: m ? m[2].trim() : nombre,
+    anio,
+    pistas: audios.length,
+    confianza: m ? 'media' : 'baja',
+    por_confirmar: true,
+    señales: m ? ['nombre «Artista - Álbum»'] : [],
+  };
+}
