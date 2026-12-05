@@ -50,11 +50,16 @@ const RE_DOCUMENTAL = /\b(documentar(y|ies)|documental(es)?|docu|national\s*geog
 const RE_TUTORIAL = /\b(udemy|lynda|pluralsight|coursera|edx|masterclass|skillshare|domestika|linkedin\s*learning|video2brain|packt|infiniteskills|cbt\s*nuggets|o'?reilly|tuts\s*\+|tutorial(es|s)?|course|curso|lesson|lecci[oó]n|clase|training|workshop|taller|webinar|bootcamp|m[oó]dulo|module|modulo)\b/i;
 // Clases UNIVERSITARIAS grabadas (no técnicas): The Great Courses / The Teaching Company, «Lecture 12 - …», conferencias,
 // cursos de universidad. Van a _APRENDIZAJE (usuario, 5-dic), no a _TRAINING (cursos técnicos de software).
-export const RE_APRENDIZAJE = /\b(great\s*courses|teaching\s*company|modern\s*scholar|recorded\s*books\s*university|lectures?|conferencias?|lecci[oó]n\s+magistral|universit(y|ad|at)|professor|profesor|catedr[aá]tico|open\s*course\s*ware|ocw|yale|harvard|stanford|berkeley|oxford|cambridge|princeton|sorbonne|uned|seminario|seminar)\b/i;
+export const RE_APRENDIZAJE = /\b(great\s*courses|teaching\s*company|modern\s*scholar|recorded\s*books\s*university|lectures?|conferencias?|lecci[oó]n\s+magistral|universit(y|ad|at)|professor|profesor|prof|catedr[aá]tico|open\s*course\s*ware|ocw|yale|harvard|stanford|berkeley|oxford|cambridge|princeton|sorbonne|uned|seminario|seminar)\b/i;
 const RE_CONCIERTO = /\b(live\s+(at|in|from)|en\s+directo|concierto|concert|unplugged|tour)\b/i;
-const RE_EPISODIO = /^(?:s(\d{1,2})e(\d{1,3})|(\d{1,2})x(\d{2,3}))$/i;
+// «S01E02», «1x02» y, sin temporada, «E01»/«Ep01» (miniseries documentales: «Finding.Jesus…E01.The.Shroud.of.Turin»).
+const RE_EPISODIO = /^(?:s(\d{1,2})e(\d{1,3})|(\d{1,2})x(\d{2,3})|ep?(\d{2,3}))$/i;
 const RE_TEMPORADA = /\b(season|temporada|series|serie|miniseries|mini-serie)\b/i;
 const RE_MUESTRA = /(^|[\s._-])(sample|muestra|trailer|preview)([\s._-]|$)/i;
+
+/** Texto comparable: minúsculas, sin tildes, solo letras y números separados por un espacio. */
+const claveTexto = (s) => String(s || '').toLowerCase().normalize('NFD').replace(new RegExp('[̀-ͯ]', 'g'), '')
+  .replace(/[^a-z0-9]+/g, ' ').trim();
 
 const AÑO_MAX = new Date().getFullYear() + 1;
 const esAño = (t) => /^(18|19|20)\d{2}$/.test(t) && Number(t) >= 1895 && Number(t) <= AÑO_MAX;
@@ -88,7 +93,12 @@ export function parsearNombreAudiovisual(nombre) {
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i].toLowerCase();
     const ep = t.match(RE_EPISODIO);
-    if (ep) { temporada = Number(ep[1] || ep[3]); episodio = Number(ep[2] || ep[4]); fin = Math.min(fin, i); break; }
+    if (ep) {
+      temporada = ep[1] || ep[3] ? Number(ep[1] || ep[3]) : null;
+      episodio = Number(ep[2] || ep[4] || ep[5]);
+      fin = Math.min(fin, i);
+      break;
+    }
     // Un año en la primera posición es parte del título («2001 A Space Odyssey 1968»).
     if (i > 0 && esAño(t)) { anio = Number(t); fin = Math.min(fin, i); break; }
     if (i > 0 && TECNICOS.has(t.replace(/\./g, ''))) { fin = Math.min(fin, i); break; }
@@ -146,10 +156,26 @@ export function clasificarCarpetaVideo({ nombre, rutaRel = '', videos = [], otro
   const episodios = parseados.filter((v) => v.p.episodio != null);
   if (episodios.length && episodios.length >= Math.ceil(lista.length / 2)) {
     const p = episodios[0].p;
-    señales.push(`${episodios.length} episodio(s) «SxxEyy»`);
-    const temporadas = [...new Set(episodios.map((v) => v.p.temporada))].sort((a, b) => a - b);
+    señales.push(`${episodios.length} episodio(s) «SxxEyy»/«E01»`);
+    const temporadas = [...new Set(episodios.map((v) => v.p.temporada).filter((t) => t != null))].sort((a, b) => a - b);
     return { tipo: 'serie', titulo: p.titulo || parsearNombreAudiovisual(nombre).titulo || nombre, anio: p.anio,
       temporadas, confianza: 'alta', por_confirmar: false, señales };
+  }
+
+  // 1b) PROGRAMA DE TV: el nombre de la carpeta se REPITE en los vídeos («La Mitad Invisible/Velazquez. Las meninas. La
+  //     mitad invisible.avi», «Goya. Pinturas negras. La mitad Invisible.mp4»…): es el título del programa y lo que
+  //     varía, el tema de cada episodio (usuario, 5-dic). Sin numeración SxxEyy, pero una serie igualmente. El mismo
+  //     episodio en dos formatos (.avi y .flv) cuenta una vez.
+  const claveProg = claveTexto(nombre);
+  if (lista.length >= 3 && claveProg.split(' ').length >= 2 && claveProg.length >= 6) {
+    const delPrograma = lista.filter((v) => claveTexto(path.parse(v.n).name).includes(claveProg));
+    if (delPrograma.length >= lista.length * 0.6) {
+      const episodiosUnicos = new Set(delPrograma.map((v) => claveTexto(path.parse(v.n).name))).size;
+      señales.push(`el nombre de la carpeta se repite en ${delPrograma.length} de ${lista.length} vídeos: es el PROGRAMA (${episodiosUnicos} episodio(s))`);
+      if (pistasRuta.includes('documental')) señales.push('pista de documental en la ruta');
+      return { tipo: 'serie', titulo: nombre, anio: null, episodios: episodiosUnicos, programa: true,
+        confianza: 'alta', por_confirmar: true, señales };
+    }
   }
 
   // 2) TUTORIAL / CURSO: pistas en la ruta (Udemy, «Curso»…) o 3+ vídeos numerados como lecciones sin año de estreno.
@@ -165,8 +191,10 @@ export function clasificarCarpetaVideo({ nombre, rutaRel = '', videos = [], otro
       confianza: señales.length >= 2 ? 'alta' : 'media', por_confirmar: señales.length < 2, señales };
   }
 
-  // 3) CONCIERTO.
-  if (pistasRuta.includes('concierto') || pistasFicheros.includes('concierto')) {
+  // 3) CONCIERTO: lo dice la ruta, o la MAYORÍA de los vídeos (un episodio «Concierto de Aranjuez» entre treinta no
+  //    convierte la carpeta en un concierto).
+  const deConcierto = lista.filter((v) => pistasDeClase(v.n).includes('concierto')).length;
+  if (pistasRuta.includes('concierto') || (pistasFicheros.includes('concierto') && deConcierto >= lista.length / 2)) {
     const p = parsearNombreAudiovisual(lista.length === 1 ? lista[0].n : nombre);
     señales.push('pista de concierto en el nombre');
     return { tipo: 'concierto', titulo: p.titulo || nombre, anio: p.anio, confianza: 'media', por_confirmar: true, señales };

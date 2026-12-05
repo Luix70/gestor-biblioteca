@@ -123,9 +123,9 @@ for (const a of aplicables) {
   p3.paso(a.rel || path.basename(a.abs));
   try {
     if (!(await sigueComoEnSeco(a))) { saltadas++; p3.nota(`   ⏭  ha cambiado desde el seco, no se toca: ${a.rel}`); continue; }
-    const { destino, original_en, juntados } = await aplicarAccion(a, { raiz: RAIZ });
+    const { destino, original_en, comprimido_borrado, juntados, borrado, notas_descartadas } = await aplicarAccion(a, { raiz: RAIZ });
     hechas++;
-    await fs.appendFile(diario, JSON.stringify({ fecha: new Date(), categoria: a.cat.tipo, bandeja: a.cat.via, origen: a.abs, ficheros: a.ficheros, destino, original_en, juntados }) + '\n');
+    await fs.appendFile(diario, JSON.stringify({ fecha: new Date(), categoria: a.cat.tipo, bandeja: a.cat.via, origen: a.abs, ficheros: a.ficheros, destino, original_en, comprimido_borrado, juntados, borrado, notas_descartadas }) + '\n');
   } catch (e) {
     fallidas++;
     p3.nota(`   ❌ ${a.rel}: ${e.message}`);
@@ -333,7 +333,9 @@ async function deshacer(rutaDiario) {
   const p = progreso(lineas.length, 'Deshaciendo');
   let hechas = 0, faltan = 0;
   for (const m of lineas) {
-    p.paso(path.basename(m.destino || ''));
+    p.paso(path.basename(m.destino || m.origen || ''));
+    // Una copia idéntica BORRADA (comprobada byte a byte) no se puede devolver: su original sigue donde se dejó.
+    if (m.borrado) { p.nota(`   ℹ️  copia idéntica borrada, no se deshace: ${m.origen} (= ${m.borrado.duplicado_de})`); continue; }
     if (!m.destino || !(await fs.stat(m.destino).catch(() => null))) { faltan++; p.nota(`   ⚠️  ya no está: ${m.destino}`); continue; }
     if (!EJECUTAR) { hechas++; continue; }
     // Una unidad EXPANDIDA de un comprimido: lo expandido sobra (está en el comprimido) y el original vuelve a su sitio.
@@ -342,6 +344,14 @@ async function deshacer(rutaDiario) {
       await fs.mkdir(path.dirname(m.origen), { recursive: true });
       await moverArbol(m.original_en, await destinoLibre(m.origen));
       await fs.rm(m.destino, { recursive: true, force: true });
+      hechas++;
+      continue;
+    }
+    // Una unidad expandida cuyo comprimido se BORRÓ (solo tenía la anualidad y relleno): lo expandido es ya lo único que
+    // hay, así que NO se borra; la guía de SCOUT sí se retira.
+    if (m.comprimido_borrado) {
+      await fs.rm(path.join(m.destino, '_guia.json'), { force: true }).catch(() => {});
+      p.nota(`   ℹ️  «${m.comprimido_borrado}» se borró al expandirlo: lo expandido se queda en ${m.destino}`);
       hechas++;
       continue;
     }

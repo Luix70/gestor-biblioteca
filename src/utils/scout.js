@@ -25,7 +25,7 @@ import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { formatoDocumento, esVideo, esImagenArchivo } from './criba-material.js';
-import { esAudio } from './lector-audio.js';
+import { esAudio, leerMetadatosAudio } from './lector-audio.js';
 import { evaluarComplejidad } from './inspeccion-auto.js';
 import { sonTomosDeObra, pareceLibroPorCapitulos, detectarLibroDesglosado, detectarDesglosePuro } from './libro-desglosado.js';
 import { esCarpetaCdDePrograma } from './cd-de-programa.js';
@@ -37,6 +37,9 @@ import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMues
 import { musicaOAudiolibro } from './musica-o-audiolibro.js';
 import { clasificarPorNombre } from './revista-por-nombre.js';
 import { primeraParte, partesDe, multiparteIncompleto, RE_DESCARGA_INCOMPLETA } from './scout-expandir.js';
+import { leerNota, RE_NOTA } from './nota-ripeo.js';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { tituloComunDeTomos, cotejarObraEnBiblioteca, identificarTirada, perfilDeTirada, coleccionDeCarpeta, cotejarColeccionEnBiblioteca, materiaDeCarpeta, numerosAAMM, cabeceraEnTexto } from './scout-identidad.js';
 
 const execFileP = promisify(execFile);
@@ -66,6 +69,8 @@ export const CATEGORIAS = {
   dudoso: '_INTERES DUDOSO',
   // Descargas a medias y comprimidos por volúmenes a los que les faltan partes, cada uno en su subcarpeta.
   incompleto: '_INCOMPLETOS',
+  // Una carpeta IDÉNTICA a otra (mismos ficheros, byte a byte): no se mueve, se BORRA tras comprobarlo (usuario, 5-dic).
+  duplicado: '_DUPLICADOS (se borran)',
   indefinido: '_INDEFINIDOS',
 };
 /** Categorías de biblioteca: tienen bandejas Inbox/PreProceso y su guía no bloquea la ingesta. */
@@ -390,13 +395,27 @@ function envoltorio(n) {
 const RE_PISTA_LECCION = /^(lecture|lect|conferencia|lecci[oó]n|clase|lesson|class|leccion)[\s._-]*0*(\d{1,3})\b/i;
 function clasesGrabadas(n) {
   const audios = [];
-  const recoger = (x) => { for (const f of x.ficheros) if (f.clase === 'audio') audios.push(f.n); for (const h of x.hijos) recoger(h); };
+  const carpetas = [];
+  const recoger = (x) => {
+    for (const f of x.ficheros) if (f.clase === 'audio') audios.push(f.n);
+    for (const h of x.hijos) { carpetas.push(h.nombre); recoger(h); }
+  };
   recoger(n);
   if (audios.length < 2) return null;
   const numeros = audios.map((a) => a.match(RE_PISTA_LECCION)).filter(Boolean).map((m) => Number(m[2]));
-  const ruta = pistasDeClase(`${n.rel} ${n.nombre}`).includes('aprendizaje');
+  // La pista puede estar en la ruta, en las subcarpetas o en las pistas mismas: «Einstein/Prof. Richard Wolfson/
+  // Einsteins Relativity… 03/Prof. Richard Wolfson-…-Lecture 5-1.mp3» (The Great Courses en 12 CD). En los nombres de
+  // pista cuenta si lo dice la MAYORÍA (un disco con una canción «Lecture» no es un curso).
+  const conPista = audios.filter((a) => pistasDeClase(a).includes('aprendizaje')).length;
+  const ruta = pistasDeClase(`${n.rel} ${n.nombre} ${carpetas.slice(0, 50).join(' ')}`).includes('aprendizaje') || conPista >= audios.length * 0.6;
   if (numeros.length < audios.length * 0.6 && !ruta) return null;
-  return { pistas: audios.length, numeros: [...new Set(numeros)].sort((a, b) => a - b), ruta };
+  // Título del curso: el de sus discos sin el número («Einsteins Relativity & the Quantum Revolution 01…12»), si todos
+  // lo comparten; el profesor, de una carpeta «Prof. X» / «Professor X».
+  const sinNumero = (x) => x.replace(/[\s._-]*(cd|dis[ck]|disco)?[\s._-]*\d{1,3}$/i, '').trim();
+  const discos = carpetas.filter((c) => /\d{1,3}$/.test(c));
+  const tituloDiscos = discos.length >= 2 && new Set(discos.map((c) => sinNumero(c).toLowerCase())).size === 1 ? sinNumero(discos[0]) : null;
+  const profesor = carpetas.find((c) => /^prof(essor|esor)?\.?\s+\S/i.test(c)) || null;
+  return { pistas: audios.length, numeros: [...new Set(numeros)].sort((a, b) => a - b), ruta, titulo: tituloDiscos, profesor, discos: discos.length || undefined };
 }
 
 // ── Probabilidades ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -448,6 +467,35 @@ async function incompletosDe(n) {
   }
   for (const [base, ficheros] of huerfanas) grupos.push({ base, ficheros, motivo: 'falta la primera parte' });
   return grupos;
+}
+
+const RE_DISCOGRAFIA = /\b(discograf[ií]a|discography|complete\s+works|obra\s+completa|anthology|antolog[ií]a)\b/i;
+const claveLetras = (s) => String(s || '').toLowerCase().normalize('NFD').replace(RE_DIACRITICOS, '').replace(/[^a-z0-9]+/g, '');
+
+/**
+ * ¿Es la DISCOGRAFÍA de un artista? Una carpeta con 2+ subcarpetas y audio, cuyo nombre es el del artista (sin
+ * «Discografía/Discography») y lo repiten ≥ 60 % de sus subcarpetas (en su nombre, el de sus carpetas de dentro o el de
+ * sus primeras pistas) — o cuyo nombre dice «discografía». Se confirma que una de ellas es MÚSICA (log de ripeo, género,
+ * forma de disco…). Devuelve { artista, casan, por, señales } o null.
+ */
+async function esDiscografia(n) {
+  if (!n.rel || n.hijos.length < 2 || n.tot.audio < 10) return null;
+  const porNombre = RE_DISCOGRAFIA.test(n.nombre);
+  const artista = n.nombre.replace(RE_DISCOGRAFIA, '').replace(/[\s._-]+$|^[\s._-]+/g, '').trim();
+  const clave = claveLetras(artista);
+  if (!porNombre && clave.length < 5) return null;
+  const textoDe = (h) => {
+    const nombres = [h.nombre, ...h.ficheros.slice(0, 3).map((f) => f.n)];
+    for (const g of h.hijos) nombres.push(g.nombre, ...g.ficheros.slice(0, 2).map((f) => f.n));
+    return claveLetras(nombres.join(' '));
+  };
+  const casan = clave.length >= 5 ? n.hijos.filter((h) => textoDe(h).includes(clave)).length : 0;
+  if (!porNombre && casan < n.hijos.length * 0.6) return null;
+  const muestra = n.hijos.find((h) => h.tot.audio >= 3);
+  if (!muestra) return null;
+  const ma = await musicaOAudiolibro(muestra.abs, { rutaRel: muestra.rel });
+  if ((ma.probabilidades?.musica || 0) < 0.5) return null;
+  return { artista: artista || n.nombre, casan, por: porNombre ? 'el nombre dice discografía' : `carpeta con el nombre del artista «${artista}»`, señales: ma.señales.slice(0, 3) };
 }
 
 /** Formatos de documento de poco provecho para la biblioteca (texto de procesador, sin maquetación de libro). */
@@ -733,8 +781,9 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
       if (t.audio && t.doc <= 1 && !t.video) {
         const ma = await musicaOAudiolibro(n.abs, { rutaRel: n.rel, obraConocida });
         if (ma.tipo === 'audiolibro') {
+          const cat = clasificacion(ma.probabilidades, { indicios: ma.señales, datos: datosDeAudio(ma), conclusion: 'audiolibro', via: 'inbox' });
           clasificar({ abs: n.abs, rel: n.rel, motivo: 'audiolibro', n: ma.pistas, bytes: t.bytes },
-            clasificacion(ma.probabilidades, { indicios: ma.señales, datos: datosDeAudio(ma), conclusion: 'audiolibro', via: 'inbox' }));
+            cat.tipo === 'audiolibro' ? { ...cat, guia: { accion: 'audiolibro' } } : cat);
           return;
         }
       }
@@ -787,7 +836,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
         clasificacion({ personal: 1 }, { indicios: ['nombre de documento personal'], conclusion: 'documento personal' }));
     }
     if (n.ficheros.some((f) => /^(software|comprimido:software)$/.test(f.clase))) await decidirSoftware(n, { soloFicheros: true });
-    audiosSueltosDeLaRaiz(n);
+    await audiosSueltosDeLaRaiz(n);
     for (const h of n.hijos) await visitar(h);
   }
 
@@ -875,21 +924,73 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
    * Audio SUELTO en la RAÍZ («Th.Wo.Im.Th.mp3»): sin carpeta que dé contexto no se sabe si es música, un audiolibro o
    * un podcast → cada uno (con sus acompañantes del mismo nombre) a _INDEFINIDOS (usuario, 5-dic).
    */
-  function audiosSueltosDeLaRaiz(n) {
+  async function audiosSueltosDeLaRaiz(n) {
     if (n.rel) return;
     // El audio que acompaña a un documento del mismo nombre («X.pdf» + «X.mp3») ya viaja con él.
     const basesDocs = new Set(docsPropios(n).map((f) => path.parse(f.n).name.toLowerCase()));
     const audios = n.ficheros.filter((f) => f.clase === 'audio' && !basesDocs.has(path.parse(f.n).name.toLowerCase()));
     for (const grupo of gruposDeSueltos(n, audios)) {
       const bytes = grupo.reduce((s, x) => s + (n.ficheros.find((f) => f.n === x)?.b || 0), 0);
+      const { pesos, indicios, datos } = await pesosAudioSuelto(path.join(n.abs, grupo[0]));
       clasificar({ abs: n.abs, rel: n.rel, ficheros: grupo, motivo: 'audio suelto en la raíz', n: 1, bytes, muestra: grupo },
-        clasificacion({ musica: 0.4, audiolibro: 0.3, podcast: 0.3 },
-          { indicios: ['audio suelto en la raíz: sin carpeta que diga de qué es'], datos: { titulo: path.parse(grupo[0]).name }, conclusion: 'audio sin contexto' }));
+        clasificacion(pesos, { indicios: ['audio suelto en la raíz: sin carpeta que diga de qué es', ...indicios], datos,
+          conclusion: datos.autor ? `${datos.autor} - ${datos.titulo}` : datos.artista ? `${datos.artista}${datos.album ? ` - ${datos.album}` : ''}` : 'audio sin contexto' }));
     }
+  }
+
+  /**
+   * Lo que dicen las ETIQUETAS ID3 de un audio suelto cuando el nombre no dice nada («Th.Wo.Im.Th.mp3»): un libro
+   * conocido por «artista - álbum/título» (Fichero/biblioteca), el género, el narrador y la DURACIÓN (un solo fichero
+   * de horas es un audiolibro o una conferencia, no una canción; de 20-90 min puede ser un episodio de podcast).
+   */
+  async function pesosAudioSuelto(ruta) {
+    const p = { musica: 1, audiolibro: 1, podcast: 1 };
+    const indicios = [];
+    const m = await leerMetadatosAudio(ruta).catch(() => null);
+    const datos = { titulo: path.parse(ruta).name };
+    if (!m) return { pesos: p, indicios, datos };
+    if (m.artista || m.albumArtist) datos.artista = m.albumArtist || m.artista;
+    if (m.album) datos.album = m.album;
+    if (m.tituloPista) datos.pista = m.tituloPista;
+    const titulo = m.album || m.tituloPista;
+    if (obraConocida && datos.artista && titulo) {
+      const obra = await obraConocida(`${datos.artista} - ${titulo}`).catch(() => null);
+      if (obra) {
+        p.audiolibro += 6;
+        Object.assign(datos, { autor: obra.autor || datos.artista, titulo: obra.titulo, isbn_libro: obra.isbn });
+        indicios.push(`ID3: «${obra.titulo}» de ${obra.autor || datos.artista} es un libro conocido`);
+      }
+    }
+    if (m.genero) {
+      if (/audio\s*book|audiolibro|spoken|speech|h[oö]rbuch|literatura/i.test(m.genero)) { p.audiolibro += 4; indicios.push(`género ID3 «${m.genero}»`); }
+      else if (/podcast/i.test(m.genero)) { p.podcast += 4; indicios.push(`género ID3 «${m.genero}»`); }
+      else { p.musica += 3; indicios.push(`género ID3 «${m.genero}»`); }
+    }
+    if (m.narrador) { p.audiolibro += 2; indicios.push(`narrador ${m.narrador}`); }
+    const min = m.duracion ? Math.round(m.duracion / 60) : 0;
+    if (min >= 120) { p.audiolibro += 4; indicios.push(`un solo fichero de ${Math.floor(min / 60)} h ${min % 60} min`); }
+    else if (min >= 20) { p.podcast += 1; p.audiolibro += 1; indicios.push(`${min} min`); }
+    else if (min > 0 && min < 12) { p.musica += 2; indicios.push(`${min} min (duración de canción)`); }
+    if (datos.artista) indicios.push(`ID3: artista «${datos.artista}»${datos.album ? `, álbum «${datos.album}»` : ''}`);
+    datos.duracion_min = min || undefined;
+    return { pesos: p, indicios, datos };
   }
 
   /** Lo audiovisual de una carpeta sin documentos (o donde domina el vídeo). */
   async function decidirAudiovisual(n) {
+    // DISCOGRAFÍA de un músico («Eleni Karaindrou/ElnKrndr_1991_MscFlms_320.part1/[ECM 1429] ELENI KARAINDROU - 1991 -
+    // MUSIC FOR FILMS [320]», …): entera, con sus álbumes en MP3 y FLAC y hasta su DVD (usuario, 5-dic).
+    if (!n.ficheros.some((f) => /^(video|audio|comprimido:video)$/.test(f.clase))) {
+      const disco = await esDiscografia(n);
+      if (disco) {
+        clasificar({ abs: n.abs, rel: n.rel, motivo: 'discografía', n: n.tot.audio, bytes: n.tot.bytes, muestra: n.hijos.slice(0, 6).map((h) => h.nombre) },
+          clasificacion({ musica: 0.9, podcast: 0.05, audiolibro: 0.05 }, {
+            indicios: [disco.por, `${disco.casan} de ${n.hijos.length} subcarpetas con el nombre del artista`, ...disco.señales],
+            datos: { artista: disco.artista, titulo: 'Discografía', albumes: n.hijos.length },
+            conclusion: `discografía de ${disco.artista} (${n.hijos.length} carpetas)` }));
+        return;
+      }
+    }
     // Un vídeo dentro de un comprimido partido («X.m4v.7z.001») cuenta como vídeo; sus otras partes, como acompañantes.
     const esVideoF = (f) => f.clase === 'video' || f.clase === 'comprimido:video';
     const videos = n.ficheros.filter(esVideoF);
@@ -926,7 +1027,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
             clasificacion(pesosVideo({ tipo, calidad: p.calidad, confianza: pistas.length ? 'media' : 'baja' }),
               { indicios: pistas.length ? pistas.map((x) => `pista «${x}» en el nombre`) : ['sin pistas en el nombre'], datos, conclusion: tituloConAnio(datos) }));
         }
-        audiosSueltosDeLaRaiz(n);
+        await audiosSueltosDeLaRaiz(n);
         for (const h of n.hijos) await visitar(h);
         return;
       }
@@ -945,29 +1046,33 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
       return;
     }
     // El audio suelto de la RAÍZ: a _INDEFINIDOS, uno a uno.
-    audiosSueltosDeLaRaiz(n);
+    await audiosSueltosDeLaRaiz(n);
     if (n.rel && (audios.length || (unaSolaCosa && n.tot.audio))) {
       // ¿Clases grabadas en audio («Lecture 42 - …» de The Great Courses)? → _APRENDIZAJE/_AUDIO. La numeración
       // dice si el curso está incompleto (usuario, 5-dic: «Classics of American Literature», lecciones 42-47).
       const clases = clasesGrabadas(n);
       if (clases) {
         const { numeros } = clases;
+        const titulo = clases.titulo || nombre;
         const rango = numeros.length ? `lecciones ${numeros[0]}–${numeros[numeros.length - 1]}` : `${clases.pistas} pistas`;
         const huecos = numeros.length ? numeros[numeros.length - 1] - numeros[0] + 1 - numeros.length : 0;
         const incompleto = numeros.length && (numeros[0] > 1 || huecos > 0);
         const indicios = [numeros.length ? `${numeros.length} pista(s) «Lecture/Clase N»` : 'la ruta dice curso universitario/conferencias'];
         if (incompleto) indicios.push(`curso INCOMPLETO: ${rango}${numeros[0] > 1 ? `, faltan 1–${numeros[0] - 1}` : ''}${huecos ? `, ${huecos} hueco(s)` : ''}`);
-        clasificar({ abs: n.abs, rel: n.rel, motivo: 'clases grabadas (audio)', n: clases.pistas, bytes: n.tot.bytes },
+        clasificar({ abs: n.abs, rel: n.rel, motivo: 'clases grabadas (audio)', n: clases.pistas, bytes: n.tot.bytes, nombreDestino: clases.titulo || undefined },
           clasificacion({ 'curso-audio': 0.82, audiolibro: 0.1, podcast: 0.08 },
-            { indicios, datos: { titulo: nombre, lecciones: numeros.length ? numeros : undefined, incompleto: incompleto || undefined },
-              conclusion: `${nombre} (${rango}${incompleto ? ', incompleto' : ''})` }));
+            { indicios, datos: { titulo, profesor: clases.profesor || undefined, discos: clases.discos, lecciones: numeros.length ? numeros : undefined, incompleto: incompleto || undefined },
+              conclusion: `${clases.profesor ? `${clases.profesor} - ` : ''}${titulo} (${clases.discos ? `${clases.discos} discos, ` : ''}${rango}${incompleto ? ', incompleto' : ''})` }));
         return;
       }
       const ma = await musicaOAudiolibro(n.abs, { rutaRel: n.rel, obraConocida });
       const datos = datosDeAudio(ma);
       const conclusion = ma.obra ? `${ma.obra.autor ? `${ma.obra.autor} - ` : ''}${ma.obra.titulo}` : ma.artista ? `${ma.artista} - ${ma.titulo}` : ma.titulo;
+      const cat = clasificacion(ma.probabilidades, { indicios: ma.señales, datos, conclusion, via: 'inbox' });
+      // UN audiolibro aunque venga en discos («Cyrano de Bergerac/Disc 01…03», partido por la capacidad del CD): la
+      // guía `audiolibro` impide que la ingesta lo tome por una colección de tres (usuario, 5-dic).
       clasificar({ abs: n.abs, rel: n.rel, motivo: ma.tipo, n: ma.pistas, bytes: n.tot.bytes },
-        clasificacion(ma.probabilidades, { indicios: ma.señales, datos, conclusion, via: 'inbox' }));
+        cat.tipo === 'audiolibro' ? { ...cat, guia: { accion: 'audiolibro' } } : cat);
       return;
     }
     // Sin vídeo ni audio propios: lo audiovisual está más abajo.
@@ -976,7 +1081,95 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
 
   await visitar(raizNodo);
   juntarPartesDeUnaObra(acciones);
-  return acciones;
+  await notasDeRipeo(acciones);
+  const conDuplicados = await marcarDuplicados(acciones);
+  return conDuplicados;
+}
+
+/**
+ * NOTAS DE RIPEO («i-Fresh Team.txt», «retrieve from vivid23 (avaxhome).txt», «X.nfo») de las unidades
+ * audiovisuales/de audio: solo publicidad del ripeador o enlaces → se DESCARTAN al ejecutar; con información técnica o
+ * sinopsis → su texto pasa a la guía (scout.notas) y el fichero sobra (usuario, 5-dic). Se analizan ya en el seco
+ * para que el informe lo diga. Las de un libro no se tocan (un .txt puede ser el libro).
+ */
+const TIPOS_CON_NOTAS = new Set(['pelicula', 'documental', 'serie', 'concierto', 'tutorial', 'curso-video', 'curso-audio', 'musica', 'podcast', 'audiolibro']);
+async function notasDeRipeo(acciones) {
+  for (const a of acciones) {
+    if (a.tipo !== 'clasificar' || !TIPOS_CON_NOTAS.has(a.cat?.tipo)) continue;
+    let nombres = a.ficheros;
+    if (!nombres) {
+      try { nombres = (await fs.readdir(a.abs, { withFileTypes: true })).filter((e) => e.isFile()).map((e) => e.name); } catch { continue; }
+    }
+    const notas = [];
+    for (const f of nombres.filter((x) => RE_NOTA.test(x))) {
+      const nota = await leerNota(path.join(a.abs, f)).catch(() => null);
+      if (nota) notas.push({ fichero: f, ...nota });
+    }
+    if (!notas.length) continue;
+    a.notas = notas;
+    a.cat = { ...a.cat, indicios: [...a.cat.indicios, ...notas.map((x) => `«${x.fichero}»: ${x.tipo === 'informativa' ? `información (${x.señales.join('; ')}) → a la guía` : `${x.señales.join('; ')} → se descarta`}`)] };
+  }
+}
+
+/**
+ * CARPETAS DUPLICADAS («i-Fresh TeamAccording.to…part1» e «i-Fresh-TeamAccording.to…part1»: el mismo .avi y el mismo
+ * .txt). En el seco basta con que tengan los mismos ficheros (ruta relativa + tamaño); al ejecutar se comprueba byte a
+ * byte (SHA-256) antes de BORRAR la copia. Se queda la primera; las copias van al principio de la lista para borrarse
+ * mientras la buena sigue en su sitio, contra la que se comparan.
+ */
+async function marcarDuplicados(acciones) {
+  const porTamano = new Map();
+  for (const a of acciones) {
+    if (a.tipo !== 'clasificar' || a.ficheros || !a.bytes || a.expandir) continue;
+    if (!porTamano.has(a.bytes)) porTamano.set(a.bytes, []);
+    porTamano.get(a.bytes).push(a);
+  }
+  const copias = [];
+  for (const grupo of porTamano.values()) {
+    if (grupo.length < 2) continue;
+    const firmas = new Map();
+    for (const a of grupo) {
+      const lista = await listarConTamanos(a.abs).catch(() => null);
+      if (!lista?.length) continue;
+      const firma = lista.map(([r, b]) => `${r}|${b}`).join('\n');
+      const original = firmas.get(firma);
+      if (!original) { firmas.set(firma, a); continue; }
+      a.duplicadoDe = original.abs;
+      a.cat = clasificacion({ duplicado: 1 }, { indicios: [`mismos ${lista.length} fichero(s) y tamaños que «${original.rel}»`],
+        conclusion: `copia idéntica de «${original.rel}»: se borra tras comprobarla byte a byte` });
+      copias.push(a);
+    }
+  }
+  if (!copias.length) return acciones;
+  return [...copias, ...acciones.filter((a) => !copias.includes(a))];
+}
+
+/** [[ruta relativa, bytes]] de todos los ficheros bajo `dir`, ordenada. */
+async function listarConTamanos(dir, rel = '') {
+  const out = [];
+  for (const e of await fs.readdir(path.join(dir, rel), { withFileTypes: true })) {
+    const r = rel ? `${rel}/${e.name}` : e.name;
+    if (e.isDirectory()) out.push(...await listarConTamanos(dir, r));
+    else if (e.isFile() && e.name !== NOMBRE_GUIA) out.push([r, (await fs.stat(path.join(dir, r))).size]);
+  }
+  return out.sort((x, y) => x[0].localeCompare(y[0]));
+}
+
+const sha256 = (ruta) => new Promise((ok, mal) => {
+  const h = createHash('sha256');
+  createReadStream(ruta).on('data', (d) => h.update(d)).on('end', () => ok(h.digest('hex'))).on('error', mal);
+});
+
+/** Borra la carpeta `copia` SOLO si todos sus ficheros son idénticos (SHA-256) a los de `original`. */
+async function borrarSiIdentica(copia, original) {
+  const a = await listarConTamanos(copia);
+  const b = await listarConTamanos(original);
+  if (a.map((x) => x.join('|')).join('\n') !== b.map((x) => x.join('|')).join('\n')) throw new Error('ya no tienen los mismos ficheros: no se borra');
+  for (const [r] of a) {
+    if (await sha256(path.join(copia, r)) !== await sha256(path.join(original, r))) throw new Error(`«${r}» difiere en el contenido: no se borra`);
+  }
+  await fs.rm(copia, { recursive: true, force: true });
+  return a.length;
 }
 
 /**
@@ -985,7 +1178,9 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
  * sola carpeta. Comparten la clasificación de la más segura (si no, una acabaría en _CINE y la otra en _DOCUMENTALES)
  * y se marcan `juntar`: al ejecutar, la segunda se añade a la carpeta de la primera en vez de crear «Título (2)».
  */
-const TIPOS_OBRA_AV = new Set(['pelicula', 'documental', 'concierto']);
+// También los episodios de una SERIE repartidos en carpetas hermanas («faith_01.part1/…E01…», «faith_02.part1/…E02…»):
+// una serie de documentales que debe quedar junta para que un SCOUT de documentales la vea como tal (usuario, 5-dic).
+const TIPOS_OBRA_AV = new Set(['pelicula', 'documental', 'concierto', 'serie']);
 function juntarPartesDeUnaObra(acciones) {
   const grupos = new Map();
   for (const a of acciones) {
@@ -1004,6 +1199,8 @@ function juntarPartesDeUnaObra(acciones) {
     for (const a of grupo) {
       a.cat = { ...mejor.cat, indicios: [...a.cat.indicios, `parte de una obra repartida en ${grupo.length} carpetas: se juntan en una`] };
       a.juntar = true;
+      // Todas al mismo nombre de carpeta: el de la obra (una serie no lo toma de los datos, sino del nombre de la unidad).
+      a.nombreDestino = tituloConAnio({ ...mejor.cat.datos, artista: undefined, tres_d: false });
     }
   }
 }
@@ -1154,6 +1351,31 @@ export async function sigueComoEnSeco(a) {
 /** Aplica UNA acción de clasificar: mueve la unidad a su sitio en SCOUT/ y escribe su guía. Devuelve { destino }. */
 export async function aplicarAccion(a, { raiz }) {
   if (a.tipo !== 'clasificar') return { destino: null };
+  // Copia idéntica de otra carpeta: se comprueba byte a byte y se borra (nunca se borra sin esa comprobación).
+  if (a.duplicadoDe) {
+    const ficheros = await borrarSiIdentica(a.abs, a.duplicadoDe);
+    return { destino: null, borrado: { duplicado_de: a.duplicadoDe, ficheros } };
+  }
+  // Notas de ripeo que son solo publicidad: se descartan antes de mover (se vuelve a leer cada una: si cambió, se queda).
+  const descartadas = [];
+  for (const nota of (a.notas || []).filter((x) => x.tipo !== 'informativa')) {
+    const ahora = await leerNota(path.join(a.abs, nota.fichero)).catch(() => null);
+    if (!ahora || ahora.tipo === 'informativa') continue;
+    await fs.rm(path.join(a.abs, nota.fichero), { force: true });
+    descartadas.push(nota.fichero);
+  }
+  if (descartadas.length && a.ficheros) a = { ...a, ficheros: a.ficheros.filter((f) => !descartadas.includes(f)) };
+  const r = await aplicarAccionInterna(a, { raiz });
+  // Notas con información: su texto ya está en la guía; el fichero sobra si cupo entero.
+  if (r.destino && !r.juntados) {
+    for (const nota of (a.notas || []).filter((x) => x.tipo === 'informativa' && x.texto.length < 8000)) {
+      await fs.rm(path.join(r.destino, nota.fichero), { force: true }).catch(() => {});
+    }
+  }
+  return { ...r, notas_descartadas: descartadas.length ? descartadas : undefined };
+}
+
+async function aplicarAccionInterna(a, { raiz }) {
   // Una carpeta de PreProceso conserva la ruta relativa: si ya existe (otra unidad de la misma ruta), se le da otro
   // nombre libre — nunca se mezclan dos unidades en una carpeta.
   // Una PARTE de una obra repartida en varias carpetas (ver juntarPartesDeUnaObra) se AÑADE a la carpeta de la obra
@@ -1166,9 +1388,9 @@ export async function aplicarAccion(a, { raiz }) {
   }
   const final = await destinoLibre(destinoDe(a, raiz));
   if (a.expandir) {
-    const original_en = await expandirUnidad(a, final, raiz);
+    const { guardado, borrado } = await expandirUnidad(a, final, raiz);
     await escribirGuiaScout(final, a);
-    return { destino: final, original_en };
+    return { destino: final, original_en: guardado, comprimido_borrado: borrado };
   }
   await moverUnidad(a, final, raiz);
   await escribirGuiaScout(final, a);
@@ -1211,10 +1433,29 @@ async function expandirUnidad(a, final, raiz) {
   } finally {
     await fs.rm(extraido, { recursive: true, force: true }).catch(() => {});
   }
+  // El COMPRIMIDO sobra (usuario, 5-dic: «eliminamos el zip… no queremos duplicidades comprimido/descomprimido»)
+  // si lo que se dejó dentro es solo relleno (las carpetas de nombre críptico, .txt/.url/.nfo de la web de descarga):
+  // se BORRA, y la carpeta con él si se queda vacía. Si dentro quedaba algún otro documento, vídeo o audio que no
+  // era parte de la anualidad, no se pierde: el original entero va a SCOUT/_COMPRIMIDOS_EXPANDIDOS como antes.
+  const archivo = path.join(a.abs, a.expandir.archivo);
+  const barras = (x) => x.replace(/\\/g, '/');
+  const extraidas = new Set(Object.keys(a.expandir.renombrar).map(barras));
+  let listado = null;
+  try {
+    const { stdout } = await execFileP(TAR_LECTOR, ['-tf', path.basename(archivo)], { cwd: path.dirname(archivo), maxBuffer: 64 << 20 });
+    listado = stdout.split(/\r?\n/).map((x) => barras(x.trim())).filter((x) => x && !x.endsWith('/'));
+  } catch { listado = null; }
+  const valiosas = (listado || []).filter((x) => !extraidas.has(x) && /^(doc|audiolibro|video|audio|comprimido)$/.test(claseDe(path.basename(x))));
+  const restoEnCarpeta = (await fs.readdir(a.abs).catch(() => [])).filter((x) => x !== a.expandir.archivo);
+  if (listado && !valiosas.length) {
+    await fs.rm(archivo, { force: true });
+    if (!restoEnCarpeta.length) await fs.rmdir(a.abs).catch(() => {});
+    return { borrado: a.expandir.archivo };
+  }
   const guardado = await destinoLibre(path.join(dirScout, CARPETA_EXPANDIDOS, ...(a.rel || path.basename(a.abs)).split('/')));
   await fs.mkdir(path.dirname(guardado), { recursive: true });
   await moverArbol(a.abs, guardado);
-  return guardado;
+  return { guardado };
 }
 
 /**
@@ -1268,6 +1509,8 @@ export async function escribirGuiaScout(dir, a) {
       indicios: c.indicios,
       datos: limpio(c.datos),
       origen: limpio({ ruta: a.rel || '(raíz)', ficheros: a.ficheros }),
+      // Lo que traían las notas del ripeo con información (técnica, sinopsis): el fichero se retira, el texto queda aquí.
+      notas: (a.notas || []).filter((x) => x.tipo === 'informativa').map((x) => ({ fichero: x.fichero, texto: x.texto })),
     }),
   };
   await fs.writeFile(ruta, JSON.stringify(guia, null, 2), 'utf8');

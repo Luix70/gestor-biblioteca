@@ -126,12 +126,25 @@ export async function musicaOAudiolibro(dir, { rutaRel = '', leerEtiquetas = tru
       const media = duraciones.reduce((s, d) => s + d, 0) / duraciones.length;
       // Pistas largas: audiolibro… o podcast, si ya hay indicios de podcast (episodios de 20-90 min).
       if (media > 15 * 60 && pts.podcast > 0 && media <= 100 * 60) sumar('podcast', 1, `episodios de ~${Math.round(media / 60)} min`);
-      else if (media > 15 * 60) sumar('audiolibro', 2, `pistas largas (media ${Math.round(media / 60)} min)`);
+      // Con .cue o log de ripeo una pista larga es la IMAGEN de un CD entero (un FLAC por disco), no un capítulo.
+      else if (media > 15 * 60 && !tieneCue && !logDeRipeo) sumar('audiolibro', 2, `pistas largas (media ${Math.round(media / 60)} min)`);
       else if (media >= 120 && media <= 600 && audios.length >= 6 && audios.length <= 30) sumar('musica', 2, `${audios.length} pistas de ~${Math.round(media / 60)} min (forma de disco)`);
     }
     artista = metas.map((m) => m.albumArtist || m.artista).find(Boolean) || null;
     titulo = metas.map((m) => m.album).find(Boolean) || null;
     anio = metas.map((m) => m.anio).find(Boolean) || null;
+  }
+  // ── ¿Obra conocida por las ETIQUETAS? La carpeta dice solo el título («Cyrano de Bergerac/Disc 01…03») y el autor
+  //    está en el ID3 (artista «Edmond Rostand», álbum «Cyrano de Bergerac»): «autor - título» de un libro que existe
+  //    es un audiolibro, partido en discos por la capacidad del CD (usuario, 5-dic), no un disco de música.
+  if (obraConocida && !obra && artista && titulo && !señales.some((s) => s.includes('es un libro conocido'))) {
+    let porEtiquetas = null;
+    try { porEtiquetas = await obraConocida(`${artista} - ${titulo}`); } catch { porEtiquetas = null; }
+    if (porEtiquetas) {
+      const fuerte = pts.musica < 3;
+      sumar('audiolibro', fuerte ? 4 : 1, `«${porEtiquetas.titulo}» de ${porEtiquetas.autor || artista} (etiquetas ID3) es un libro conocido (${porEtiquetas.enBiblioteca ? 'lo tiene la biblioteca' : 'Fichero'})${fuerte ? '' : ', pero la carpeta es un disco ripeado'}`);
+      if (fuerte) obra = porEtiquetas;
+    }
   }
   // Muchas pistas cortas numeradas sin otra pista: típico de un audiolibro troceado en «Track 001…200».
   if (audios.length > 40 && pts.musica === 0) sumar('audiolibro', 1, `${audios.length} pistas`);

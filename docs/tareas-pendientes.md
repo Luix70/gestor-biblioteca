@@ -29,6 +29,9 @@
       carpeta), _INCOMPLETOS y _INTERES DUDOSO (probado sobre un árbol sintético: ejecutar + deshacer).
 - [ ] DVD1_A_Angus77.part1: `node scripts/scout.js "M:\\DVD1_A_Angus77.part1" --expandir` (seco) → `--ejecutar`
       (borra los .partNN.rar tras expandir y comprobar) → clasificar: debería ir a _INTERES DUDOSO.
+- [x] Hechos también (5-dic): Cyrano de Bergerac (audiolibro en 3 discos), Eleni Karaindrou (discografía), Einstein
+      (Great Courses en 12 CD), faith_01-06 (serie junta), La Mitad Invisible (programa de TV), i-Fresh (duplicado +
+      nota de publicidad), Th.Wo.Im.Th.mp3 por ID3, d1fe0siga4h borra el zip (probado en copia).
 - [ ] Probar `--expandir` con un 7z partido real («We Are Legion (1080p HD).m4v.7z.001…») sobre una copia.
 - [ ] La anualidad en comprimido (d1fe0siga4h) aún guarda el original en SCOUT/_COMPRIMIDOS_EXPANDIDOS: con la regla
       nueva («se elimina el zip») pasaría por `--expandir` + la anualidad por carpeta. Decidir si se retira esa vía.
