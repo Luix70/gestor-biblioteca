@@ -177,6 +177,9 @@ if (!faseHecha('episode') && hay('title.episode')) {
 // ─── FASE 4: title.akas → nombres en cada idioma/región ─────────────────────────────────────────────────────
 // titleId ordering title region language types attributes isOriginalTitle   (viene ordenado por titleId)
 if (!faseHecha('akas') && hay('title.akas')) {
+  // El índice por título ANTES de la fase: para cada título se miran sus nombres ya guardados, y sin índice cada
+  // consulta recorría los millones de filas (5-dic: 22 min sin acabar el primer lote).
+  db.exec('CREATE INDEX IF NOT EXISTS nombres_id ON nombres (id);');
   db.exec('DELETE FROM nombres WHERE fuente = 1;');
   const yaTiene = db.prepare('SELECT clave FROM nombres WHERE id = ?').pluck();
   const insNombre = db.prepare('INSERT INTO nombres (id, clave, titulo, region, fuente) VALUES (?, ?, ?, ?, 1)');
