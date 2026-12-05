@@ -307,7 +307,7 @@ function pareceePersonal(n) {
  * ¿Es audiovisual aunque traiga algún documento? Un curso en vídeo con su cuaderno en PDF, una película con el
  * libreto: el vídeo domina (≥ 80 % de los bytes) y los documentos son pocos.
  */
-const dominaVideo = (n) => !!n.rel && n.tot.video > 0 && n.tot.vbytes >= n.tot.bytes * 0.8 && libDe(n.tot) <= Math.max(2, Math.floor(n.tot.video / 5));
+const dominaVideo = (n) => !esRaiz(n) && n.tot.video > 0 && n.tot.vbytes >= n.tot.bytes * 0.8 && libDe(n.tot) <= Math.max(2, Math.floor(n.tot.video / 5));
 
 // Subcarpetas que son PARTES de una misma cosa: temporadas, discos, módulos o lecciones numeradas. Una carpeta cuyas
 // subcarpetas son todas así es UNA unidad (la serie, el álbum, el curso), no varias.
@@ -342,6 +342,18 @@ const hijosSonPartes = (n) => {
 const RE_CAJON = new RegExp('^(libros?|books?|e-?books?|ebooks?\\s*\\w*|pdfs?|epubs?|documentos?|documents?|descargas?|downloads?|varios'
   + '|misc(elanea|ellaneous)?|otros?|others?|nueva\\s+carpeta(\\s*\\(\\d+\\))?|new\\s+folder(\\s*\\(\\d+\\))?|temp|tmp|backup|copia'
   + '|biblioteca|library|lecturas?|para\\s+leer|to\\s+read|sin\\s+clasificar|unsorted|todo|stuff|cosas|mis\\s+documentos|desktop|escritorio)$', 'i');
+// CAJÓN DE SASTRE que se recorre COMO LA RAÍZ (usuario, 5-dic: «M:\SIN CLASIFICAR es una carpeta compleja a la que se
+// debe entrar como a la raíz, recursivamente, y no clasificarla como una unidad en sí misma; contenido diverso,
+// incompleto, no identificado»). Nunca es una unidad: cada fichero suelto se decide por su cuenta (como los de la
+// raíz) y cada subcarpeta se visita. Más estrecho que RE_CAJON: «Libros»/«Biblioteca» sí pueden ser una unidad de
+// libros que se reparte; «Sin clasificar», «Varios», «Descargas»… no son nada en sí mismos.
+const RE_COMO_RAIZ = new RegExp('^(sin\\s+clasificar|por\\s+clasificar|no\\s+clasificad[oa]s?|sin\\s+identificar|pendientes?'
+  + '|unsorted|unclassified|uncategori[sz]ed|to\\s+sort|varios|misc(elanea|ellaneous)?|otros?|others?|mezcla|cosas|stuff'
+  + '|descargas?|downloads?|nueva\\s+carpeta(\\s*\\(\\d+\\))?|new\\s+folder(\\s*\\(\\d+\\))?|temp|tmp|desktop|escritorio)$', 'i');
+// «_SIN CLASIFICAR», «# Varios», «00 Descargas»: el adorno delante no cuenta.
+const nombreDeCajon = (nombre) => String(nombre || '').trim().replace(/^[_#\s.\-\d]+/, '').trim();
+/** ¿Se trata como la raíz? La raíz misma o un cajón de sastre (a cualquier profundidad). */
+const esRaiz = (n) => !n.rel || RE_COMO_RAIZ.test(nombreDeCajon(n.nombre));
 // ¿El subárbol mezcla documentos con cine/música en ramas distintas? (una rama sin documentos pero con vídeo/audio)
 const mezclaMedios = (n) => subUtiles(n).some((h) => libDe(h.tot) === 0 && (h.tot.video > 0 || h.tot.audio > 0));
 // ¿Libro con material? Documentos propios (pocos) y subcarpetas sin documentos (código, ejemplos, datos…).
@@ -384,7 +396,7 @@ function nombresRepiten(a, b) {
  * tuviera, quedarían huérfanos al mover solo la de dentro.
  */
 function envoltorio(n) {
-  if (!n.rel || n.ficheros.length || n.hijos.length !== 1 || RE_CAJON.test(n.nombre.trim())) return null;
+  if (esRaiz(n) || n.ficheros.length || n.hijos.length !== 1 || RE_CAJON.test(n.nombre.trim())) return null;
   const dentro = n.hijos[0];
   if (RE_INTERIOR_GENERICO.test(dentro.nombre.trim())) return 'unidad';
   return nombresRepiten(n.nombre, dentro.nombre) ? 'colapsar' : 'unidad';
@@ -481,7 +493,7 @@ const claveLetras = (s) => String(s || '').toLowerCase().normalize('NFD').replac
  * forma de disco…). Devuelve { artista, casan, por, señales } o null.
  */
 async function esDiscografia(n) {
-  if (!n.rel || n.hijos.length < 2 || n.tot.audio < 10) return null;
+  if (esRaiz(n) || n.hijos.length < 2 || n.tot.audio < 10) return null;
   const porNombre = RE_DISCOGRAFIA.test(n.nombre);
   const artista = n.nombre.replace(RE_DISCOGRAFIA, '').replace(/[\s._-]+$|^[\s._-]+/g, '').trim();
   const clave = claveLetras(artista);
@@ -675,7 +687,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     if (incompletos.length) {
       const enIncompletos = new Set(incompletos.flatMap((g) => g.ficheros));
       const principales = n.ficheros.filter((f) => /^(doc|audiolibro|video|audio|parte|comprimido(:.*)?)$/.test(f.clase) || enIncompletos.has(f.n));
-      if (n.rel && !n.hijos.length && principales.every((f) => enIncompletos.has(f.n))) {
+      if (!esRaiz(n) && !n.hijos.length && principales.every((f) => enIncompletos.has(f.n))) {
         clasificar({ abs: n.abs, rel: n.rel, motivo: 'descarga incompleta', n: enIncompletos.size, bytes: n.tot.bytes, muestra: [...enIncompletos].slice(0, 4) },
           clasificacion({ incompleto: 1 }, { indicios: incompletos.map((g) => `«${g.base}»: ${g.motivo}`), conclusion: `incompleto: ${incompletos[0].motivo}` }));
         return;
@@ -700,12 +712,12 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     if (!docs) { for (const h of n.hijos) await visitar(h); return; }
 
     // ── Con documentos ──────────────────────────────────────────────────────────────────────────────────────
-    if (n.rel && await esCarpetaCdDePrograma(n.abs)) {
+    if (!esRaiz(n) && await esCarpetaCdDePrograma(n.abs)) {
       clasificar({ abs: n.abs, rel: n.rel, motivo: 'CD de programa', n: t.ficheros, bytes: t.bytes },
         clasificacion({ software: 1 }, { indicios: ['AUTORUN.INF y pocos documentos'], conclusion: 'CD de programa' }));
       return;
     }
-    if (n.rel && pareceePersonal(n)) {
+    if (!esRaiz(n) && pareceePersonal(n)) {
       clasificar({ abs: n.abs, rel: n.rel, motivo: 'documentos personales', n: lib, bytes: t.bytes, muestra: muestraNombres(n, 6) },
         clasificacion({ personal: 1 }, { indicios: ['nombres de documentos personales/administrativos'], conclusion: 'documentos personales' }));
       return;
@@ -713,7 +725,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     // DE INTERÉS DUDOSO: una colección de libros en formatos de poco provecho (.doc/.rtf/.txt…). Entera, sin mirar
     // el tamaño, a _INTERES DUDOSO: ni al Inbox ni al PreProceso (usuario, 5-dic: «DVD1_A_Angus77»). Un libro POR
     // CAPÍTULOS en Word no lo es (el preproceso lo convierte y cose).
-    const dudoso = n.rel ? deInteresDudoso(n) : null;
+    const dudoso = !esRaiz(n) ? deInteresDudoso(n) : null;
     if (dudoso && await pareceLibroPorCapitulos(n.abs, '', 0).catch(() => null) !== '.') {
       const indicios = [`${dudoso.pobres} de ${dudoso.total} documentos en formatos de poco provecho (${dudoso.formatos.join(', ')})`];
       if (dudoso.sinExpandir) indicios.push(`quedan ${dudoso.sinExpandir} comprimido(s) sin expandir: pasa antes «scout --expandir»`);
@@ -723,12 +735,12 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     }
     const subs = subUtiles(n);
     const docum = pesosDocumentales(n);
-    if (n.rel && await esLibroHtml(n.abs)) {
+    if (!esRaiz(n) && await esLibroHtml(n.abs)) {
       clasificar({ abs: n.abs, rel: n.rel, motivo: 'libro en HTML', n: lib, bytes: t.bytes, muestra: muestraNombres(n) },
         clasificacion({ ebook: 1 }, { indicios: ['página de entrada + ≥10 páginas'], conclusion: 'libro en HTML', via: 'preproceso' }));
       return;
     }
-    if (n.rel && !subs.length) {
+    if (!esRaiz(n) && !subs.length) {
       // Carpeta sin subcarpetas: ¿un libro, una obra en tomos, o algo más complejo?
       const soloComprimidos = n.ficheros.every((f) => !/^(doc|audiolibro)$/.test(f.clase));
       const { compleja } = await evaluarComplejidad(n.abs);
@@ -853,7 +865,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     // revísalos bien» (usuario, 5-dic). No es una colección: cada libro se cataloga por separado, con la materia como
     // pista ORIENTATIVA (perfil.materia_cdu: rellena una CDU vacía o la precisa en su rama; la biografía de Newton que
     // venga entre ellos conserva la suya) y el aviso de afinar cada uno dentro de la materia.
-    if (n.rel && lib <= MAX_DOCS_UNIDAD && t.bytes <= MAX_BYTES_UNIDAD && docum.pesos.ebook >= docum.pesos.revista + docum.pesos.comic) {
+    if (!esRaiz(n) && lib <= MAX_DOCS_UNIDAD && t.bytes <= MAX_BYTES_UNIDAD && docum.pesos.ebook >= docum.pesos.revista + docum.pesos.comic) {
       const materia = await materiaDeCarpeta(db, n.nombre);
       if (materia) {
         const conclusion = `caja de ${lib} libro(s) de «${materia.titulo.split(/\.\s/)[0]}» (CDU ${materia.cdu}, orientativa)`;
@@ -865,8 +877,8 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
       }
     }
     const unaSerie = hijosSonPartes(n) || prefijoComun(subs.map((h) => h.nombre)).length >= 5;
-    const repartir = !n.rel || RE_CAJON.test(n.nombre.trim()) || (mezclaMedios(n) && !conMaterial(n));
-    if (n.rel && lib <= MAX_DOCS_UNIDAD && t.bytes <= MAX_BYTES_UNIDAD && (unaSerie || !repartir)) {
+    const repartir = esRaiz(n) || RE_CAJON.test(n.nombre.trim()) || (mezclaMedios(n) && !conMaterial(n));
+    if (!esRaiz(n) && lib <= MAX_DOCS_UNIDAD && t.bytes <= MAX_BYTES_UNIDAD && (unaSerie || !repartir)) {
       const motivo = conMaterial(n) ? `libro con material (${subs.length} subcarpeta(s): código, ejemplos…)`
         : subs.length ? `${lib} documento(s) en ${subs.length + 1} carpeta(s)` : `${lib} documento(s)`;
 
@@ -902,7 +914,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
    * Una carpeta cuyas subcarpetas son TOMOS (vol01, vol02…) con láminas cada uno: un cbz por tomo (alcance 'subcarpetas').
    */
   async function decidirLaminas(n) {
-    if (!n.rel) { for (const h of n.hijos) await visitar(h); return; }
+    if (esRaiz(n)) { for (const h of n.hijos) await visitar(h); return; }
     const muestra = [];
     const recoger = (x) => { for (const f of x.ficheros) if (f.clase === 'imagen' && muestra.length < 40) muestra.push(f.n); for (const h of x.hijos) recoger(h); };
     recoger(n);
@@ -959,7 +971,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
 
   /** Software: una carpeta de instaladores/imágenes de disco (entera), o los instaladores sueltos de una carpeta. */
   async function decidirSoftware(n, { soloFicheros = false } = {}) {
-    if (n.rel && !soloFicheros) {
+    if (!esRaiz(n) && !soloFicheros) {
       clasificar({ abs: n.abs, rel: n.rel, motivo: 'software', n: n.tot.software, bytes: n.tot.bytes, muestra: muestraNombres(n, 6) },
         clasificacion({ software: 1 }, { indicios: [`${n.tot.software} instalador(es)/imagen(es) de disco`], conclusion: 'software' }));
       return;
@@ -978,7 +990,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
    * un podcast → cada uno (con sus acompañantes del mismo nombre) a _INDEFINIDOS (usuario, 5-dic).
    */
   async function audiosSueltosDeLaRaiz(n) {
-    if (n.rel) return;
+    if (!esRaiz(n)) return;
     // El audio que acompaña a un documento del mismo nombre («X.pdf» + «X.mp3») ya viaja con él.
     const basesDocs = new Set(docsPropios(n).map((f) => path.parse(f.n).name.toLowerCase()));
     const audios = n.ficheros.filter((f) => f.clase === 'audio' && !basesDocs.has(path.parse(f.n).name.toLowerCase()));
@@ -1073,7 +1085,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     const audios = n.ficheros.filter((f) => f.clase === 'audio');
     // UNA cosa: sus subcarpetas son partes (temporadas, módulos, CD1/CD2, «Exercise Files»…) o es un envoltorio cuya
     // carpeta de dentro tiene un nombre genérico («X/contents/…»).
-    const unaSolaCosa = !!n.rel && (hijosSonPartes(n) || !!n.esUnidad);
+    const unaSolaCosa = !esRaiz(n) && (hijosSonPartes(n) || !!n.esUnidad);
     // El nombre sin el «.part1» de una descarga partida.
     const nombre = n.nombre.replace(/\.part0*\d+$/i, '');
     if (videos.length || (unaSolaCosa && n.tot.video)) {
@@ -1088,7 +1100,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
       if (unaSolaCosa) recoger(n);
       else { recoger({ ficheros: n.ficheros, hijos: [] }); }
       const c = clasificarCarpetaVideo({ nombre, rutaRel: n.rel, videos: todosVideos, otros });
-      if (c.tipo === 'coleccion-videos' || (!n.rel && videos.length)) {
+      if (c.tipo === 'coleccion-videos' || (esRaiz(n) && videos.length)) {
         // Varias obras sueltas en la misma carpeta (o vídeos en la raíz): cada una es una unidad.
         for (const v of videos.filter((v) => !esMuestra(v.n))) {
           const nombreVideo = v.n.replace(RE_PRIMERA_PARTIDA, '');
@@ -1125,7 +1137,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     }
     // El audio suelto de la RAÍZ: a _INDEFINIDOS, uno a uno.
     await audiosSueltosDeLaRaiz(n);
-    if (n.rel && (audios.length || (unaSolaCosa && n.tot.audio))) {
+    if (!esRaiz(n) && (audios.length || (unaSolaCosa && n.tot.audio))) {
       // ¿Clases grabadas en audio («Lecture 42 - …» de The Great Courses)? → _APRENDIZAJE/_AUDIO. La numeración
       // dice si el curso está incompleto (usuario, 5-dic: «Classics of American Literature», lecciones 42-47).
       const clases = clasesGrabadas(n);

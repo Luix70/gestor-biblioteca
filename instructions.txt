@@ -5529,4 +5529,8 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
     directores y el enlace tt…; con homónimos de tipos distintos solo empuja y lista los candidatos. Una serie por
     numeración de episodios no se vuelve película por un homónimo. Sin imdb.db todo sigue como antes.
     «Título: subtítulo» da carpeta «Título - subtítulo».
+    CAJÓN DE SASTRE = OTRA RAÍZ (5-dic, «M:\SIN CLASIFICAR»): una carpeta llamada «Sin clasificar», «Por clasificar»,
+    «Varios», «Misc», «Otros», «Descargas», «Nueva carpeta», «Unsorted», «Temp», «Escritorio»… (con «_», «#» o números
+    delante también) NUNCA es una unidad: se recorre como la raíz, a cualquier profundidad — cada fichero suelto se
+    decide por su cuenta (vídeo → su obra, audio → por sus etiquetas…) y cada subcarpeta se visita (scout·esRaiz).
     PENDIENTE: TMDB para sinopsis/carteles; MusicBrainz/AcoustID para la música.
