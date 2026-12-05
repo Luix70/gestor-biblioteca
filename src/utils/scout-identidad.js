@@ -159,6 +159,54 @@ export function perfilDeTirada(t) {
   return p;
 }
 
+// ═══ CARPETA DE MATERIA («caja de libros de biología») ═════════════════════════════════════════════════════════
+
+// Palabras que acompañan a una materia en un nombre de carpeta sin ser la materia.
+const RUIDO_MATERIA = new Set(['books', 'book', 'ebooks', 'ebook', 'libros', 'libro', 'pdf', 'pdfs', 'collection', 'coleccion', 'library',
+  'biblioteca', 'textbooks', 'texts', 'textos', 'manuals', 'manuales', 'misc', 'varios', 'various', 'and', 'y', 'de', 'of', 'the', 'en',
+  'in', 'la', 'el', 'los', 'las', 'del', 'on', 'sobre', 'general', 'generales', 'theoretical', 'teorica', 'teoricas', 'sciences', 'ciencias',
+  'science', 'ciencia', 'other', 'otras', 'otros']);
+/** Raíz corta de una palabra (plural y terminaciones: «biology»/«biological»/«biología» → «biolog»). */
+const raiz = (w) => w.slice(0, 6);
+const palabrasMateria = (s) => palabrasDe(s).filter((w) => !RUIDO_MATERIA.has(w) && !/^\d+$/.test(w)).map(raiz);
+let resumenUdc = null;   // caché: [{ codigo, frases: [[raíces]] }]
+
+/**
+ * ¿El nombre de la carpeta es una MATERIA de la CDU? («Differential Equations Books» → 517.9 «Ecuaciones
+ * diferenciales…»; «Biología» → 57). Sin IA: se busca en el UDC Summary (colección `udc_summary`) una frase de su
+ * título (en español o en inglés, partido por los puntos) con EXACTAMENTE las mismas palabras significativas que el
+ * nombre. Entre varias, la más general (código más corto). Devuelve { cdu, titulo } o null.
+ *
+ * Es una pista ORIENTATIVA para la ingesta (perfil.materia_cdu): solo rellena una CDU vacía o la precisa dentro de la
+ * misma rama; si el libro dice otra cosa (la biografía de Newton entre los libros de ecuaciones), gana el libro.
+ */
+export async function materiaDeCarpeta(db, nombreCarpeta) {
+  if (!db) return null;
+  const buscadas = [...new Set(palabrasMateria(String(nombreCarpeta || '').replace(/[._]+/g, ' ')))];
+  if (!buscadas.length || buscadas.length > 5) return null;
+  if (!resumenUdc) {
+    try {
+      const filas = await db.collection('udc_summary').find(
+        { codigo: /^\d/ }, { projection: { codigo: 1, 'es.titulo': 1, 'en.titulo': 1 } }).toArray();
+      resumenUdc = filas.map((f) => ({
+        codigo: f.codigo,
+        titulo: f.es?.titulo || f.en?.titulo,
+        unica: String(f.es?.titulo || f.en?.titulo || '').split(/\.\s+|;\s+/).filter(Boolean).length === 1,
+        frases: [f.es?.titulo, f.en?.titulo].filter(Boolean)
+          .flatMap((t) => t.split(/\.\s+|;\s+/)).map((fr) => [...new Set(palabrasMateria(fr))]).filter((p) => p.length),
+      }));
+    } catch { return null; }
+  }
+  const iguales = (a, b) => a.length === b.length && a.every((w) => b.includes(w));
+  const casan = resumenUdc.filter((u) => u.frases.some((fr) => iguales(fr, buscadas)));
+  if (!casan.length) return null;
+  // Primero la entrada cuyo título ENTERO es esa materia («51 Mathematics» antes que «5 Mathematics. Natural
+  // sciences»); entre iguales, la más general (código más corto).
+  const entera = (u) => (u.unica ? 0 : 1);
+  casan.sort((a, b) => entera(a) - entera(b) || a.codigo.length - b.codigo.length);
+  return { cdu: casan[0].codigo, titulo: casan[0].titulo };
+}
+
 // ═══ COLECCIÓN DE LIBROS ════════════════════════════════════════════════════════════════════════════════════
 
 // Palabras que dicen «colección» en un nombre de carpeta y no forman parte del nombre de la colección.

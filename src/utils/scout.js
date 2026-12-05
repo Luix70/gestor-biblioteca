@@ -26,7 +26,7 @@ import { promisify } from 'node:util';
 import { formatoDocumento, esVideo, esImagenArchivo } from './criba-material.js';
 import { esAudio } from './lector-audio.js';
 import { evaluarComplejidad } from './inspeccion-auto.js';
-import { sonTomosDeObra, pareceLibroPorCapitulos } from './libro-desglosado.js';
+import { sonTomosDeObra, pareceLibroPorCapitulos, detectarLibroDesglosado, detectarDesglosePuro } from './libro-desglosado.js';
 import { esCarpetaCdDePrograma } from './cd-de-programa.js';
 import { esLibroHtml } from './libro-html.js';
 import { listarComprimido } from './extraer-archivo.js';
@@ -35,7 +35,7 @@ import { NOMBRE_GUIA, leerGuia } from './guia-ingesta.js';
 import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMuestra } from './nombre-audiovisual.js';
 import { musicaOAudiolibro } from './musica-o-audiolibro.js';
 import { clasificarPorNombre } from './revista-por-nombre.js';
-import { tituloComunDeTomos, cotejarObraEnBiblioteca, identificarTirada, perfilDeTirada, coleccionDeCarpeta, cotejarColeccionEnBiblioteca } from './scout-identidad.js';
+import { tituloComunDeTomos, cotejarObraEnBiblioteca, identificarTirada, perfilDeTirada, coleccionDeCarpeta, cotejarColeccionEnBiblioteca, materiaDeCarpeta } from './scout-identidad.js';
 
 const execFileP = promisify(execFile);
 
@@ -171,7 +171,7 @@ export async function escanear(raiz, { profundidadMax = 14, alPasar = () => {} }
   async function nodo(abs, rel, nivel) {
     alPasar(rel || path.basename(abs));
     const n = { abs, rel, nombre: path.basename(abs), ficheros: [], hijos: [], tieneGuia: false,
-      tot: { doc: 0, audiolibro: 0, compDoc: 0, video: 0, vbytes: 0, audio: 0, software: 0, bytes: 0, ficheros: 0 } };
+      tot: { doc: 0, audiolibro: 0, compDoc: 0, video: 0, vbytes: 0, audio: 0, software: 0, imagen: 0, bytes: 0, ficheros: 0 } };
     let ents = [];
     try { ents = await fs.readdir(abs, { withFileTypes: true }); } catch { n.ilegible = true; return n; }
     for (const e of ents) {
@@ -223,6 +223,7 @@ export async function escanear(raiz, { profundidadMax = 14, alPasar = () => {} }
       else if (f.clase === 'video' || f.clase === 'comprimido:video') { t.video++; t.vbytes += f.b; }
       else if (f.clase === 'audio' || f.clase === 'comprimido:audio') t.audio++;
       else if (f.clase === 'software' || f.clase === 'comprimido:software') t.software++;
+      else if (f.clase === 'imagen') t.imagen++;
     }
     for (const h of n.hijos) for (const k of Object.keys(t)) t[k] += h.tot[k];
     return n;
@@ -296,6 +297,14 @@ const RE_CAJON = new RegExp('^(libros?|books?|e-?books?|ebooks?\\s*\\w*|pdfs?|ep
 const mezclaMedios = (n) => subUtiles(n).some((h) => libDe(h.tot) === 0 && (h.tot.video > 0 || h.tot.audio > 0));
 // ¿Libro con material? Documentos propios (pocos) y subcarpetas sin documentos (código, ejemplos, datos…).
 const conMaterial = (n) => docsPropios(n).length > 0 && docsPropios(n).length <= 3 && subUtiles(n).some((h) => libDe(h.tot) === 0);
+
+// ── Láminas escaneadas (cómics, libros escaneados) ───────────────────────────────────────────────────────────────
+// Mínimo de imágenes para que una carpeta sin documentos sea un escaneo (las de menos: portadas, fotos sueltas).
+const MIN_LAMINAS = Number(process.env.ESCANEO_PDF_MIN_PAGINAS) || 12;
+// Pistas de cómic en la ruta o en los nombres de las páginas: manga/cómic, capítulos «c44»/«ch44»/«chapter 3».
+const RE_LAMINA_COMIC = /\b(manga|manhwa|manhua|c[oó]mics?|tebeos?|bd|graphic\s*novel|scans?|scanlation)\b|(^|[\s_\-[(])(c|ch|chap|chapter|cap)[\s_.-]?\d{1,4}([\s_\-\])]|$)/i;
+// Subcarpeta que es un TOMO («vol01», «Volume 2», «Tomo 3», «v04»).
+const RE_TOMO_CARPETA = /(^|[\s_\-.])(vol(ume|umen)?|tomo|t|v)[\s_.-]?\d{1,3}/i;
 
 // ── Envoltorios redundantes (usuario, 5-dic) ─────────────────────────────────────────────────────────────────────
 // «CINEMA 4D R15 New Features.part1/CINEMA 4D R15 New Features/…»: la carpeta de fuera solo contiene UNA carpeta
@@ -451,6 +460,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     if (lib === 0 || (av && dominaVideo(n))) {
       if (av && (t.video || t.audio)) await decidirAudiovisual(n);
       else if (t.software) await decidirSoftware(n);
+      else if (docs && t.imagen >= MIN_LAMINAS) await decidirLaminas(n);
       return;
     }
     if (!docs) { for (const h of n.hijos) await visitar(h); return; }
@@ -504,10 +514,20 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
       const codigos = nombresDocs.filter((f) => /^[a-z]{1,5}[\s_-]?\d{1,3}([\s_.-]\d{1,2})?$/i.test(f.replace(/\.[^.]+$/, '')));
       const porCodigos = codigos.length >= 3 && codigos.length >= nombresDocs.length * 0.7;
       if (porCodigos || await pareceLibroPorCapitulos(n.abs, '', 0) === '.') {
-        const entero = nombresDocs.find((f) => nombresRepiten(f.replace(/\.[^.]+$/, ''), n.nombre));
-        const conclusion = `libro por capítulos (${nombresDocs.length} ficheros${entero ? `, con el libro entero «${entero}»` : ''})`;
+        // ¿Está el libro ENTERO? Nunca por el nombre (usuario, 5-dic: «Classic Experiments.pdf» se llama como la
+        // carpeta y son 2 páginas de índice): lo dicen los mismos detectores que usa la ingesta — por tamaño frente a
+        // las partes (detectarLibroDesglosado) o, si no lo hay, las partes a coser con su índice reconocido por el texto.
+        const desglosado = await detectarLibroDesglosado(n.abs).catch(() => null);
+        const puro = desglosado ? null : await detectarDesglosePuro(n.abs).catch(() => null);
+        const detalle = desglosado ? `con el libro entero «${desglosado.principal}»`
+          : puro ? `a coser${puro.indices?.length ? `, con su índice «${puro.indices[0]}»` : ''}`
+            : 'sin el libro entero; el preproceso decide si se pueden coser';
+        const conclusion = `libro por capítulos (${nombresDocs.length} ficheros, ${detalle})`;
+        const indicios = ['nombres de capítulo / partes de un libro'];
+        if (desglosado) indicios.push(`«${desglosado.principal}» pesa ${desglosado.dominio}× la mayor de las partes`);
+        if (puro?.indices?.length) indicios.push(`«${puro.indices[0]}» es el ÍNDICE (lo dice su primera página), no el libro entero`);
         clasificar({ abs: n.abs, rel: n.rel, motivo: 'libro por capítulos', n: lib, bytes: t.bytes, muestra: muestraNombres(n, 6) },
-          clasificacion({ ebook: 0.95, revista: 0.05 }, { indicios: ['nombres de capítulo / partes de un libro', ...(entero ? ['el libro entero está entre ellos'] : [])], conclusion, via: 'preproceso' }));
+          clasificacion({ ebook: 0.95, revista: 0.05 }, { indicios, conclusion, via: 'preproceso' }));
         return;
       }
       // OBRA EN TOMOS: numerados («Vol. 1», «Tomo 2»…) o con un título común y cada uno lo suyo («20th Century Art,
@@ -564,6 +584,21 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     // de programación con su código — y viaja ENTERA a la bandeja PreProceso, con su estructura, donde la inspección
     // decide. Solo se reparte: la raíz, un CAJÓN genérico («Libros», «Descargas», «Varios»…), una carpeta que mezcla
     // documentos con cine/música en ramas distintas, o una que supera el tamaño de una unidad.
+    // CARPETA DE MATERIA («Differential Equations Books», «Biología»): «ahí te mando una caja de libros de X,
+    // revísalos bien» (usuario, 5-dic). No es una colección: cada libro se cataloga por separado, con la materia como
+    // pista ORIENTATIVA (perfil.materia_cdu: rellena una CDU vacía o la precisa en su rama; la biografía de Newton que
+    // venga entre ellos conserva la suya) y el aviso de afinar cada uno dentro de la materia.
+    if (n.rel && lib <= MAX_DOCS_UNIDAD && t.bytes <= MAX_BYTES_UNIDAD && docum.pesos.ebook >= docum.pesos.revista + docum.pesos.comic) {
+      const materia = await materiaDeCarpeta(db, n.nombre);
+      if (materia) {
+        const conclusion = `caja de ${lib} libro(s) de «${materia.titulo.split(/\.\s/)[0]}» (CDU ${materia.cdu}, orientativa)`;
+        clasificar({ abs: n.abs, rel: n.rel, motivo: 'libros de una materia', n: lib, bytes: t.bytes, muestra: muestraNombres(n) },
+          { ...clasificacion(docum.pesos, { indicios: [`el nombre de la carpeta es la materia CDU ${materia.cdu} (UDC Summary)`, ...docum.indicios],
+            datos: { materia: materia.titulo, materia_cdu: materia.cdu }, conclusion, via: 'inbox' }),
+            guia: { perfil: { materia_cdu: materia.cdu, sin_coleccion: true } } });
+        return;
+      }
+    }
     const unaSerie = hijosSonPartes(n) || prefijoComun(subs.map((h) => h.nombre)).length >= 5;
     const repartir = !n.rel || RE_CAJON.test(n.nombre.trim()) || (mezclaMedios(n) && !conMaterial(n));
     if (n.rel && lib <= MAX_DOCS_UNIDAD && t.bytes <= MAX_BYTES_UNIDAD && (unaSerie || !repartir)) {
@@ -590,6 +625,45 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     }
     if (n.ficheros.some((f) => /^(software|comprimido:software)$/.test(f.clase))) await decidirSoftware(n, { soloFicheros: true });
     for (const h of n.hijos) await visitar(h);
+  }
+
+  /**
+   * LÁMINAS: una carpeta sin documentos pero con páginas escaneadas (usuario, 5-dic: «Death_Note_vol06[wtf]/
+   * Death_Note_c44[W,tF]/Death_Note_ch44_01.png…»). Es UN tomo aunque venga partido en capítulos: entera a la
+   * bandeja PreProceso. Si es un CÓMIC (manga, capítulos «c44»/«ch44», grupo de scan entre corchetes, la ruta lo
+   * dice) lleva la guía `empaquetar` → el preproceso lo convierte en un .cbz (con origen 'scout' no intenta antes el
+   * PDF, que es para escaneos de libros). Un escaneo de libro va sin guía: el preproceso hace su PDF.
+   * Una carpeta cuyas subcarpetas son TOMOS (vol01, vol02…) con láminas cada uno: un cbz por tomo (alcance 'subcarpetas').
+   */
+  async function decidirLaminas(n) {
+    if (!n.rel) { for (const h of n.hijos) await visitar(h); return; }
+    const muestra = [];
+    const recoger = (x) => { for (const f of x.ficheros) if (f.clase === 'imagen' && muestra.length < 40) muestra.push(f.n); for (const h of x.hijos) recoger(h); };
+    recoger(n);
+    const texto = `${n.rel} ${muestra.join(' ')}`.replace(/_5B/gi, '[').replace(/_5D/gi, ']');
+    const indicios = [`${n.tot.imagen} imagen(es) sin documentos`];
+    let comic = 0;
+    if (RE_LAMINA_COMIC.test(texto)) { comic += 2; indicios.push('manga/cómic o capítulos «c44»/«ch44» en los nombres'); }
+    if (/\[[^\]]{2,30}\]/.test(texto)) { comic += 1; indicios.push('grupo de scan entre corchetes'); }
+    if (pesosDocumentales(n).indicios.includes('la carpeta dice cómics')) comic += 2;
+    const subsConLaminas = subUtiles(n).filter((h) => h.tot.imagen >= MIN_LAMINAS);
+    // Un tomo partido en CAPÍTULOS numerados por subcarpeta («Death_Note_-_001hq», «…_002lq»…): así se reparte un
+    // manga escaneado; un libro escaneado viene en una sola carpeta de páginas.
+    const capitulosEnSubs = subUtiles(n).filter((h) => /\d{1,4}\D{0,6}$/.test(h.nombre.replace(/\[[^\]]*\]/g, '').trim()));
+    if (capitulosEnSubs.length >= 3 && capitulosEnSubs.length >= subUtiles(n).length * 0.8) {
+      comic += 1;
+      indicios.push(`${capitulosEnSubs.length} capítulos en subcarpetas numeradas`);
+    }
+    const porTomos = subsConLaminas.length >= 2 && subsConLaminas.every((h) => RE_TOMO_CARPETA.test(h.nombre));
+    const pesos = comic >= 2 ? { comic: 0.88, ebook: 0.12 } : comic ? { comic: 0.6, ebook: 0.4 } : { ebook: 0.7, comic: 0.3 };
+    const cat = clasificacion(pesos, {
+      indicios,
+      datos: { paginas: n.tot.imagen, tomos: porTomos ? subsConLaminas.length : undefined },
+      conclusion: `${pesos.comic > pesos.ebook ? 'cómic' : 'libro'} escaneado (${n.tot.imagen} páginas${porTomos ? `, ${subsConLaminas.length} tomos` : ''}) → ${pesos.comic > pesos.ebook ? 'cbz' : 'PDF'} en el preproceso`,
+      via: 'preproceso',
+    });
+    if (cat.tipo === 'comic') cat.guia = { accion: 'empaquetar', alcance: porTomos ? 'subcarpetas' : 'todo', perfil: { tipo_probable: 'comic', naturaleza: 'comic' } };
+    clasificar({ abs: n.abs, rel: n.rel, motivo: 'láminas escaneadas', n: n.tot.imagen, bytes: n.tot.bytes, muestra: muestra.slice(0, 4) }, cat);
   }
 
   /** Software: una carpeta de instaladores/imágenes de disco (entera), o los instaladores sueltos de una carpeta. */
@@ -837,6 +911,11 @@ export async function aplicarAccion(a, { raiz }) {
  * libros que le faltan está aquí». Los repetidos no hay que tocarlos: el duplicado por hash se elimina solo al ingerir.
  */
 function avisoParaLaIngesta(c) {
+  if (c.datos?.materia_cdu) {
+    return `Caja de libros de «${c.datos.materia}» (CDU ${c.datos.materia_cdu}): pista ORIENTATIVA. Revisar cada libro y afinar`
+      + ' su CDU dentro de la materia (p. ej. ecuaciones ordinarias / en derivadas parciales); lo que no sea de la materia'
+      + ' (una biografía, un libro de otra cosa) conserva la suya. No es una colección.';
+  }
   const eb = c.datos?.en_biblioteca;
   if (!eb) return undefined;
   const que = c.datos.coleccion ? `La colección «${eb.nombre}»` : `La obra «${eb.titulo}»`;
@@ -858,6 +937,7 @@ export async function escribirGuiaScout(dir, a) {
   // perfil.obra), la cabecera de una revista con su ISSN y su periodo. Sin él, la guía solo informa.
   const guia = {
     accion: deBiblioteca ? (c.guia?.accion || 'normal') : 'omitir',
+    ...(deBiblioteca && c.guia?.alcance ? { alcance: c.guia.alcance } : {}),
     perfil: { ...(deBiblioteca ? c.guia?.perfil : null), origen: 'scout' },
     scout: limpio({
       version: 2,

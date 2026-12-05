@@ -5430,6 +5430,16 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
           perfil.coleccion; si ya existe, su nombre canónico y qué libros son nuevos. La guía lleva un AVISO para la
           ingesta («ya existe; comprobar con el Fichero qué le falta»); los duplicados por hash se eliminan solos.
         · libro por capítulos («CE05_1.pdf…», a veces con el libro entero) → _EBOOKS/PreProceso entero.
+          El libro ENTERO nunca se deduce por el nombre (Classic Experiments: «Classic Experiments.pdf» son 2 páginas
+          de ÍNDICE): lo dicen los detectores de la ingesta (tamaño frente a las partes, o el índice leído en su
+          primera página). Arreglado también en la ingesta: códigos de capítulo «CE05_1» = partes, un índice por su
+          contenido es el preliminar que va PRIMERO, y capítulos cortos (2 páginas) con texto de verdad sí se cosen.
+        · caja de libros de una MATERIA («Differential Equations Books», «Biología»: el nombre es una materia del UDC
+          Summary, sin IA) → _EBOOKS/Inbox con perfil.materia_cdu (517.9) + sin_coleccion: pista ORIENTATIVA, cada
+          libro se cataloga y afina por separado; lo que no sea de la materia conserva su CDU.
+    - Láminas escaneadas sin documentos (≥ 12 imágenes): un tomo aunque venga en capítulos por subcarpeta. Cómic
+      (manga, «ch44», grupo de scan entre corchetes, capítulos numerados) → _COMICS/PreProceso con guía «empaquetar»
+      (cbz; con varios tomos dentro, uno por tomo); un libro escaneado → _EBOOKS/PreProceso (el preproceso hace su PDF).
     - Envoltorio redundante («X.part1/X/…»: una sola carpeta que repite el nombre) → la unidad es la de DENTRO; si la
       de dentro es genérica («contents», «files», «disc 1») la unidad es la de fuera, entera.
     - ISO/disco de instalación (autorun.inf o setup.exe en la raíz) → _SOFTWARE aunque traiga manuales en PDF; una

@@ -62,6 +62,9 @@ const RE_PARTE = [
     /(chapter|cap[ií]tulo|\bcap\b|unit|unidad|secci[oó]n|section|part[e]?|app(endix)?|anexo)[ _\-]*\d+/i,
     /[_\-](ch|cap|sec|app|unit)[ _\-]*\d+/i,                   // ste30670_ch10 · x-app2
     /(^|[_\-])(fm|bm|toc|index|indice|preface|prefacio|title|titulo|copyri|adboard|glossar|glosario|biblio|apendice|appendix|cover|portada|contents)/i,
+    // Código del editor + nº de capítulo (y de sección): «CE05_1», «CE7_2», «LS12» (Classic Experiments, 5-dic).
+    // Corto a propósito: un identificador de lámina «I03133» (5 cifras) no entra.
+    /^[a-z]{1,4}[ _-]?\d{1,3}([_.-]\d{1,2})?$/i,
     // ⚠ AQUÍ HABÍA UN /\d{1,3}$/ («acaba en dígitos») y fue la causa de un incidente REAL: casi todo libro
     // acaba en dígitos (año, edición, identificador), así que una carpeta de 433 libros independientes daba
     // ratio de «partes» = 1.00 y se tragó entera como desglose de uno solo. Una regla que casa con casi todo
@@ -394,7 +397,11 @@ export async function parecenCapitulosDeLibro(dir, partes) {   // también prepr
     if (!paginas.length) return false;                       // no medible → NO se cose (fallo en cerrado)
     paginas.sort((a, b) => a - b);
     const mediana = paginas[Math.floor(paginas.length / 2)];
-    if (mediana < MIN_PAGS_PARTE) return false;              // ~1 página por fichero = láminas, no capítulos
+    // ~1 página por fichero = láminas, no capítulos. Pero un capítulo CORTO (2 páginas: los recuadros «Classic
+    // Experiment 5.1» de un libro de texto) cuenta si TODAS las muestras traen texto de verdad (≥ 1.000 caracteres
+    // en la primera página): una lámina escaneada no lo trae, ni siquiera pasada por OCR.
+    const cortoConTexto = mediana >= 2 && textos.length === muestra.length && textos.every((n) => n >= 1000);
+    if (mediana < MIN_PAGS_PARTE && !cortoConTexto) return false;
     return textos.some((n) => n >= 200);                     // y alguna muestra con texto de verdad
 }
 
@@ -481,6 +488,9 @@ export async function pareceLibroPorCapitulos(dir, rel = '', nivel = 4) {
         // Volúmenes de una obra («Vol 3 - …») o números de una revista no son capítulos.
         const volumenes = docs.filter((n) => /\b(vol(ume|umen)?|tomo|band|issue|n[ºo°]|no\.)\s*\.?\s*\d/i.test(n)).length;
         if (volumenes < docs.length / 2 && (s.esLibro || s.capitulos >= 3)) return rel || '.';
+        // Lo que el detector ESTRICTO cosería también se retiene (Classic Experiments, 5-dic: el índice «Classic
+        // Experiments.pdf» rompía el prefijo común «CE» de los capítulos y aquí no se veía nada).
+        if (docs.length >= MIN_PARTES_PURO && await detectarDesglosePuro(dir)) return rel || '.';
     }
     if (nivel <= 0) return null;
     for (const e of entradas) {
@@ -528,15 +538,44 @@ export async function detectarDesglosePuro(dir) {
     // TODOS los documentos han de ser PDF: qpdf no cose .doc/.epub, y mezclar dejaría partes fuera del libro.
     const pdfs = docs.filter((n) => path.extname(n).toLowerCase() === '.pdf');
     if (pdfs.length !== docs.length) return null;
+    // El ÍNDICE por su CONTENIDO (usuario, 5-dic): en «Classic Experiments/» el único fichero sin número se llama
+    // como la carpeta y parecía el libro entero, pero son 2 páginas y 30 KB: su «Table of Contents». Es el preliminar
+    // que confirma el libro, va PRIMERO y no cuenta como «sin nombre de parte».
+    const indices = await indicesPorContenido(dir, pdfs.filter((n) => !pareceParte(n)));
+    const resto = pdfs.filter((n) => !indices.includes(n));
     // La inmensa mayoría debe tener nombre de PARTE (sin un principal que lo confirme, subimos el listón).
-    const nPartes = pdfs.filter(pareceParte).length;
+    const nPartes = resto.filter(pareceParte).length + indices.length;
     if (nPartes / pdfs.length < MIN_RATIO_PARTES_PURO) return null;
     // Y sobre todo: que se vea el ESQUELETO de un libro (preliminares / material final / capítulos nombrados).
     // Sin esto, una carpeta de láminas sueltas numeradas se «cosería» como si fuera un libro inexistente.
-    if (!evidenciaLibro(pdfs)) return null;
+    if (!indices.length && !evidenciaLibro(pdfs)) return null;
     // Y una señal de CONTENIDO, no de nombres: los capítulos traen MUCHAS páginas (inmune al OCR), las láminas
     // una. Separa el cosido del camino «empaquetar»→cbz aunque los nombres despistaran. Falla en cerrado.
-    if (!(await parecenCapitulosDeLibro(dir, ordenarPartesLibro(pdfs)))) return null;
+    const partes = [...indices, ...ordenarPartesLibro(resto)];
+    if (!(await parecenCapitulosDeLibro(dir, ordenarPartesLibro(resto)))) return null;
 
-    return { partes: ordenarPartesLibro(pdfs), titulo: path.basename(dir), ratioPartes: Number((nPartes / pdfs.length).toFixed(2)) };
+    return { partes, titulo: path.basename(dir), ratioPartes: Number((nPartes / pdfs.length).toFixed(2)), indices };
+}
+
+// Primera página de un ÍNDICE: «Table of Contents», «Contents», «Índice», «Sumario», «Inhaltsverzeichnis»…
+const RE_TITULO_INDICE = /\b(table\s+of\s+contents|contents|[ií]ndice(\s+general)?|sumario|tabla\s+de\s+contenidos?|inhaltsverzeichnis|inhalt|table\s+des\s+mati[eè]res|sommaire|indice)\b/i;
+/**
+ * De los PDF dados (los que NO tienen nombre de parte), los que son el ÍNDICE del libro por lo que dicen en las
+ * primeras líneas de su primera página. Pocos y cortos (≤ 10 páginas): un libro entero también tiene índice, pero
+ * ese no es «una parte índice». Falla en cerrado (ilegible → no es índice).
+ */
+export async function indicesPorContenido(dir, nombres) {
+  const out = [];
+  for (const n of nombres.slice(0, 5)) {
+    const ruta = path.join(dir, ...n.split('/'));
+    try {
+      const { stdout: info } = await ejecutarCmd('pdfinfo', [ruta], { timeout: 20000, maxBuffer: 1 << 20 });
+      const paginas = Number(info.match(/^Pages:\s+(\d+)/m)?.[1] || 0);
+      if (!paginas || paginas > 10) continue;
+      const { stdout } = await ejecutarCmd('pdftotext', ['-f', '1', '-l', '1', ruta, '-'], { timeout: 20000, maxBuffer: 1 << 20 });
+      const cabeza = String(stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 6).join(' ');
+      if (RE_TITULO_INDICE.test(cabeza)) out.push(n);
+    } catch { /* ilegible: no es índice */ }
+  }
+  return out;
 }
