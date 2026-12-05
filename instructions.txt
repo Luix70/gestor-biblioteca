@@ -5474,8 +5474,12 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
       ni al Inbox ni al PreProceso. Un libro por capítulos en Word no cuenta (eso lo cose el preproceso).
     - Audio SUELTO en la raíz («Th.Wo.Im.Th.mp3»): sin carpeta, lo dicen sus ETIQUETAS ID3 — artista + álbum/título
       contra el Fichero (un libro conocido = audiolibro), género, narrador y DURACIÓN (un solo fichero de 2 h o más =
-      audiolibro; de menos de 12 min = canción). Th.Wo.Im.Th: «Michael Gates», 5 h 41 min → _AUDIOLIBROS/PreProceso
-      (el título está por averiguar). Sin nada de eso → _INDEFINIDOS.
+      audiolibro; de menos de 12 min = canción). Si las etiquetas no traen título: (1) las INICIALES del nombre contra
+      las obras del artista en el Fichero, sin IA («Th.Wo.Im.Th» = «The Word I'm Thinking Of»); (2) si no está en el
+      Fichero, la CARÁTULA incrustada se lee con visión (una llamada, proveedores gratis primero; --sin-vision la
+      apaga): título, subtítulo, autor, narrador y si es audiolibro o disco. Th.Wo.Im.Th.mp3 → «The Word I'm Thinking
+      Of — A Devilish Dictionary of Difficult Words», de Michael Gates → _AUDIOLIBROS/Inbox/Michael Gates - The Word I'm
+      Thinking Of/ con guía «audiolibro». Sin nada de eso → _INDEFINIDOS.
     - Audiolibro en DISCOS («Cyrano de Bergerac/Disc 01…03»): UN audiolibro partido por la capacidad del CD, no una
       colección de tres. El autor sale de las etiquetas («Edmond Rostand» + álbum «Cyrano de Bergerac» → libro conocido
       en el Fichero) y la guía lleva accion «audiolibro» para que la ingesta no lo parta.

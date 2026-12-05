@@ -292,7 +292,31 @@ export async function buscarEdicionesEnFichero(titulo, autor = null, { limite = 
     } catch (e) { console.warn(`[Fichero/FTS] consulta de ediciones falló: ${e.message}`); return null; }
 }
 
+/**
+ * OBRAS DE UN AUTOR (columna autores del FTS, sin comodines ni ranking): para reconocer un título del que solo se
+ * tienen las INICIALES («Th.Wo.Im.Th.mp3» de «Michael Gates» = «The Word I'm Thinking Of»). El llamador filtra.
+ * @returns {Promise<Array|null>} null = Fichero no disponible
+ */
+let stmtAutor = null;
+export async function buscarPorAutorEnFichero(autor, { limite = 1000 } = {}) {
+    if (!(await asegurarDB())) return null;
+    const palabras = (String(autor || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').match(/[\p{L}\p{N}]+/gu) || [])
+        .filter((w) => w.length >= 2 && !VACIAS_FTS.has(w));
+    if (palabras.length < 2) return [];   // con una sola palabra («Gates») saldrían miles de autores
+    try {
+        if (!stmtAutor) {
+            stmtAutor = db.prepare(`SELECT f.isbn, f.titulo, f.subtitulo, f.autores, f.editorial, f.anio_edicion, f.idioma
+                FROM fichero_fts ft JOIN fichero f ON f.rowid = ft.rowid WHERE fichero_fts MATCH ? LIMIT ?`);
+        }
+        return stmtAutor.all(`autores : (${palabras.join(' AND ')})`, limite).map((f) => ({
+            isbn: f.isbn || null, titulo: f.titulo || '', subtitulo: f.subtitulo || null,
+            autores: f.autores ? f.autores.split(';').map((s) => s.trim()).filter(Boolean) : [],
+            editorial: f.editorial || null, anio: f.anio_edicion || null, idioma: f.idioma || null,
+        }));
+    } catch (e) { console.warn(`[Fichero/FTS] consulta por autor falló: ${e.message}`); return null; }
+}
+
 /** Cierra el .db (para scripts/pruebas; en la app vive lo que dure el proceso). */
 export function cerrarFicheroLocal() {
-    if (db) { try { db.close(); } catch { /* ignore */ } db = null; stmt = null; stmtFts = null; stmtTitulo = null; stmtEdiciones = null; intentado = false; disponible = false; }
+    if (db) { try { db.close(); } catch { /* ignore */ } db = null; stmt = null; stmtFts = null; stmtTitulo = null; stmtEdiciones = null; stmtAutor = null; intentado = false; disponible = false; }
 }

@@ -17,6 +17,8 @@
  *
  * Opciones:
  *   --max-unidades <N>    tope de unidades a clasificar en una ejecución (sin tope por defecto)
+ *   --sin-vision          no leer con visión la carátula de un audio suelto que ni su nombre ni su ID3 identifican
+ *                         (por defecto se lee: una llamada por fichero así, con la rotación de proveedores gratis primero)
  *   --ia                  repasa con IA (gratis) las unidades de biblioteca: lo personal → _PERSONALES, lo dudoso → _INDEFINIDOS
  *   --solo-docs | --solo-av   solo una de las dos mitades
  *   --informe <ruta.txt>  dónde escribir el informe completo (por defecto logs/scout/)
@@ -85,7 +87,7 @@ if (!acciones) {
   console.log(`   📂 ${carpetas} carpeta(s) recorridas en ${p1.fin()} · ${arbol.tot.ficheros} fichero(s), ${GB(arbol.tot.bytes)}`);
   console.log(`      documentos ${arbol.tot.doc} · comprimidos con documentos ${arbol.tot.compDoc} · audiolibros ${arbol.tot.audiolibro} · vídeos ${arbol.tot.video} · audio ${arbol.tot.audio} · software ${arbol.tot.software}\n`);
 
-  acciones = await decidir(arbol, { docs: DOCS, av: AV, ...(await prepararCotejo()) });
+  acciones = await decidir(arbol, { docs: DOCS, av: AV, vision: !bandera('--sin-vision'), ...(await prepararCotejo()) });
   if (CON_IA) await repasarConIA(acciones);
 
   let unidades = 0;

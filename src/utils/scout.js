@@ -38,6 +38,7 @@ import { musicaOAudiolibro } from './musica-o-audiolibro.js';
 import { clasificarPorNombre } from './revista-por-nombre.js';
 import { primeraParte, partesDe, multiparteIncompleto, RE_DESCARGA_INCOMPLETA } from './scout-expandir.js';
 import { leerNota, RE_NOTA } from './nota-ripeo.js';
+import { tituloPorIniciales, leerCaratula } from './audio-identidad.js';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { tituloComunDeTomos, cotejarObraEnBiblioteca, identificarTirada, perfilDeTirada, coleccionDeCarpeta, cotejarColeccionEnBiblioteca, materiaDeCarpeta, numerosAAMM, cabeceraEnTexto } from './scout-identidad.js';
@@ -596,7 +597,7 @@ function pesosVideo(c) {
  * `cat` = la clasificación (tipo de categoría, bandeja, confianza, candidatos, indicios, datos, conclusión).
  * `ficheros` (opcional) = solo esos ficheros de la carpeta (los sueltos de una carpeta contenedora).
  */
-export async function decidir(raizNodo, { docs = true, av = true, obraConocida = null, db = null, resolverIssn = null } = {}) {
+export async function decidir(raizNodo, { docs = true, av = true, obraConocida = null, db = null, resolverIssn = null, vision = false } = {}) {
   const acciones = [];
   const clasificar = (a, cat) => acciones.push({ tipo: 'clasificar', ...a, cat });
   const dejar = (a) => acciones.push({ tipo: 'dejar', ...a });
@@ -932,9 +933,16 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     for (const grupo of gruposDeSueltos(n, audios)) {
       const bytes = grupo.reduce((s, x) => s + (n.ficheros.find((f) => f.n === x)?.b || 0), 0);
       const { pesos, indicios, datos } = await pesosAudioSuelto(path.join(n.abs, grupo[0]));
-      clasificar({ abs: n.abs, rel: n.rel, ficheros: grupo, motivo: 'audio suelto en la raíz', n: 1, bytes, muestra: grupo },
-        clasificacion(pesos, { indicios: ['audio suelto en la raíz: sin carpeta que diga de qué es', ...indicios], datos,
-          conclusion: datos.autor ? `${datos.autor} - ${datos.titulo}` : datos.artista ? `${datos.artista}${datos.album ? ` - ${datos.album}` : ''}` : 'audio sin contexto' }));
+      // Identificado («Michael Gates - The Word I'm Thinking Of»): la carpeta lleva ese nombre, no el críptico.
+      const nombreDestino = datos.autor ? `${datos.autor} - ${datos.titulo}` : undefined;
+      clasificar({ abs: n.abs, rel: n.rel, ficheros: grupo, motivo: 'audio suelto en la raíz', n: 1, bytes, muestra: grupo, nombreDestino },
+        (() => {
+          // Con autor y título ya sabidos, un audiolibro va a la bandeja Inbox con su guía; sin ellos, a PreProceso.
+          const cat = clasificacion(pesos, { indicios: ['audio suelto en la raíz: sin carpeta que diga de qué es', ...indicios], datos,
+            conclusion: datos.autor ? `${datos.autor} - ${datos.titulo}` : datos.artista ? `${datos.artista}${datos.album ? ` - ${datos.album}` : ''}` : 'audio sin contexto',
+            via: datos.autor ? 'inbox' : null });
+          return cat.tipo === 'audiolibro' && datos.autor ? { ...cat, guia: { accion: 'audiolibro' } } : cat;
+        })());
     }
   }
 
@@ -959,6 +967,22 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
         p.audiolibro += 6;
         Object.assign(datos, { autor: obra.autor || datos.artista, titulo: obra.titulo, isbn_libro: obra.isbn });
         indicios.push(`ID3: «${obra.titulo}» de ${obra.autor || datos.artista} es un libro conocido`);
+      }
+    }
+    // Sin título en las etiquetas: las INICIALES del nombre contra las obras del artista en el Fichero (sin IA:
+    // «Th.Wo.Im.Th» + «Michael Gates» = «The Word I'm Thinking Of»); y si no, la CARÁTULA incrustada con visión.
+    if (!datos.autor && !titulo) {
+      const porIniciales = await tituloPorIniciales(path.parse(ruta).name, datos.artista).catch(() => null);
+      const leida = porIniciales || (vision && m.portada ? await leerCaratula(m.portada) : null);
+      if (leida) {
+        const obra = obraConocida && leida.autor ? await obraConocida(`${leida.autor} - ${leida.titulo}`).catch(() => null) : null;
+        Object.assign(datos, { titulo: obra?.titulo || leida.titulo, subtitulo: leida.subtitulo, autor: obra?.autor || leida.autor,
+          narrador: leida.narrador, editorial: leida.editorial, isbn_libro: obra?.isbn || leida.isbn, identificado_por: leida.fuente });
+        indicios.push(`${leida.fuente}: «${leida.titulo}»${leida.autor ? ` de ${leida.autor}` : ''}${leida.tipo && leida.tipo !== 'desconocido' ? ` (${leida.tipo})` : ''}`);
+        if (obra || porIniciales) { p.audiolibro += 6; indicios.push('es un libro conocido (Fichero)'); }
+        else if (leida.tipo === 'audiolibro') p.audiolibro += 4;
+        else if (leida.tipo === 'musica') p.musica += 4;
+        else if (leida.tipo === 'podcast') p.podcast += 4;
       }
     }
     if (m.genero) {
