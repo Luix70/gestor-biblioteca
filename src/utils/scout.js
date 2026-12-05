@@ -26,7 +26,7 @@ import { promisify } from 'node:util';
 import { formatoDocumento, esVideo, esImagenArchivo } from './criba-material.js';
 import { esAudio } from './lector-audio.js';
 import { evaluarComplejidad } from './inspeccion-auto.js';
-import { sonTomosDeObra } from './libro-desglosado.js';
+import { sonTomosDeObra, pareceLibroPorCapitulos } from './libro-desglosado.js';
 import { esCarpetaCdDePrograma } from './cd-de-programa.js';
 import { esLibroHtml } from './libro-html.js';
 import { listarComprimido } from './extraer-archivo.js';
@@ -35,6 +35,7 @@ import { NOMBRE_GUIA, leerGuia } from './guia-ingesta.js';
 import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMuestra } from './nombre-audiovisual.js';
 import { musicaOAudiolibro } from './musica-o-audiolibro.js';
 import { clasificarPorNombre } from './revista-por-nombre.js';
+import { tituloComunDeTomos, cotejarObraEnBiblioteca, identificarTirada, perfilDeTirada, coleccionDeCarpeta, cotejarColeccionEnBiblioteca } from './scout-identidad.js';
 
 const execFileP = promisify(execFile);
 
@@ -50,6 +51,9 @@ export const CATEGORIAS = {
   documental: '_DOCUMENTALES',
   serie: '_SERIES',
   tutorial: '_TRAINING',
+  // Clases universitarias grabadas, no técnicas (The Great Courses, «Lecture 12 - …»): usuario, 5-dic.
+  'curso-audio': '_APRENDIZAJE/_AUDIO',
+  'curso-video': '_APRENDIZAJE/_VIDEO',
   musica: '_MUSICA Y PODCASTS',
   podcast: '_MUSICA Y PODCASTS',
   concierto: '_MUSICA Y PODCASTS',
@@ -95,7 +99,7 @@ function claseDe(nombre) {
   if (EXT_AUDIOLIBRO.test(nombre)) return 'audiolibro';
   if (formatoDocumento(nombre) || EXT_DOC_EXTRA.test(nombre)) return 'doc';
   if (/\.(cbz|cbr|cb7)$/i.test(nombre)) return 'doc';
-  if (EXT_COMPRIMIDO.test(nombre) || /.iso$/i.test(nombre)) return 'comprimido';   // una ISO se LISTA (bsdtar lee ISO 9660)
+  if (EXT_COMPRIMIDO.test(nombre) || /\.iso$/i.test(nombre)) return 'comprimido';   // una ISO se LISTA (bsdtar lee ISO 9660)
   if (esVideo(nombre)) return 'video';
   if (esAudio(nombre)) return 'audio';
   if (esImagenArchivo(nombre)) return 'imagen';
@@ -122,7 +126,10 @@ export async function detalleComprimido(ruta) {
   let error = null;
   try { entradas = await listarComprimido(ruta); } catch (e1) {
     try {
-      const { stdout } = await execFileP('tar', ['-tf', ruta], { maxBuffer: 64 * 1024 * 1024, timeout: 120000 });
+      // Ruta RELATIVA desde su carpeta: con «M:\…» el tar de Windows toma «M:» por un servidor remoto.
+      // Y en Windows, el tar del SISTEMA (bsdtar, lee ISO/zip/rar): el del PATH puede ser el GNU de Git, que no.
+      const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
+      const { stdout } = await execFileP(tar, ['-tf', path.basename(ruta)], { cwd: path.dirname(ruta), maxBuffer: 64 * 1024 * 1024, timeout: 120000 });
       entradas = stdout.split(/\r?\n/).filter(Boolean);
     } catch (e2) { error = String(e2.stderr || e2.message || e1.message || 'ilegible').split('\n')[0].slice(0, 160); }
   }
@@ -137,8 +144,15 @@ export async function detalleComprimido(ruta) {
   }
   // Un DVD (VIDEO_TS/BDMV) es vídeo aunque traiga un PDF de libreto o un ejecutable de menú.
   const esDvd = ficheros.some((x) => RE_DVD.test(x));
+  // Un DISCO DE INSTALACIÓN (autorun.inf o setup/install.exe en la raíz) es software aunque traiga sus manuales
+  // en PDF y sus readme en HTML («Cinema 4D R13/R13 Installation.iso»: 5 PDF + 20 html + Setup.exe). Solo cede
+  // si los documentos son la gran mayoría (un CD-ROM de libros con su visor).
+  const enRaiz = ficheros.filter((x) => !/[\\/]/.test(x.replace(/^\.?[\\/]/, '').replace(/[\\/]$/, '')));
+  const instalador = enRaiz.some((x) => /(^|[\\/])(autorun\.inf|setup\.exe|install(er)?\.exe|setup\.msi)$/i.test(x));
+  const deInstalacion = instalador && cuenta.doc < Math.max(20, ficheros.length * 0.5);
   const clase = !ficheros.length ? 'dudoso'
     : esDvd ? 'video'
+    : deInstalacion ? 'software'
     : cuenta.doc ? 'doc'
       : cuenta.software ? 'software'
         : cuenta.video ? 'video'
@@ -175,7 +189,12 @@ export async function escanear(raiz, { profundidadMax = 14, alPasar = () => {} }
         let comp = null;
         if (clase === 'comprimido') {
           if (RE_PARTE_NO_PRIMERA.test(e.name)) clase = 'parte';
-          else { comp = await detalleComprimido(hijoAbs); clase = `comprimido:${comp.clase}`; }
+          else {
+            comp = await detalleComprimido(hijoAbs);
+            // Una IMAGEN DE DISCO que no se deja listar (UDF raro, dañada) es software, no un «comprimido dudoso» que
+            // contaría como documento y arrastraría a _EBOOKS la carpeta de un instalador.
+            clase = comp.clase === 'dudoso' && /\.(iso|img)$/i.test(e.name) ? 'comprimido:software' : `comprimido:${comp.clase}`;
+          }
         }
         n.ficheros.push(comp ? { n: e.name, b, clase, comp } : { n: e.name, b, clase });
       }
@@ -242,7 +261,7 @@ const dominaVideo = (n) => !!n.rel && n.tot.video > 0 && n.tot.vbytes >= n.tot.b
 
 // Subcarpetas que son PARTES de una misma cosa: temporadas, discos, módulos o lecciones numeradas. Una carpeta cuyas
 // subcarpetas son todas así es UNA unidad (la serie, el álbum, el curso), no varias.
-const RE_PARTE = /^(season|temporada|serie|s|cd|dis[ck]o?|disc|dvd|vol(umen|ume)?|m[oó]dulo|module|secci[oó]n|section|unit|unidad|parte?|chapter|cap[ií]tulo|lesson|lecci[oó]n|semana|week|day|d[ií]a)[\s._-]*\d+|^\d{1,3}([\s._-]|$)/i;
+const RE_PARTE = /^(season|temporada|serie|s|cd|dis[ck]o?|disc|dvd|vol(umen|ume)?|m[oó]dulo|module|secci[oó]n|section|unit|unidad|parte?|chapter|ch|cap[ií]tulo|lesson|lecci[oó]n|semana|week|day|d[ií]a)[\s._-]*\d+|^\d{1,3}([\s._-]|$)/i;
 /** El principio común (en letras y números) de varios nombres: «Asterix 01», «Asterix 02» → «asterix». */
 const RE_DIACRITICOS = new RegExp('[\u0300-\u036f]', 'g');
 function prefijoComun(nombres) {
@@ -257,7 +276,10 @@ const RE_SUB_ACOMPANANTE = new RegExp('^(extras?|subs?|subt[ií]tulos|subtitles|
   + '|ejercicios|exercises|ejemplos|examples|samples|muestras|code|c[oó]digo|codigo\\s*fuente|source(\\s*code)?|src|sources|scripts'
   + '|downloads?|descargas|files|ficheros|archivos|data|datos|datasets?|solutions?|soluciones|labs?|demos?|projects?|proyectos'
   + '|cd|cd-?rom|dvd|anexos?|appendix|ap[eé]ndices?|im[aá]genes|images|figures|figuras|audio|video|v[ií]deos?'
-  + '|video_ts|audio_ts|bdmv|certificate)$', 'i');
+  + '|video_ts|audio_ts|bdmv|certificate'
+  // El principio y el final de un curso o un libro: «Introduction», «Conclusion», «Exercise Files» (Lynda, Udemy).
+  + '|intro(ducci[oó]n|duction)?|conclusi[oó]n|conclusions?|outro|wrap[\\s_-]*up|next\\s*steps|welcome|bienvenida'
+  + '|exercise\\s*files|working\\s*files|project\\s*files|course\\s*files|assets|ressources)$', 'i');
 // Años como nombre de carpeta («2014», «Año 2015», «1998-1999»): los números de una revista se guardan así.
 const RE_ANIO_CARPETA = /^(a[ñn]o\s*)?(19|20)\d{2}([\s._-]+(19|20)?\d{2})?$/i;
 const hijosSonPartes = (n) => {
@@ -274,6 +296,57 @@ const RE_CAJON = new RegExp('^(libros?|books?|e-?books?|ebooks?\\s*\\w*|pdfs?|ep
 const mezclaMedios = (n) => subUtiles(n).some((h) => libDe(h.tot) === 0 && (h.tot.video > 0 || h.tot.audio > 0));
 // ¿Libro con material? Documentos propios (pocos) y subcarpetas sin documentos (código, ejemplos, datos…).
 const conMaterial = (n) => docsPropios(n).length > 0 && docsPropios(n).length <= 3 && subUtiles(n).some((h) => libDe(h.tot) === 0);
+
+// ── Envoltorios redundantes (usuario, 5-dic) ─────────────────────────────────────────────────────────────────────
+// «CINEMA 4D R15 New Features.part1/CINEMA 4D R15 New Features/…»: la carpeta de fuera solo contiene UNA carpeta
+// y repite su descripción → la unidad es la de DENTRO (con todo su contenido unido) y la de fuera, vacía, se retira.
+// Pero si la de dentro tiene un nombre GENÉRICO («contents», «files», «disc 1», «VIDEO_TS»…), sacarla sería perder
+// qué es: entonces la unidad es la de FUERA, entera.
+const RE_INTERIOR_GENERICO = /^(contents?|contenidos?|files|ficheros|archivos|data|datos|main|root|new\s+folder|nueva\s+carpeta|dis[ck]o?\s*\d*|cd\s*\d*|dvd\s*\d*|video_ts|bdmv|src|source|\d+)$/i;
+/** Un nombre reducido a sus palabras: sin «.part1», años, calidades, corchetes ni acentos. */
+function palabrasDeNombre(nombre) {
+  return String(nombre || '')
+    .replace(/\.part0*\d+$/i, '')
+    .toLowerCase().normalize('NFD').replace(RE_DIACRITICOS, '')
+    .replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+    .replace(/\b(19|20)\d{2}\b|\b(720p|1080p|2160p|4k|x264|x265|hevc|dvdrip|bdrip|webrip|hdtv)\b/g, ' ')
+    .split(/[^a-z0-9]+/).filter((w) => w.length > 1);
+}
+/** ¿Dos nombres dicen lo mismo? Uno contiene al otro, o comparten ≥ 60 % de las palabras del más corto. */
+function nombresRepiten(a, b) {
+  const pa = palabrasDeNombre(a), pb = palabrasDeNombre(b);
+  if (!pa.length || !pb.length) return false;
+  const [corto, largo] = pa.length <= pb.length ? [pa, pb] : [pb, pa];
+  const comunes = corto.filter((w) => largo.includes(w)).length;
+  return comunes >= Math.max(1, Math.ceil(corto.length * 0.6));
+}
+/**
+ * ¿Es `n` un envoltorio de una sola carpeta? 'colapsar' (la unidad es la de dentro), 'unidad' (la de dentro es
+ * genérica o no repite el nombre: la unidad es esta) o null (no es un envoltorio). Sin ficheros propios: si los
+ * tuviera, quedarían huérfanos al mover solo la de dentro.
+ */
+function envoltorio(n) {
+  if (!n.rel || n.ficheros.length || n.hijos.length !== 1 || RE_CAJON.test(n.nombre.trim())) return null;
+  const dentro = n.hijos[0];
+  if (RE_INTERIOR_GENERICO.test(dentro.nombre.trim())) return 'unidad';
+  return nombresRepiten(n.nombre, dentro.nombre) ? 'colapsar' : 'unidad';
+}
+
+/**
+ * ¿Clases grabadas en AUDIO? «Lecture 42 - Henry James….mp3» (The Great Courses), «Clase 3», «Conferencia 12»,
+ * o una ruta que lo dice (Teaching Company, universidad…). Devuelve los números de lección o null.
+ */
+const RE_PISTA_LECCION = /^(lecture|lect|conferencia|lecci[oó]n|clase|lesson|class|leccion)[\s._-]*0*(\d{1,3})\b/i;
+function clasesGrabadas(n) {
+  const audios = [];
+  const recoger = (x) => { for (const f of x.ficheros) if (f.clase === 'audio') audios.push(f.n); for (const h of x.hijos) recoger(h); };
+  recoger(n);
+  if (audios.length < 2) return null;
+  const numeros = audios.map((a) => a.match(RE_PISTA_LECCION)).filter(Boolean).map((m) => Number(m[2]));
+  const ruta = pistasDeClase(`${n.rel} ${n.nombre}`).includes('aprendizaje');
+  if (numeros.length < audios.length * 0.6 && !ruta) return null;
+  return { pistas: audios.length, numeros: [...new Set(numeros)].sort((a, b) => a - b), ruta };
+}
 
 // ── Probabilidades ──────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -353,7 +426,7 @@ function pesosVideo(c) {
  * `cat` = la clasificación (tipo de categoría, bandeja, confianza, candidatos, indicios, datos, conclusión).
  * `ficheros` (opcional) = solo esos ficheros de la carpeta (los sueltos de una carpeta contenedora).
  */
-export async function decidir(raizNodo, { docs = true, av = true, obraConocida = null } = {}) {
+export async function decidir(raizNodo, { docs = true, av = true, obraConocida = null, db = null, resolverIssn = null } = {}) {
   const acciones = [];
   const clasificar = (a, cat) => acciones.push({ tipo: 'clasificar', ...a, cat });
   const dejar = (a) => acciones.push({ tipo: 'dejar', ...a });
@@ -367,6 +440,10 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
   async function visitar(n) {
     if (n.ilegible) { dejar({ abs: n.abs, rel: n.rel, motivo: 'carpeta ilegible' }); return; }
     if (await guiaAjena(n)) { dejar({ abs: n.abs, rel: n.rel, motivo: 'ya tiene _guia.json propia', bytes: n.tot.bytes }); return; }
+    // Envoltorio redundante («X.part1/X/…»): se decide sobre la de dentro, que es la unidad.
+    const env = envoltorio(n);
+    if (env === 'colapsar') { await visitar(n.hijos[0]); return; }
+    if (env === 'unidad') n.esUnidad = true;
     const t = n.tot;
     const lib = libDe(t);
 
@@ -405,9 +482,68 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
           clasificacion(docum.pesos, { indicios: ['un solo documento (en uno o varios formatos)', ...docum.indicios], conclusion: 'un documento', via: 'inbox' }));
         return;
       }
-      if (await sonTomosDeObra(n.abs)) {
-        clasificar({ abs: n.abs, rel: n.rel, motivo: `obra en ${t.doc} volúmenes`, n: lib, bytes: t.bytes, muestra: muestraNombres(n, 4) },
-          clasificacion(docum.pesos, { indicios: [`${t.doc} volúmenes numerados`, ...docum.indicios], conclusion: `obra en ${t.doc} volúmenes`, via: 'inbox' }));
+      const nombresDocs = docsPropios(n).map((f) => f.n);
+      // ANUALIDAD DE UNA REVISTA («Circuit Cellar. 2011. Magazine/246.pdf…»): la cabecera y su ISSN se reconocen UNA
+      // vez y van a la guía; cada número entra después sin identificarse por separado (usuario, 5-dic).
+      const tirada = await identificarTirada(n.nombre, nombresDocs, { resolverIssn });
+      if (tirada) {
+        const indicios = [`cabecera «${tirada.cabecera}» en el nombre de la carpeta`];
+        if (tirada.periodo) indicios.push(`año(s) ${tirada.periodo.desde}${tirada.periodo.hasta !== tirada.periodo.desde ? `–${tirada.periodo.hasta}` : ''}`);
+        if (tirada.numeros) indicios.push(`ficheros = ${tirada.numeracion === 'mes' ? 'meses' : 'números de la revista'}`);
+        indicios.push(tirada.issn ? `ISSN ${tirada.issn} (${tirada.fuente_issn})` : 'ISSN sin resolver (lo buscará la inspección)');
+        const conclusion = `${tirada.cabecera}${tirada.periodo ? ` ${tirada.periodo.desde}` : ''}: ${nombresDocs.length} número(s)`;
+        clasificar({ abs: n.abs, rel: n.rel, motivo: 'anualidad de revista', n: lib, bytes: t.bytes, muestra: muestraNombres(n, 6) },
+          { ...clasificacion({ revista: 0.92, ebook: 0.08 }, { indicios, datos: { cabecera: tirada.cabecera, issn: tirada.issn, periodo: tirada.periodo, numeracion: tirada.numeracion }, conclusion, via: 'inbox' }),
+            guia: { perfil: perfilDeTirada(tirada) } });
+        return;
+      }
+      // LIBRO POR CAPÍTULOS («Classic Experiments/CE05_1.pdf, CE11_1.pdf…» + a veces el libro entero): trabajo típico
+      // del PreProceso de la biblioteca (coser, o quedarse el entero y guardar los capítulos), entero a esa bandeja.
+      // Además de los nombres de capítulo que ve libro-desglosado, los CÓDIGOS de capítulo de un editor: «CE05_1»,
+      // «ch3», «V1CH07» (letras + número, la mayoría de los ficheros).
+      const codigos = nombresDocs.filter((f) => /^[a-z]{1,5}[\s_-]?\d{1,3}([\s_.-]\d{1,2})?$/i.test(f.replace(/\.[^.]+$/, '')));
+      const porCodigos = codigos.length >= 3 && codigos.length >= nombresDocs.length * 0.7;
+      if (porCodigos || await pareceLibroPorCapitulos(n.abs, '', 0) === '.') {
+        const entero = nombresDocs.find((f) => nombresRepiten(f.replace(/\.[^.]+$/, ''), n.nombre));
+        const conclusion = `libro por capítulos (${nombresDocs.length} ficheros${entero ? `, con el libro entero «${entero}»` : ''})`;
+        clasificar({ abs: n.abs, rel: n.rel, motivo: 'libro por capítulos', n: lib, bytes: t.bytes, muestra: muestraNombres(n, 6) },
+          clasificacion({ ebook: 0.95, revista: 0.05 }, { indicios: ['nombres de capítulo / partes de un libro', ...(entero ? ['el libro entero está entre ellos'] : [])], conclusion, via: 'preproceso' }));
+        return;
+      }
+      // OBRA EN TOMOS: numerados («Vol. 1», «Tomo 2»…) o con un título común y cada uno lo suyo («20th Century Art,
+      // 1900-10 New Ways of Seeing», «…, 1910-20 The Birth of Abstract Art»). Se coteja con la biblioteca: si la obra
+      // ya está, el informe dice qué tomos COMPLETA esta carpeta (usuario, 5-dic).
+      const numerada = await sonTomosDeObra(n.abs);
+      const comun = tituloComunDeTomos(nombresDocs);
+      if (numerada || comun) {
+        const titulo = comun?.titulo || n.nombre;
+        const partes = comun?.partes || nombresDocs.map((f) => ({ fichero: f.replace(/\.[^.]+$/, ''), resto: f.replace(/\.[^.]+$/, '') }));
+        const cotejo = await cotejarObraEnBiblioteca(db, titulo, partes);
+        const indicios = [numerada ? `${t.doc} volúmenes numerados` : `${partes.length} documentos con el título común «${titulo}»`, ...docum.indicios];
+        if (cotejo) indicios.push(`la obra ya está en la biblioteca («${cotejo.titulo}», ${cotejo.tomos_catalogados} tomo(s)): esta carpeta trae ${cotejo.completan.length} que la COMPLETAN y ${cotejo.ya_estan.length} que ya están`);
+        const conclusion = `obra «${titulo}» en ${partes.length} volúmenes${!cotejo ? ''
+          : cotejo.completan.length ? ` (COMPLETA la ya catalogada: ${cotejo.completan.length} tomo(s) que faltaban)`
+            : ' (ya catalogada entera: probable duplicado)'}`;
+        clasificar({ abs: n.abs, rel: n.rel, motivo: `obra en ${partes.length} volúmenes`, n: lib, bytes: t.bytes, muestra: muestraNombres(n, 6) },
+          { ...clasificacion({ ...docum.pesos, ebook: docum.pesos.ebook + 2 }, { indicios, datos: { obra: titulo, en_biblioteca: cotejo || undefined }, conclusion, via: 'inbox' }),
+            guia: { accion: 'obra', perfil: { obra: cotejo?.titulo || titulo } } });
+        return;
+      }
+      // COLECCIÓN DE LIBROS («Collection osez/Osez - Le Bondage.pdf…»): al Inbox marcada como colección. Si ya existe
+      // en la biblioteca, con su nombre canónico y diciendo qué libros son NUEVOS para ella; si no, la ingesta la crea
+      // (usuario, 5-dic).
+      const col = coleccionDeCarpeta(n.nombre, nombresDocs);
+      if (col) {
+        const cotejo = await cotejarColeccionEnBiblioteca(db, col.nombre, nombresDocs);
+        const nombreCol = cotejo?.nombre || col.nombre;
+        const indicios = [`colección «${nombreCol}» (${col.por})`, ...docum.indicios];
+        if (cotejo) indicios.push(`ya está en la biblioteca con ${cotejo.miembros} libro(s): esta carpeta trae ${cotejo.nuevos.length} NUEVO(S) y ${cotejo.ya_estan.length} que ya están`);
+        else indicios.push('colección nueva: la creará la ingesta');
+        const conclusion = `colección «${nombreCol}», ${nombresDocs.length} libro(s)${!cotejo ? ' (nueva)'
+          : cotejo.nuevos.length ? ` (completa la ya catalogada con ${cotejo.nuevos.length})` : ' (ya catalogados todos: probables duplicados)'}`;
+        clasificar({ abs: n.abs, rel: n.rel, motivo: 'colección de libros', n: lib, bytes: t.bytes, muestra: muestraNombres(n, 6) },
+          { ...clasificacion({ ...docum.pesos, ebook: docum.pesos.ebook + 2 }, { indicios, datos: { coleccion: nombreCol, en_biblioteca: cotejo ? { ...cotejo, ya_estan: cotejo.ya_estan.slice(0, 50), nuevos: cotejo.nuevos.slice(0, 50) } : undefined }, conclusion, via: 'inbox' }),
+            guia: { perfil: { coleccion: nombreCol } } });
         return;
       }
       // Solo audio + algún documento de acompañamiento: ¿un audiolibro?
@@ -476,14 +612,23 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
   async function decidirAudiovisual(n) {
     const videos = n.ficheros.filter((f) => f.clase === 'video');
     const audios = n.ficheros.filter((f) => f.clase === 'audio');
-    const unaSolaCosa = !!n.rel && hijosSonPartes(n);
+    // UNA cosa: sus subcarpetas son partes (temporadas, módulos, CD1/CD2, «Exercise Files»…) o es un envoltorio cuya
+    // carpeta de dentro tiene un nombre genérico («X/contents/…»).
+    const unaSolaCosa = !!n.rel && (hijosSonPartes(n) || !!n.esUnidad);
+    // El nombre sin el «.part1» de una descarga partida.
+    const nombre = n.nombre.replace(/\.part0*\d+$/i, '');
     if (videos.length || (unaSolaCosa && n.tot.video)) {
-      const otros = n.ficheros.filter((f) => f.clase !== 'video').map((f) => f.n);
-      // Los vídeos de las subcarpetas cuentan si la carpeta es UNA cosa (temporadas, módulos de un curso, CD1/CD2).
+      // Los vídeos de las subcarpetas cuentan si la carpeta es UNA cosa (temporadas, módulos de un curso, CD1/CD2);
+      // y el resto de ficheros del subárbol (los de ejercicios de un curso: .c4d, .psd, .zip…) son sus «otros».
       const todosVideos = [];
-      const recoger = (x) => { for (const f of x.ficheros) if (f.clase === 'video') todosVideos.push({ n: f.n, b: f.b }); for (const h of x.hijos) recoger(h); };
-      recoger(n);
-      const c = clasificarCarpetaVideo({ nombre: n.nombre, rutaRel: n.rel, videos: todosVideos, otros });
+      const otros = [];
+      const recoger = (x) => {
+        for (const f of x.ficheros) (f.clase === 'video' ? todosVideos.push({ n: f.n, b: f.b }) : otros.push(f.n));
+        for (const h of x.hijos) recoger(h);
+      };
+      if (unaSolaCosa) recoger(n);
+      else { recoger({ ficheros: n.ficheros, hijos: [] }); }
+      const c = clasificarCarpetaVideo({ nombre, rutaRel: n.rel, videos: todosVideos, otros });
       if (c.tipo === 'coleccion-videos' || (!n.rel && videos.length)) {
         // Varias obras sueltas en la misma carpeta (o vídeos en la raíz): cada una es una unidad.
         for (const v of videos.filter((v) => !esMuestra(v.n))) {
@@ -502,12 +647,37 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
         return;
       }
       const { tipo: _t, señales, confianza: _c, por_confirmar: _p, ...datos } = c;
+      // ¿Clases universitarias en vídeo (The Great Courses, «Lecture 12», universidad…)? → _APRENDIZAJE/_VIDEO, no
+      // _TRAINING (que es para cursos técnicos: software, programación, diseño).
+      const academico = pistasDeClase(`${n.rel} ${todosVideos.map((v) => v.n).join(' ')}`).includes('aprendizaje');
+      if (academico && c.tipo !== 'serie') {
+        clasificar({ abs: n.abs, rel: n.rel, motivo: 'clases grabadas (vídeo)', n: todosVideos.length, bytes: n.tot.bytes },
+          clasificacion({ 'curso-video': 0.8, tutorial: 0.1, documental: 0.1 },
+            { indicios: [...(señales || []), 'clases universitarias/conferencias (nombre o ruta)'], datos, conclusion: tituloConAnio(datos) }));
+        return;
+      }
       clasificar({ abs: n.abs, rel: n.rel, motivo: c.tipo, n: todosVideos.length, bytes: n.tot.bytes },
         clasificacion(pesosVideo(c), { indicios: señales || [], datos, conclusion: tituloConAnio(datos) }));
       return;
     }
     // El audio suelto de la RAÍZ no se mueve: no se sabe de qué es (y sería mover medio disco a una categoría).
     if (n.rel && (audios.length || (unaSolaCosa && n.tot.audio))) {
+      // ¿Clases grabadas en audio («Lecture 42 - …» de The Great Courses)? → _APRENDIZAJE/_AUDIO. La numeración
+      // dice si el curso está incompleto (usuario, 5-dic: «Classics of American Literature», lecciones 42-47).
+      const clases = clasesGrabadas(n);
+      if (clases) {
+        const { numeros } = clases;
+        const rango = numeros.length ? `lecciones ${numeros[0]}–${numeros[numeros.length - 1]}` : `${clases.pistas} pistas`;
+        const huecos = numeros.length ? numeros[numeros.length - 1] - numeros[0] + 1 - numeros.length : 0;
+        const incompleto = numeros.length && (numeros[0] > 1 || huecos > 0);
+        const indicios = [numeros.length ? `${numeros.length} pista(s) «Lecture/Clase N»` : 'la ruta dice curso universitario/conferencias'];
+        if (incompleto) indicios.push(`curso INCOMPLETO: ${rango}${numeros[0] > 1 ? `, faltan 1–${numeros[0] - 1}` : ''}${huecos ? `, ${huecos} hueco(s)` : ''}`);
+        clasificar({ abs: n.abs, rel: n.rel, motivo: 'clases grabadas (audio)', n: clases.pistas, bytes: n.tot.bytes },
+          clasificacion({ 'curso-audio': 0.82, audiolibro: 0.1, podcast: 0.08 },
+            { indicios, datos: { titulo: nombre, lecciones: numeros.length ? numeros : undefined, incompleto: incompleto || undefined },
+              conclusion: `${nombre} (${rango}${incompleto ? ', incompleto' : ''})` }));
+        return;
+      }
       const ma = await musicaOAudiolibro(n.abs, { rutaRel: n.rel, obraConocida });
       const datos = datosDeAudio(ma);
       const conclusion = ma.obra ? `${ma.obra.autor ? `${ma.obra.autor} - ` : ''}${ma.obra.titulo}` : ma.artista ? `${ma.artista} - ${ma.titulo}` : ma.titulo;
@@ -662,6 +832,20 @@ export async function aplicarAccion(a, { raiz }) {
  * futuro. Lo de biblioteca va con `accion:'normal'` (la ingesta lo trata como sin guía); lo demás con 'omitir'.
  * Una guía previa que no sea de SCOUT (del usuario o del agente) no se toca.
  */
+/**
+ * Aviso para la ingesta (usuario, 5-dic): «esta colección/obra ya existe; comprobar con el Fichero si alguno de los
+ * libros que le faltan está aquí». Los repetidos no hay que tocarlos: el duplicado por hash se elimina solo al ingerir.
+ */
+function avisoParaLaIngesta(c) {
+  const eb = c.datos?.en_biblioteca;
+  if (!eb) return undefined;
+  const que = c.datos.coleccion ? `La colección «${eb.nombre}»` : `La obra «${eb.titulo}»`;
+  const cuantos = c.datos.coleccion ? `${eb.miembros} libro(s)` : `${eb.tomos_catalogados} tomo(s)`;
+  const nuevos = (eb.nuevos || eb.completan || []).length;
+  return `${que} YA EXISTE en la biblioteca (${cuantos}). Comprobar con el Fichero qué le falta y si está aquí`
+    + ` (SCOUT ve ${nuevos} fichero(s) que no casan con lo catalogado). Los duplicados por hash se eliminan solos al ingerir.`;
+}
+
 export async function escribirGuiaScout(dir, a) {
   const ruta = path.join(dir, NOMBRE_GUIA);
   let previa = null;
@@ -670,9 +854,11 @@ export async function escribirGuiaScout(dir, a) {
   const c = a.cat;
   const deBiblioteca = DE_BIBLIOTECA.has(c.tipo) || (c.tipo === 'indefinido' && DE_BIBLIOTECA.has(c.candidatos[0]?.tipo));
   const limpio = (o) => Object.fromEntries(Object.entries(o || {}).filter(([, v]) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length)));
+  // `c.guia` = lo que SCOUT ya sabe de la unidad y la ingesta debe aprovechar: una obra en tomos (accion 'obra' +
+  // perfil.obra), la cabecera de una revista con su ISSN y su periodo. Sin él, la guía solo informa.
   const guia = {
-    accion: deBiblioteca ? 'normal' : 'omitir',
-    perfil: { origen: 'scout' },
+    accion: deBiblioteca ? (c.guia?.accion || 'normal') : 'omitir',
+    perfil: { ...(deBiblioteca ? c.guia?.perfil : null), origen: 'scout' },
     scout: limpio({
       version: 2,
       fecha: new Date().toISOString().slice(0, 10),
@@ -680,6 +866,7 @@ export async function escribirGuiaScout(dir, a) {
       carpeta: CATEGORIAS[c.tipo],
       bandeja: c.via ? BANDEJAS[c.via] : undefined,
       conclusion: c.conclusion,
+      aviso: avisoParaLaIngesta(c),
       confianza: c.confianza,
       candidatos: c.candidatos,
       indicios: c.indicios,

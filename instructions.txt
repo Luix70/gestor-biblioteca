@@ -5420,6 +5420,24 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
     - Vídeo: serie (SxxEyy), curso (plataforma o lecciones numeradas), concierto, documental (pistas en el nombre) o
       película (sin pistas, 72-78 %: lo confirmará IMDb). Un DVD toma el título de su carpeta.
     - Documentos personales (factura, nómina, DNI…) → _PERSONALES, también sueltos. Ficheros de 0 bytes no viajan.
+    - IDENTIDAD UNA VEZ (utils/scout-identidad.js, 5-dic): lo que comparten los documentos de una carpeta se
+      reconoce una sola vez y va a su _guia.json, para que la ingesta no lo deduzca fichero a fichero:
+        · anualidad de revista («Circuit Cellar. 2011. Magazine/246.pdf…»): cabecera + ISSN (ficheros → cabecera ya
+          catalogada → Wikidata comprobado) + periodo + numeración → _REVISTAS/Inbox, perfil.cabecera/issn/periodo.
+        · obra en tomos, numerados o con un título común («20th Century Art, 1900-10 …», «…, 1910-20 …») →
+          _EBOOKS/Inbox, accion «obra». Se coteja con la biblioteca: dice qué tomos ya están y cuáles la COMPLETAN.
+        · colección («Collection osez», o la mayoría de ficheros con el mismo prefijo) → _EBOOKS/Inbox con
+          perfil.coleccion; si ya existe, su nombre canónico y qué libros son nuevos. La guía lleva un AVISO para la
+          ingesta («ya existe; comprobar con el Fichero qué le falta»); los duplicados por hash se eliminan solos.
+        · libro por capítulos («CE05_1.pdf…», a veces con el libro entero) → _EBOOKS/PreProceso entero.
+    - Envoltorio redundante («X.part1/X/…»: una sola carpeta que repite el nombre) → la unidad es la de DENTRO; si la
+      de dentro es genérica («contents», «files», «disc 1») la unidad es la de fuera, entera.
+    - ISO/disco de instalación (autorun.inf o setup.exe en la raíz) → _SOFTWARE aunque traiga manuales en PDF; una
+      ISO que no se puede listar también es software.
+    - _APRENDIZAJE/_AUDIO y _APRENDIZAJE/_VIDEO: clases universitarias grabadas, no técnicas (The Great Courses,
+      «Lecture 42 - …», universidad, conferencias). La numeración dice si el curso está INCOMPLETO (lecciones
+      42–47: faltan 1–41). _TRAINING queda para los cursos técnicos (Lynda «146013_01_02_…», Udemy, Pluralsight).
+    - Ripeo de TV («TNTrip», «TVRip», «Fr5» = France 5, Arte, La 2) → documental; la fecha de emisión da el año.
     - Una carpeta con _guia.json de otro (usuario/agente) no se toca.
     Seguridad: el seco guarda un guion (24 h) que --ejecutar aplica comprobando que cada carpeta sigue igual; cada
     unidad pasa por SCOUT/.scout-<n> con una nota de su destino (un corte se termina de colocar en la siguiente

@@ -80,7 +80,7 @@ if (!acciones) {
   console.log(`   📂 ${carpetas} carpeta(s) recorridas en ${p1.fin()} · ${arbol.tot.ficheros} fichero(s), ${GB(arbol.tot.bytes)}`);
   console.log(`      documentos ${arbol.tot.doc} · comprimidos con documentos ${arbol.tot.compDoc} · audiolibros ${arbol.tot.audiolibro} · vídeos ${arbol.tot.video} · audio ${arbol.tot.audio} · software ${arbol.tot.software}\n`);
 
-  acciones = await decidir(arbol, { docs: DOCS, av: AV, obraConocida: await prepararCotejo() });
+  acciones = await decidir(arbol, { docs: DOCS, av: AV, ...(await prepararCotejo()) });
   if (CON_IA) await repasarConIA(acciones);
 
   let unidades = 0;
@@ -196,8 +196,13 @@ async function prepararCotejo() {
   let db = null;
   try { db = await conectarDB(); } catch { db = null; }
   console.log(`   📚 Cotejo de obras conocidas: Fichero ${hayFichero ? 'sí' : 'NO (usa --fichero)'} · biblioteca ${db ? 'sí' : 'no'}`);
-  if (!hayFichero && !db) return null;
-  return (nombre) => buscarObraConocida(nombre, { db });
+  // Obra conocida (audiolibros), obras en tomos ya catalogadas y la cabecera+ISSN de una tirada de revista: todo
+  // solo LECTURA (Fichero, Mongo, Wikidata).
+  return {
+    obraConocida: hayFichero || db ? (nombre) => buscarObraConocida(nombre, { db }) : null,
+    db,
+    resolverIssn: (cabecera) => resolverIssnCabecera(cabecera),
+  };
 }
 
 /** Clave de resumen: «_EBOOKS/Inbox», «_CINE», «dejar»… */

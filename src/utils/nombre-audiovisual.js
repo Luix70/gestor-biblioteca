@@ -44,8 +44,13 @@ const IDIOMAS = {
 const TRES_D = new Set(['3d', 'sbs', 'hsbs', 'half-sbs', 'ou', 'hou', 'h-ou', 'tab']);
 
 // Pistas de CLASE (en el nombre del fichero, de la carpeta o de cualquier carpeta de la ruta).
-const RE_DOCUMENTAL = /\b(documentar(y|ies)|documental(es)?|docu|national\s*geographic|nat\s*geo|bbc\s*(earth|four|two|horizon)?|discovery(\s*channel)?|history\s*channel|pbs|nova|frontline|arte\s*tv|redes|cosmos|planet\s*earth|blue\s*planet)\b/i;
+const RE_DOCUMENTAL = /\b(documentar(y|ies)|documental(es)?|docu|national\s*geographic|nat\s*geo|bbc\s*(earth|four|two|horizon)?|discovery(\s*channel)?|history\s*channel|pbs|nova|frontline|arte\s*tv|redes|cosmos|planet\s*earth|blue\s*planet|france\s*[2-5]|fr[2-5]|france\s*culture|arte|la\s*2|tve|rtve|canal\s*historia|odisea|tntrip|tvrip|dvbrip|satrip|emission|[ée]mission|reportaje|reportage)\b/i;
+// (Un ripeo de la TELEVISIÓN — «TNTrip», «TVRip», «Fr5» = France 5, Arte, La 2 — es casi siempre un documental o un
+// reportaje: «Empreintes - Claude Chabrol (TNTrip.Fr5.25-11-2007).avi». Las películas se ripean de DVD/BD/web.)
 const RE_TUTORIAL = /\b(udemy|lynda|pluralsight|coursera|edx|masterclass|skillshare|domestika|linkedin\s*learning|video2brain|packt|infiniteskills|cbt\s*nuggets|o'?reilly|tuts\s*\+|tutorial(es|s)?|course|curso|lesson|lecci[oó]n|clase|training|workshop|taller|webinar|bootcamp|m[oó]dulo|module|modulo)\b/i;
+// Clases UNIVERSITARIAS grabadas (no técnicas): The Great Courses / The Teaching Company, «Lecture 12 - …», conferencias,
+// cursos de universidad. Van a _APRENDIZAJE (usuario, 5-dic), no a _TRAINING (cursos técnicos de software).
+export const RE_APRENDIZAJE = /\b(great\s*courses|teaching\s*company|modern\s*scholar|recorded\s*books\s*university|lectures?|conferencias?|lecci[oó]n\s+magistral|universit(y|ad|at)|professor|profesor|catedr[aá]tico|open\s*course\s*ware|ocw|yale|harvard|stanford|berkeley|oxford|cambridge|princeton|sorbonne|uned|seminario|seminar)\b/i;
 const RE_CONCIERTO = /\b(live\s+(at|in|from)|en\s+directo|concierto|concert|unplugged|tour)\b/i;
 const RE_EPISODIO = /^(?:s(\d{1,2})e(\d{1,3})|(\d{1,2})x(\d{2,3}))$/i;
 const RE_TEMPORADA = /\b(season|temporada|series|serie|miniseries|mini-serie)\b/i;
@@ -66,6 +71,14 @@ export function parsearNombreAudiovisual(nombre) {
   base = base.replace(/\b([257])\.([01])\b/g, '$1$2ch');
   // Grupo de release: «-SiC» al final.
   let grupo = null;
+  // Un paréntesis de RIPEO («(TNTrip.Fr5.25-11-2007)», «[HDTV x264]») no es parte del título; si trae la fecha de
+  // emisión, su año es el del programa: «Empreintes - Claude Chabrol (TNTrip.Fr5.25-11-2007)» → (2007).
+  let anioEmision = null;
+  base = base.replace(/\s*[([]([^)\]]*\b(\w*rip|hdtv|pdtv|tv|fr[2-5]|x26[45]|xvid|divx)\b[^)\]]*)[)\]]\s*/i, (m, dentro) => {
+    const a = String(dentro).match(/(?<!\d)(19\d{2}|20\d{2})(?!\d)/);
+    if (a) anioEmision = Number(a[1]);
+    return ' ';
+  }).trim();
   const mg = base.match(/-([A-Za-z0-9]{2,20})$/);
   if (mg) { grupo = mg[1]; base = base.slice(0, -mg[0].length); }
 
@@ -81,7 +94,7 @@ export function parsearNombreAudiovisual(nombre) {
     if (i > 0 && TECNICOS.has(t.replace(/\./g, ''))) { fin = Math.min(fin, i); break; }
   }
   // El año puede venir DESPUÉS del primer técnico («Beowulf 3D 2007 …»): se busca en lo que queda.
-  if (!anio) anio = Number(tokens.slice(fin).find((t) => esAño(t))) || null;
+  if (!anio) anio = Number(tokens.slice(fin).find((t) => esAño(t))) || anioEmision || null;
 
   const resto = tokens.slice(fin).map((t) => t.toLowerCase());
   const tres_d = resto.some((t) => TRES_D.has(t));
@@ -105,11 +118,14 @@ export function pistasDeClase(texto) {
   if (RE_TUTORIAL.test(s)) p.push('tutorial');
   if (RE_CONCIERTO.test(s)) p.push('concierto');
   if (RE_TEMPORADA.test(s)) p.push('serie');
+  if (RE_APRENDIZAJE.test(s)) p.push('aprendizaje');
   return p;
 }
 
 // Vídeo numerado como una lección: «01 - Introducción.mp4», «1.2 Variables.mp4», «Lesson 03.mp4».
-const RE_NUMERADO = /^(\d{1,3}([.\-_ ]\d{1,3})?|(lesson|lecci[oó]n|clase|tema|unit|unidad|part|parte|cap[ií]tulo|chapter)\s*\d{1,3})[\s._-]/i;
+// También el estilo Lynda/LinkedIn Learning «146013_01_02_3D15_aoembree.mp4» (id del curso _ capítulo _ lección) y
+// las clases grabadas «Lecture 42 - …».
+const RE_NUMERADO = /^(\d{1,3}([.\-_ ]\d{1,3})?|\d{4,7}_\d{2}_\d{2}|(lesson|lecci[oó]n|lecture|conferencia|clase|tema|unit|unidad|part|parte|cap[ií]tulo|chapter)\s*\d{1,3})[\s._-]/i;
 
 /**
  * Clasifica una CARPETA con vídeos (sin documentos) por sus nombres.
@@ -140,7 +156,7 @@ export function clasificarCarpetaVideo({ nombre, rutaRel = '', videos = [], otro
   const numerados = lista.filter((v) => RE_NUMERADO.test(v.n));
   const conAño = parseados.filter((v) => v.p.anio).length;
   const pareceCurso = numerados.length >= 3 && numerados.length >= lista.length * 0.6 && conAño < lista.length / 2;
-  const materialDeCurso = otros.some((o) => /\.(zip|rar|7z|pdf|pptx?|ipynb|py|js|java|c|cpp|psd|ai|blend|sketch|fig|xlsx?)$/i.test(o));
+  const materialDeCurso = otros.some((o) => /\.(zip|rar|7z|pdf|pptx?|ipynb|py|js|java|c|cpp|psd|ai|blend|sketch|fig|xlsx?|c4d|max|mb|ma|aep|prproj|dwg|skp)$/i.test(o));
   if (pistasRuta.includes('tutorial') || pistasFicheros.includes('tutorial') || pareceCurso) {
     if (pistasRuta.includes('tutorial') || pistasFicheros.includes('tutorial')) señales.push('nombre de curso/plataforma');
     if (pareceCurso) señales.push(`${numerados.length} vídeo(s) numerados como lecciones`);

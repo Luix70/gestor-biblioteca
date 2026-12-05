@@ -19,7 +19,12 @@
 
 ### 0.50 SCOUT, el «comprador» (5-dic) — en el PC, sobre M: (clasifica DENTRO de la unidad, no saca nada)
 - [ ] Censo de M: (`node scripts/scout-censo.js "M:\\"`) → revisar las eventualidades con Claude y decidir su trato.
-- [ ] Probar decisiones con ejemplos reales de M: (el usuario los va proponiendo).
+- [ ] Probar decisiones con ejemplos reales de M: (el usuario los va proponiendo). Hechos 5-dic: Pluralsight, Cinema 4D
+      R13 (ISO → software) y R15 (envoltorio → _TRAINING), 20th Century Art (obra, ya catalogada entera), Circuit Cellar
+      2011 (cabecera + ISSN 1528-0608 del catálogo), Classics of American Literature (_APRENDIZAJE/_AUDIO, incompleto),
+      Claude Chabrol (documental 2007), Classic Experiments (capítulos → PreProceso), Collection osez (colección ya existente).
+- [ ] El censo de M: en marcha se lanzó con el código v1: repetirlo con el actual para la sección de decisiones.
+- [ ] Que el vigilante MUESTRE el `scout.aviso` de la guía al ingerir (hoy solo queda escrito en `_guia.json`).
 - [ ] Seco: `node scripts/scout.js "M:\\" --fichero "U:\Fichero\fichero.db"` → revisar `logs/scout/informe-*.txt`.
 - [ ] `--ejecutar` (todo queda en `M:\SCOUT\<categoría>`; deshacer con `--deshacer <diario>`).
 - [ ] Más adelante: llevar `SCOUT/_EBOOKS|_REVISTAS|_COMICS|_AUDIOLIBROS/Inbox` al Inbox y `…/PreProceso` a PreProceso.
