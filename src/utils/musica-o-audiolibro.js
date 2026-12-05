@@ -14,6 +14,11 @@
  *   MÚSICA:     .cue + .log de ripeo (EAC/XLD) — la huella de un CD ripeado —, formatos sin pérdida (FLAC/APE/WV),
  *               género ID3 musical, «Artista - Álbum (Año)», «Discography/OST/Greatest Hits/320kbps»,
  *               6-30 pistas de 2-10 minutos (la forma de un disco).
+ *   PODCAST:    «podcast/episodio/episode/Ep. N» en el nombre o la ruta, género ID3 «Podcast», ficheros con fecha
+ *               («2019-05-03 …»), muchos episodios de 20-90 min, un feed .rss/.xml/.opml al lado.
+ *
+ * Además de la decisión devuelve `probabilidades` (los puntos +1 de cada lado, normalizados): SCOUT las guarda en la
+ * _guia.json de lo que no puede decidir (_INDEFINIDOS: «¿música o podcast?»).
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -24,21 +29,30 @@ const RE_PISTA_CAPITULO = /\b(cap[ií]tulo|chapter|chapitre|kapitel|capitolo|par
 const RE_GENERO_AUDIOLIBRO = /\b(audio\s*books?|audiolibros?|speech|spoken(\s*word)?|h[öo]rbuch|books?\s*&?\s*spoken|literatura|literature|lectura|narrativa|cuentos?)\b/i;
 const RE_GENERO_MUSICA = /\b(rock|pop|jazz|blues|classical|cl[aá]sica|soundtrack|banda\s*sonora|electronic|electr[oó]nica|dance|house|techno|metal|punk|folk|country|reggae|hip[\s-]?hop|rap|r&b|soul|funk|disco|flamenco|salsa|tango|bolero|latin|world|new\s*age|ambient|indie|alternative|gospel|opera|[oó]pera|chanson|canci[oó]n|copla|rumba|ska|grunge|trance|instrumental|orchestral|piano|guitar)\b/i;
 const RE_NOMBRE_MUSICA = /\b(discograf[ií]a|discography|greatest\s+hits|grandes\s+[eé]xitos|best\s+of|lo\s+mejor\s+de|ost|soundtrack|banda\s+sonora|remaster(ed)?|deluxe(\s+edition)?|flac|ape|320\s*kbps|lossless|vinyl|vinilo|single|ep|lp)\b/i;
+const RE_NOMBRE_PODCAST = new RegExp('\\b(podcasts?|episodios?|episodes?|ep\\.?\\s*\\d{1,4}|programa\\s*\\d+|radio\\s*show|feed)\\b', 'i');
+const RE_FECHA_PISTA = new RegExp('(?<!\\d)(19|20)\\d{2}[-_.](0[1-9]|1[0-2])[-_.](0[1-9]|[12]\\d|3[01])(?!\\d)');
+const RE_GENERO_PODCAST = new RegExp('\\bpodcasts?\\b', 'i');
+// Lo que dice el .txt/.nfo que acompaña: la ficha de un audiolibro o la de un disco.
+const RE_TXT_AUDIOLIBRO = new RegExp('narrad[oa]r?|narrated|le[ií]d[oa]\\s+por|read\\s+by|unabridged|sinopsis|synopsis|audio\\s*-?\\s*libro|audio\\s*-?\\s*book|\\bcap[ií]tulos?\\b|\\bchapters?\\b', 'i');
+const RE_TXT_DISCO = new RegExp('tracklist|track\\s*list|ripped|exact\\s*audio\\s*copy|\\blabel\\b|\\bsello\\b|\\bkbps\\b|genre\\s*:', 'i');
 const EXT_AUDIOLIBRO = new Set(['.m4b', '.aa', '.aax']);
 const EXT_SIN_PERDIDA = new Set(['.flac', '.ape', '.wv', '.alac', '.aiff', '.aif']);
 
 /**
  * @param {string} dir  carpeta de audio (sus ficheros directos; los «CD1/CD2» de debajo también cuentan)
- * @param {{rutaRel?:string, leerEtiquetas?:boolean}} opts  leerEtiquetas: abrir 3 pistas para el ID3 (por defecto sí)
- * @returns {Promise<{tipo:'musica'|'audiolibro'|'dudoso', puntos:{musica:number, audiolibro:number}, señales:string[],
+ * @param {{rutaRel?:string, leerEtiquetas?:boolean, obraConocida?:(nombre:string)=>Promise<object|null>}} opts
+ *   leerEtiquetas: abrir 3 pistas para el ID3 (por defecto sí); obraConocida: cotejo del nombre con el Fichero/la
+ *   biblioteca (utils/obra-conocida.js) — un «autor + título» de un libro que existe es un audiolibro.
+ * @returns {Promise<{tipo:'musica'|'audiolibro'|'podcast'|'dudoso', puntos:{musica:number, audiolibro:number, podcast:number}, probabilidades:object, señales:string[],
  *           artista?:string|null, titulo?:string|null, anio?:number|null, pistas:number}>}
  */
-export async function musicaOAudiolibro(dir, { rutaRel = '', leerEtiquetas = true } = {}) {
+export async function musicaOAudiolibro(dir, { rutaRel = '', leerEtiquetas = true, obraConocida = null } = {}) {
   const ficheros = await listarHastaNivel2(dir);
   const audios = ficheros.filter((f) => esAudio(f.n)).sort((a, b) => a.rel.localeCompare(b.rel, 'es', { numeric: true }));
-  const pts = { musica: 0, audiolibro: 0 };
+  const pts = { musica: 0, audiolibro: 0, podcast: 0 };
   const señales = [];
-  const sumar = (lado, n, texto) => { pts[lado] += n; señales.push(`${lado === 'musica' ? '🎵' : '📖'} ${texto}`); };
+  const ICONO = { musica: '🎵', audiolibro: '📖', podcast: '🎙️' };
+  const sumar = (lado, n, texto) => { pts[lado] += n; señales.push(`${ICONO[lado]} ${texto}`); };
   const nombre = path.basename(dir);
   const textoRuta = `${rutaRel} ${nombre}`.replace(/[._]/g, ' ');
 
@@ -64,10 +78,36 @@ export async function musicaOAudiolibro(dir, { rutaRel = '', leerEtiquetas = tru
   // ── Nombres ─────────────────────────────────────────────────────────────────────────────────────────────
   if (RE_NOMBRE_AUDIOLIBRO.test(textoRuta)) sumar('audiolibro', 3, 'la ruta dice audiolibro');
   if (RE_NOMBRE_MUSICA.test(textoRuta)) sumar('musica', 2, 'la ruta dice discografía/OST/FLAC…');
+  if (RE_NOMBRE_PODCAST.test(textoRuta)) sumar('podcast', 3, 'la ruta dice podcast/episodio');
+  const episodios = audios.filter((f) => RE_NOMBRE_PODCAST.test(f.n.replace(/[._]/g, ' ')) || RE_FECHA_PISTA.test(f.n)).length;
+  if (audios.length >= 2 && episodios >= audios.length / 2) sumar('podcast', 2, `${episodios} pista(s) con «episodio» o fecha`);
+  if (ficheros.some((f) => /\.(rss|opml)$/i.test(f.n) || /^feed\.xml$/i.test(f.n))) sumar('podcast', 2, 'feed RSS/OPML al lado');
   const capitulos = audios.filter((f) => RE_PISTA_CAPITULO.test(f.n.replace(/[._]/g, ' '))).length;
   if (audios.length && capitulos >= audios.length / 2) sumar('audiolibro', 2, `${capitulos} pista(s) «Capítulo/Chapter/Parte»`);
   const libroAlLado = ficheros.some((f) => /\.(pdf|epub|mobi|azw3?)$/i.test(f.n));
   if (libroAlLado) sumar('audiolibro', 1, 'libro en PDF/EPUB al lado');
+  // ── Textos acompañantes (.txt/.nfo): la ficha de un audiolibro («Narrador: …», sinopsis, capítulos) o la de un disco
+  //    (lista de pistas, «ripped with EAC», sello). Se leen los dos primeros, 8 KB de cada uno.
+  for (const t of ficheros.filter((x) => /\.(txt|nfo)$/i.test(x.n)).slice(0, 2)) {
+    try {
+      const txt = (await fs.readFile(t.abs)).subarray(0, 8192).toString('latin1');
+      if (RE_TXT_AUDIOLIBRO.test(txt)) sumar('audiolibro', 2, `«${t.n}» describe un audiolibro`);
+      else if (RE_TXT_DISCO.test(txt)) sumar('musica', 1, `«${t.n}» describe un disco`);
+      else if (/podcast|episod/i.test(txt)) sumar('podcast', 1, `«${t.n}» habla de episodios`);
+    } catch { /* ilegible: no cuenta */ }
+  }
+
+  // ── ¿Obra conocida? «Yourcenar.MemoriasDeAdriano» = autor + título de un libro que existe → audiolibro.
+  let obra = null;
+  if (obraConocida) {
+    try { obra = await obraConocida(nombre); } catch { obra = null; }
+    // Con huella clara de DISCO ripeado (log de EAC, .cue, FLAC: ≥3 puntos ya) el nombre coincidente pesa poco: hay libros
+    // con título de álbum y el grupo como autor (el de letras de «The Wall», de Pink Floyd, está en el Fichero).
+    const fuerte = pts.musica < 3;
+    if (obra) sumar('audiolibro', fuerte ? 4 : 1, `«${obra.titulo}»${obra.autor ? ` de ${obra.autor}` : ''} es un libro conocido (${obra.enBiblioteca ? 'lo tiene la biblioteca' : 'Fichero'})${fuerte ? '' : ', pero la carpeta es un disco ripeado'}`);
+    if (!fuerte) obra = null;   // los datos del disco mandan
+  }
+
   const mAlbum = nombre.match(/^(.+?)\s+-\s+(?:(\d{4})\s+-\s+)?(.+?)(?:\s*[\[(](\d{4})[\])])?(?:\s*[\[(][^\])]*[\])])*$/);
   if (mAlbum && (mAlbum[2] || mAlbum[4])) sumar('musica', 1, 'nombre «Artista - Álbum (Año)»');
 
@@ -77,13 +117,16 @@ export async function musicaOAudiolibro(dir, { rutaRel = '', leerEtiquetas = tru
     const muestra = [...new Set([0, Math.floor(audios.length / 2), audios.length - 1])].map((i) => audios[i]);
     const metas = (await Promise.all(muestra.map((f) => leerMetadatosAudio(f.abs)))).filter(Boolean);
     const generos = metas.map((m) => m.genero).filter(Boolean).join(' ');
-    if (generos && RE_GENERO_AUDIOLIBRO.test(generos)) sumar('audiolibro', 3, `género ID3 «${generos.slice(0, 30)}»`);
+    if (generos && RE_GENERO_PODCAST.test(generos)) sumar('podcast', 3, `género ID3 «${generos.slice(0, 30)}»`);
+    else if (generos && RE_GENERO_AUDIOLIBRO.test(generos)) sumar('audiolibro', 3, `género ID3 «${generos.slice(0, 30)}»`);
     else if (generos && RE_GENERO_MUSICA.test(generos)) sumar('musica', 3, `género ID3 «${generos.slice(0, 30)}»`);
     if (metas.some((m) => m.narrador)) sumar('audiolibro', 2, 'narrador en las etiquetas');
     const duraciones = metas.map((m) => m.duracion).filter((d) => d > 0);
     if (duraciones.length) {
       const media = duraciones.reduce((s, d) => s + d, 0) / duraciones.length;
-      if (media > 15 * 60) sumar('audiolibro', 2, `pistas largas (media ${Math.round(media / 60)} min)`);
+      // Pistas largas: audiolibro… o podcast, si ya hay indicios de podcast (episodios de 20-90 min).
+      if (media > 15 * 60 && pts.podcast > 0 && media <= 100 * 60) sumar('podcast', 1, `episodios de ~${Math.round(media / 60)} min`);
+      else if (media > 15 * 60) sumar('audiolibro', 2, `pistas largas (media ${Math.round(media / 60)} min)`);
       else if (media >= 120 && media <= 600 && audios.length >= 6 && audios.length <= 30) sumar('musica', 2, `${audios.length} pistas de ~${Math.round(media / 60)} min (forma de disco)`);
     }
     artista = metas.map((m) => m.albumArtist || m.artista).find(Boolean) || null;
@@ -97,9 +140,13 @@ export async function musicaOAudiolibro(dir, { rutaRel = '', leerEtiquetas = tru
   if (!titulo && mAlbum) titulo = mAlbum[3].trim();
   if (!anio && mAlbum) anio = Number(mAlbum[2] || mAlbum[4]) || null;
 
-  const tipo = pts.musica - pts.audiolibro >= 2 ? 'musica'
-    : pts.audiolibro - pts.musica >= 2 ? 'audiolibro' : 'dudoso';
-  return { tipo, puntos: pts, señales, artista, titulo: titulo || nombre, anio, pistas: audios.length };
+  // Gana el lado con 2 o más puntos de ventaja sobre el segundo; si no, «dudoso».
+  const orden = Object.entries(pts).sort((a, b) => b[1] - a[1]);
+  const tipo = orden[0][1] - orden[1][1] >= 2 ? orden[0][0] : 'dudoso';
+  // Probabilidades: (puntos + 1) normalizados, para que «sin indicios» quede repartido y no en 0/0.
+  const suma = orden.reduce((s, [, v]) => s + v + 1, 0);
+  const probabilidades = Object.fromEntries(orden.map(([k, v]) => [k, Math.round(((v + 1) / suma) * 100) / 100]));
+  return { tipo, puntos: pts, probabilidades, señales, artista, titulo: titulo || nombre, anio, pistas: audios.length, obra };
 }
 
 /** Ficheros de la carpeta y de sus subcarpetas directas (los discos «CD1», «CD2» de un mismo álbum). */

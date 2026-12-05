@@ -1,28 +1,27 @@
 /**
- * SCOUT — explora una unidad o carpeta y reparte lo que encuentra (motor en src/utils/scout.js):
- *   · documentos de biblioteca → al Inbox (un libro, una obra en tomos, un audiolibro) o a PreProceso (lo complejo);
- *   · cine, documentales, tutoriales, series y música → se quedan en la MISMA unidad, en `_CINE`, `_DOCUMENTALES`,
- *     `_TUTORIALES`, `_SERIES` y `_MUSICA` de su raíz, cada cosa en su carpeta con un `_guia.json` que dice qué es;
- *   · lo demás (software, documentos personales, audio dudoso) → se deja donde está y sale en el informe.
+ * SCOUT — el «comprador» de la biblioteca (motor en src/utils/scout.js). Explora una carpeta con contenido diverso y la
+ * CLASIFICA sin sacar nada de su unidad: todo se ordena en `<ruta>/SCOUT/<categoría>/`:
+ *   _EBOOKS, _REVISTAS, _COMICS, _AUDIOLIBROS   biblioteca, en dos bandejas: Inbox/ (claro) y PreProceso/ (a investigar)
+ *   _CINE, _DOCUMENTALES, _SERIES, _TRAINING, _MUSICA Y PODCASTS, _SOFTWARE, _PERSONALES
+ *   _INDEFINIDOS                                lo que no se puede decidir, con candidatos y probabilidades
+ * Cada unidad lleva su `_guia.json` (bloque `scout`: conclusión, confianza, candidatos, indicios, datos).
  *
  * Uso (seco por defecto: solo informa y guarda el guion):
  *   node scripts/scout.js "<ruta a explorar>" [opciones]
  *   node scripts/scout.js "<ruta a explorar>" [opciones] --ejecutar
+ *   node scripts/scout.js --deshacer logs/scout/movimientos-<fecha>.jsonl [--ejecutar]
  *
  * Opciones:
- *   --inbox <ruta>        Inbox de destino        (por defecto PATH_INBOX del .env)
- *   --preproceso <ruta>   PreProceso de destino   (por defecto PATH_PREPROCESO)
- *   --max-gb <N>          tope de GB que se mandan a la biblioteca en una ejecución (50). Lo que no quepa queda
- *                         para la siguiente: así no se atasca la ingesta. Lo audiovisual no cuenta (no sale de la unidad).
- *   --max-unidades <N>    tope de unidades a la biblioteca por ejecución (200)
- *   --ia                  repasa con IA (gratis) las unidades de documentos: aparta lo personal/ajeno a una biblioteca
+ *   --max-unidades <N>    tope de unidades a clasificar en una ejecución (sin tope por defecto)
+ *   --ia                  repasa con IA (gratis) las unidades de biblioteca: lo personal → _PERSONALES, lo dudoso → _INDEFINIDOS
  *   --solo-docs | --solo-av   solo una de las dos mitades
  *   --informe <ruta.txt>  dónde escribir el informe completo (por defecto logs/scout/)
+ *   --fichero <ruta>      el fichero.db para cotejar nombres «autor + título» (desde el PC: "U:\\Fichero\\fichero.db").
+ *                         Con él (y con Mongo, en solo lectura) una carpeta de audio que se llama como un libro conocido
+ *                         («Yourcenar.MemoriasDeAdriano») se reconoce como audiolibro. Sin él, solo las reglas.
  *
- * EN EL PC es lo más rápido: si la carpeta explorada y el Inbox están en la misma unidad compartida (p. ej. U:),
- * mover es un renombrado instantáneo en el NAS (no copia nada ni pasa por la papelera de DSM):
- *   node scripts/scout.js "U:\_SIN CLASIFICAR" --inbox "U:\Inbox" --preproceso "U:\PreProceso"
- * EN EL NAS hace falta que el contenedor vea la carpeta a explorar (un volumen montado).
+ * Desde el PC sobre una unidad del NAS (U:, M:…) todo son renombrados dentro del NAS: instantáneo.
+ * Antes, conviene el censo (scripts/scout-censo.js) para ver qué situaciones hay.
  */
 import 'dotenv/config';
 import '../src/utils/log-script.js';   // marca de tiempo + registro en logs/scripts (estándar)
@@ -32,53 +31,46 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { progreso } from '../src/utils/progreso-cli.js';
 import { abrirGuion } from '../src/utils/guion-seco.js';
-import { huella } from '../src/utils/mover-arbol.js';
-import { escanear, decidir, recuperarRestos, aplicarAccion, publicarDrop, sigueComoEnSeco, CARPETAS_AV } from '../src/utils/scout.js';
+import { huella, moverArbol, destinoLibre } from '../src/utils/mover-arbol.js';
+import { escanear, decidir, recuperarRestos, aplicarAccion, sigueComoEnSeco, destinoDe, CATEGORIAS, BANDEJAS, DE_BIBLIOTECA, CARPETA_SCOUT } from '../src/utils/scout.js';
 import { conTexto, extraerJSON } from '../src/utils/vision.js';
+import { buscarObraConocida } from '../src/utils/obra-conocida.js';
+import { buscarEdicionesEnFichero } from '../src/utils/buscador-local.js';
+import { conectarDB } from '../src/database.js';
 
 const RAIZ_APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 const opcion = (nombre, porDefecto = null) => { const i = args.indexOf(nombre); return i >= 0 && args[i + 1] ? args[i + 1] : porDefecto; };
 const bandera = (nombre) => args.includes(nombre);
-const conValor = new Set(['--inbox', '--preproceso', '--max-gb', '--max-unidades', '--informe']);
+const conValor = new Set(['--max-unidades', '--informe', '--deshacer', '--fichero']);
 const posicionales = args.filter((a, i) => !a.startsWith('--') && !conValor.has(args[i - 1]));
 
 const EJECUTAR = bandera('--ejecutar');
 const CON_IA = bandera('--ia');
-const RAIZ = posicionales[0] ? path.resolve(posicionales[0]) : null;
-const resolverApp = (v, def) => path.resolve(RAIZ_APP, v || def);
-const INBOX = path.resolve(opcion('--inbox') || resolverApp(process.env.PATH_INBOX, 'Inbox'));
-const PREPROCESO = path.resolve(opcion('--preproceso') || resolverApp(process.env.PATH_PREPROCESO, 'PreProceso'));
-const MAX_BYTES = (Number(opcion('--max-gb', 50)) || 50) * 1024 ** 3;
-const MAX_UNIDADES = Number(opcion('--max-unidades', 200)) || 200;
+const MAX_UNIDADES = Number(opcion('--max-unidades', 0)) || Infinity;
 const DOCS = !bandera('--solo-av');
 const AV = !bandera('--solo-docs');
-
-if (!RAIZ) {
-  console.log('Uso: node scripts/scout.js "<ruta a explorar>" [--ejecutar] [--inbox R] [--preproceso R] [--max-gb N] [--max-unidades N] [--ia] [--solo-docs|--solo-av]');
-  process.exit(1);
-}
-for (const [etq, dir] of [['explorar', RAIZ], ['Inbox', INBOX], ['PreProceso', PREPROCESO]]) {
-  if (!(await fs.stat(dir).catch(() => null))?.isDirectory()) { console.log(`❌ No existe la carpeta de ${etq}: ${dir}`); process.exit(1); }
-}
-// Nunca explorar dentro de los destinos (ni los destinos dentro de lo explorado más allá de la raíz, que se excluyen por nombre).
-const dentro = (a, b) => path.relative(b, a) === '' || !path.relative(b, a).startsWith('..') && !path.isAbsolute(path.relative(b, a));
-if (dentro(RAIZ, INBOX) || dentro(RAIZ, PREPROCESO)) { console.log('❌ La carpeta a explorar está dentro del Inbox o de PreProceso.'); process.exit(1); }
-
 const GB = (b) => `${(b / 1024 ** 3).toFixed(b >= 10 * 1024 ** 3 ? 0 : 1)} GB`;
 const sello = new Date().toISOString().slice(0, 16).replace('T', ' ').replace(':', 'h');
-console.log(`\n${EJECUTAR ? '⚙️  EJECUCIÓN' : '🔍 SECO (no se mueve nada; --ejecutar para aplicar)'} · SCOUT en «${RAIZ}»`);
-console.log(`   Inbox: ${INBOX}\n   PreProceso: ${PREPROCESO}\n   Tope a la biblioteca: ${GB(MAX_BYTES)} / ${MAX_UNIDADES} unidades${CON_IA ? ' · con repaso de IA' : ''}\n`);
 
-// ── 0. Restos de una ejecución cortada ───────────────────────────────────────────────────────────────────────
-if (EJECUTAR) {
-  const restos = await recuperarRestos([INBOX, PREPROCESO, ...Object.values(CARPETAS_AV).map((c) => path.join(RAIZ, c))]);
-  for (const r of restos) console.log(`   ↩️  Recuperado de una ejecución cortada: ${r}`);
+if (opcion('--deshacer')) { await deshacer(opcion('--deshacer')); process.exit(0); }
+
+const RAIZ = posicionales[0] ? path.resolve(posicionales[0]) : null;
+if (!RAIZ || !(await fs.stat(RAIZ).catch(() => null))?.isDirectory()) {
+  console.log('Uso: node scripts/scout.js "<ruta a explorar>" [--ejecutar] [--max-unidades N] [--ia] [--solo-docs|--solo-av]');
+  console.log('     node scripts/scout.js --deshacer <movimientos.jsonl> [--ejecutar]');
+  process.exit(1);
 }
 
+console.log(`\n${EJECUTAR ? '⚙️  EJECUCIÓN' : '🔍 SECO (no se mueve nada; --ejecutar para aplicar)'} · SCOUT en «${RAIZ}»`);
+console.log(`   Clasifica dentro de ${path.join(RAIZ, CARPETA_SCOUT)}${CON_IA ? ' · con repaso de IA' : ''}${Number.isFinite(MAX_UNIDADES) ? ` · tope ${MAX_UNIDADES} unidades` : ''}\n`);
+
+// ── 0. Restos de una ejecución cortada ───────────────────────────────────────────────────────────────────────
+if (EJECUTAR) for (const r of await recuperarRestos(RAIZ)) console.log(`   ↩️  Recolocado de una ejecución cortada: ${r}`);
+
 // ── 1-2. Recorrer y decidir (o reutilizar el guion del seco) ─────────────────────────────────────────────────
-const guion = abrirGuion('scout', { parametros: { raiz: RAIZ, inbox: INBOX, preproceso: PREPROCESO, maxBytes: MAX_BYTES, maxUnidades: MAX_UNIDADES, ia: CON_IA, docs: DOCS, av: AV } });
-let plan = EJECUTAR ? await guion.leer() : null;
+const guion = abrirGuion('scout', { parametros: { raiz: RAIZ, maxUnidades: Number.isFinite(MAX_UNIDADES) ? MAX_UNIDADES : null, ia: CON_IA, docs: DOCS, av: AV, version: 2 } });
+const plan = EJECUTAR ? await guion.leer() : null;
 let acciones = plan?.acciones || null;
 
 if (!acciones) {
@@ -88,20 +80,16 @@ if (!acciones) {
   console.log(`   📂 ${carpetas} carpeta(s) recorridas en ${p1.fin()} · ${arbol.tot.ficheros} fichero(s), ${GB(arbol.tot.bytes)}`);
   console.log(`      documentos ${arbol.tot.doc} · comprimidos con documentos ${arbol.tot.compDoc} · audiolibros ${arbol.tot.audiolibro} · vídeos ${arbol.tot.video} · audio ${arbol.tot.audio} · software ${arbol.tot.software}\n`);
 
-  acciones = await decidir(arbol, { docs: DOCS, av: AV });
-
-  // Repaso con IA de las unidades de documentos: ¿es material de biblioteca?
+  acciones = await decidir(arbol, { docs: DOCS, av: AV, obraConocida: await prepararCotejo() });
   if (CON_IA) await repasarConIA(acciones);
 
-  // Tope por ejecución (solo lo que sale hacia la biblioteca; el orden es el del recorrido).
-  let bytes = 0, unidades = 0;
+  let unidades = 0;
   for (const a of acciones) {
-    if (a.tipo !== 'inbox' && a.tipo !== 'preproceso') continue;
-    if (unidades + 1 > MAX_UNIDADES || bytes + (a.bytes || 0) > MAX_BYTES) { a.pendiente = true; continue; }
-    unidades++; bytes += a.bytes || 0;
+    if (a.tipo !== 'clasificar') continue;
+    if (++unidades > MAX_UNIDADES) a.pendiente = true;
   }
   // Huella de cada carpeta que se moverá entera: el --ejecutar comprueba que no ha cambiado desde el seco.
-  const aMover = acciones.filter((a) => !a.pendiente && a.tipo !== 'dejar' && !a.ficheros);
+  const aMover = acciones.filter((a) => a.tipo === 'clasificar' && !a.pendiente && !a.ficheros);
   const p2 = progreso(aMover.length, 'Huella de las unidades');
   for (const a of aMover) { p2.paso(a.rel); a.huella = await huella(a.abs).catch(() => null); }
   p2.fin();
@@ -123,18 +111,16 @@ if (!EJECUTAR) {
 
 // ── 3. Ejecutar ──────────────────────────────────────────────────────────────────────────────────────────────
 const diario = path.join(RAIZ_APP, 'logs', 'scout', `movimientos-${sello.replace(/[: ]/g, '-')}.jsonl`);
-const nombreDrop = `${path.basename(RAIZ) || 'unidad'} · scout ${sello.slice(0, 10)}`;
-const preprocesoDrop = path.join(PREPROCESO, `.scout-${nombreDrop}`);
-const aplicables = acciones.filter((a) => a.tipo !== 'dejar' && !a.pendiente);
-const p3 = progreso(aplicables.length, 'Moviendo');
+const aplicables = acciones.filter((a) => a.tipo === 'clasificar' && !a.pendiente);
+const p3 = progreso(aplicables.length, 'Clasificando');
 let hechas = 0, saltadas = 0, fallidas = 0;
 for (const a of aplicables) {
   p3.paso(a.rel || path.basename(a.abs));
   try {
     if (!(await sigueComoEnSeco(a))) { saltadas++; p3.nota(`   ⏭  ha cambiado desde el seco, no se toca: ${a.rel}`); continue; }
-    const { destino } = await aplicarAccion(a, { raiz: RAIZ, inbox: INBOX, preprocesoDrop });
+    const { destino } = await aplicarAccion(a, { raiz: RAIZ });
     hechas++;
-    await fs.appendFile(diario, JSON.stringify({ fecha: new Date(), tipo: a.tipo, origen: a.abs, ficheros: a.ficheros, destino, av: a.av?.tipo }) + '\n');
+    await fs.appendFile(diario, JSON.stringify({ fecha: new Date(), categoria: a.cat.tipo, bandeja: a.cat.via, origen: a.abs, ficheros: a.ficheros, destino }) + '\n');
   } catch (e) {
     fallidas++;
     p3.nota(`   ❌ ${a.rel}: ${e.message}`);
@@ -152,24 +138,22 @@ for (const a of aplicables) {
   }
 }
 if (retiradas) console.log(`   🧹 ${retiradas} carpeta(s) de origen vacías retiradas`);
-const drop = await publicarDrop(preprocesoDrop);
 await guion.archivar();
-console.log(`\n✅ ${hechas} movida(s) · ${saltadas} saltada(s) por cambios · ${fallidas} con error · ${dur}`);
-if (drop) console.log(`   PreProceso: ${drop}`);
+console.log(`\n✅ ${hechas} clasificada(s) · ${saltadas} saltada(s) por cambios · ${fallidas} con error · ${dur}`);
 console.log(`   Diario (para deshacer): ${diario}`);
+console.log(`   node scripts/scout.js --deshacer "${diario}" --ejecutar`);
 const pendientes = acciones.filter((a) => a.pendiente).length;
-if (pendientes) console.log(`   Quedan ${pendientes} unidad(es) para la próxima ejecución (tope de ${GB(MAX_BYTES)} / ${MAX_UNIDADES}).`);
+if (pendientes) console.log(`   Quedan ${pendientes} unidad(es) para la próxima ejecución (tope de ${MAX_UNIDADES}).`);
 process.exit(0);
 
 // ═════════════════════════════════════════════════════════════════════════════════════════════════════════════
 
 /**
- * Repaso con IA (solo proveedores gratis): por cada unidad de documentos, ¿es material de biblioteca (libros,
- * revistas, cómics, artículos, manuales publicados, apuntes) o algo personal / ajeno? Las que no lo sean, o sean
- * dudosas, se DEJAN (nunca se mete en la biblioteca algo que la IA ve personal). 40 unidades por llamada.
+ * Repaso con IA (solo proveedores gratis): por cada unidad de BIBLIOTECA, ¿es de verdad material de biblioteca?
+ * Lo personal pasa a _PERSONALES; lo ajeno o dudoso a _INDEFINIDOS (con el motivo). 40 unidades por llamada.
  */
 async function repasarConIA(lista) {
-  const candidatas = lista.filter((a) => a.tipo === 'inbox' || a.tipo === 'preproceso');
+  const candidatas = lista.filter((a) => a.tipo === 'clasificar' && DE_BIBLIOTECA.has(a.cat.tipo));
   const LOTE = 40;
   const p = progreso(candidatas.length, 'Repaso con IA');
   for (let i = 0; i < candidatas.length; i += LOTE) {
@@ -179,15 +163,20 @@ async function repasarConIA(lista) {
 (documentos personales o administrativos, documentación de trabajo, ficheros de un programa o juego, otra cosa).
 Responde SOLO JSON: {"r":[{"i":<número>,"v":"biblioteca"|"personal"|"otro"|"dudoso","motivo":"<breve>"}]}
 
-${lote.map((a, k) => `${k}. ${a.rel || '(raíz)'}\n   ${(a.muestra || []).slice(0, 10).map((m) => path.basename(m)).join(' | ')}`).join('\n')}`;
+${lote.map((a, k) => `${k}. ${a.rel || '(raíz)'}\n   ${(a.muestra || a.ficheros || []).slice(0, 10).map((m) => path.basename(m)).join(' | ')}`).join('\n')}`;
     try {
       const r = extraerJSON(await conTexto({ prompt, json: true, soloGratis: true, sinRazonar: true }));
       for (const x of r?.r || []) {
         const a = lote[x.i];
         if (!a || x.v === 'biblioteca') continue;
-        a.tipoOriginal = a.tipo;
-        a.tipo = 'dejar';
-        a.motivo = `IA: ${x.v}${x.motivo ? ` (${x.motivo})` : ''}`;
+        const motivo = `IA: ${x.v}${x.motivo ? ` (${x.motivo})` : ''}`;
+        a.cat = {
+          ...a.cat,
+          tipo: x.v === 'personal' ? 'personal' : 'indefinido',
+          via: null,
+          indicios: [...(a.cat.indicios || []), motivo],
+          conclusion: x.v === 'personal' ? 'documentos personales (IA)' : `${a.cat.conclusion} — ${motivo}`,
+        };
       }
     } catch (e) {
       p.nota(`   ⚠️  Repaso con IA no disponible (${e.message}): esas unidades siguen su camino por las reglas.`);
@@ -197,10 +186,28 @@ ${lote.map((a, k) => `${k}. ${a.rel || '(raíz)'}\n   ${(a.muestra || []).slice(
   p.fin();
 }
 
+/**
+ * El cotejo «¿es este nombre un libro conocido?» (utils/obra-conocida.js): Fichero local y, si conecta, la biblioteca
+ * (solo lectura). Sin ninguno de los dos, null: las carpetas de audio se deciden solo por sus reglas.
+ */
+async function prepararCotejo() {
+  if (opcion('--fichero')) process.env.PATH_FICHERO = path.resolve(opcion('--fichero'));
+  const hayFichero = (await buscarEdicionesEnFichero('prueba', 'prueba', { limite: 1 })) !== null;
+  let db = null;
+  try { db = await conectarDB(); } catch { db = null; }
+  console.log(`   📚 Cotejo de obras conocidas: Fichero ${hayFichero ? 'sí' : 'NO (usa --fichero)'} · biblioteca ${db ? 'sí' : 'no'}`);
+  if (!hayFichero && !db) return null;
+  return (nombre) => buscarObraConocida(nombre, { db });
+}
+
+/** Clave de resumen: «_EBOOKS/Inbox», «_CINE», «dejar»… */
+function claveDe(a) { return a.tipo === 'dejar' ? '✋ se dejan'
+  : `${CATEGORIAS[a.cat.tipo]}${a.cat.via ? `/${BANDEJAS[a.cat.via]}` : ''}${a.pendiente ? ' (pendiente)' : ''}` }
+
 function resumenDe(lista) {
   const r = {};
   for (const a of lista) {
-    const k = a.pendiente ? `${a.tipo} (pendiente)` : a.tipo === 'av' ? `av:${a.av?.tipo}` : a.tipo;
+    const k = claveDe(a);
     r[k] = r[k] || { n: 0, bytes: 0 };
     r[k].n++; r[k].bytes += a.bytes || 0;
   }
@@ -209,27 +216,55 @@ function resumenDe(lista) {
 
 function textoInforme(lista) {
   const r = resumenDe(lista);
-  const etq = {
-    inbox: '📥 Al Inbox', preproceso: '🧰 A PreProceso', dejar: '✋ Se dejan',
-    'inbox (pendiente)': '⏳ Al Inbox, en otra ejecución', 'preproceso (pendiente)': '⏳ A PreProceso, en otra ejecución',
-  };
-  for (const [tipo, carpeta] of Object.entries(CARPETAS_AV)) etq[`av:${tipo}`] = `🎬 ${tipo} → ${carpeta}`;
-  etq['av:musica'] = '🎵 música → _MUSICA';
   const lineas = ['── RESUMEN ' + '─'.repeat(60)];
-  for (const [k, v] of Object.entries(r)) lineas.push(`   ${(etq[k] || k).padEnd(40)} ${String(v.n).padStart(6)}   ${GB(v.bytes)}`);
+  for (const [k, v] of Object.entries(r).sort((a, b) => a[0].localeCompare(b[0]))) lineas.push(`   ${k.padEnd(40)} ${String(v.n).padStart(6)}   ${GB(v.bytes)}`);
   lineas.push('', '── DETALLE ' + '─'.repeat(60));
-  const orden = ['inbox', 'preproceso', 'av', 'dejar'];
-  for (const tipo of orden) {
-    const grupo = lista.filter((a) => a.tipo === tipo);
-    if (!grupo.length) continue;
-    lineas.push('', `## ${tipo.toUpperCase()} (${grupo.length})`);
+  const grupos = new Map();
+  for (const a of lista) { const k = claveDe(a); if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(a); }
+  for (const [k, grupo] of [...grupos.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    lineas.push('', `## ${k} (${grupo.length})`);
     for (const a of grupo) {
-      const que = a.av ? `${a.av.tipo}: «${a.av.artista ? a.av.artista + ' - ' : ''}${a.av.titulo}»${a.av.anio ? ` (${a.av.anio})` : ''}${a.av.tres_d ? ' 3D' : ''}${a.av.por_confirmar ? ' ¿?' : ''}` : a.motivo;
-      lineas.push(`${a.pendiente ? '⏳ ' : ''}${a.rel || '(raíz)'}${a.ficheros ? ` [${a.ficheros.length} fichero(s): ${a.ficheros.slice(0, 3).join(', ')}${a.ficheros.length > 3 ? '…' : ''}]` : ''}`);
-      lineas.push(`      ${que}${a.bytes ? ` · ${GB(a.bytes)}` : ''}`);
-      if (a.av?.señales?.length) lineas.push(`      señales: ${a.av.señales.join(' · ')}`);
-      else if (a.señales?.length) lineas.push(`      señales: ${a.señales.join(' · ')}`);
+      const origen = `${a.rel || '(raíz)'}${a.ficheros ? ` [${a.ficheros.slice(0, 3).join(', ')}${a.ficheros.length > 3 ? '…' : ''}]` : ''}`;
+      lineas.push(origen);
+      if (a.tipo === 'dejar') { lineas.push(`      ${a.motivo}${a.bytes ? ` · ${GB(a.bytes)}` : ''}`); continue; }
+      const c = a.cat;
+      const destino = path.relative(RAIZ, destinoDe(a, RAIZ));
+      lineas.push(`      → ${destino}${a.bytes ? ` · ${GB(a.bytes)}` : ''}`);
+      lineas.push(`      ${c.conclusion} · confianza ${Math.round(c.confianza * 100)} % · ${c.candidatos.slice(0, 3).map((x) => `${x.tipo} ${Math.round(x.prob * 100)} %`).join(', ')}`);
+      if (c.indicios?.length) lineas.push(`      indicios: ${c.indicios.slice(0, 6).join(' · ')}`);
     }
   }
   return lineas.join('\n') + '\n';
+}
+
+/**
+ * Deshace una ejecución a partir de su diario: cada destino vuelve a su origen (la carpeta, o los ficheros a su
+ * carpeta). Seco por defecto. Si el origen ya está ocupado, se deja con otro nombre libre al lado (nunca se pisa).
+ */
+async function deshacer(rutaDiario) {
+  const lineas = (await fs.readFile(rutaDiario, 'utf8')).split('\n').filter(Boolean).map((l) => JSON.parse(l)).reverse();
+  console.log(`\n${EJECUTAR ? '⚙️  DESHACIENDO' : '🔍 SECO del deshacer'} · ${lineas.length} movimiento(s) de ${rutaDiario}\n`);
+  const p = progreso(lineas.length, 'Deshaciendo');
+  let hechas = 0, faltan = 0;
+  for (const m of lineas) {
+    p.paso(path.basename(m.destino || ''));
+    if (!m.destino || !(await fs.stat(m.destino).catch(() => null))) { faltan++; p.nota(`   ⚠️  ya no está: ${m.destino}`); continue; }
+    if (!EJECUTAR) { hechas++; continue; }
+    // La guía de SCOUT no vuelve: era suya.
+    await fs.rm(path.join(m.destino, '_guia.json'), { force: true }).catch(() => {});
+    if (m.ficheros) {
+      await fs.mkdir(m.origen, { recursive: true });
+      for (const f of m.ficheros) {
+        const desde = path.join(m.destino, f);
+        if (await fs.stat(desde).catch(() => null)) await moverArbol(desde, await destinoLibre(path.join(m.origen, f)));
+      }
+      await fs.rmdir(m.destino).catch(() => {});
+    } else {
+      await fs.mkdir(path.dirname(m.origen), { recursive: true });
+      await moverArbol(m.destino, await destinoLibre(m.origen));
+    }
+    hechas++;
+  }
+  console.log(`\n${EJECUTAR ? '✅ Devueltos' : 'Se devolverían'}: ${hechas} · ya no estaban: ${faltan} · ${p.fin()}`);
+  if (!EJECUTAR) console.log('(Seco: repite con --ejecutar para deshacer de verdad.)');
 }

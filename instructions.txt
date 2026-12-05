@@ -5384,61 +5384,52 @@ CDU Y EDITORIAL DE UNA OBRA → SUS TOMOS (15-oct)
     la CDU solo en la base, con aviso; si la carpeta destino ya existe (otra obra), no se mueve nada. «Cancelar» =
     solo la obra, como antes.
 
-SCOUT — EXPLORADOR DE UNIDADES Y CARPETAS (5-dic)
-    node scripts/scout.js "<ruta>" [--inbox R] [--preproceso R] [--max-gb 50] [--max-unidades 200] [--ia]
-                          [--solo-docs|--solo-av] [--ejecutar]          (seco por defecto: informe + guion)
-    Recorre un árbol que NO es de la biblioteca y reparte lo que encuentra (motor: src/utils/scout.js):
-      · DOCUMENTOS (libros, revistas, cómics, audiolibros):
-          - una carpeta con UN documento (en uno o varios formatos), una OBRA en volúmenes numerados
-            (sonTomosDeObra) o un AUDIOLIBRO → al INBOX directamente, con su nombre de carpeta;
-          - lo demás con documentos (colecciones, mezclas, subcarpetas, comprimidos con documentos dentro, libros
-            HTML) → a PREPROCESO, dentro de un deje «<raíz> · scout <fecha>» que CONSERVA la ruta relativa (la
-            inspección con IA ve la carpeta de la serie, de la materia…).
-          - Un CONTENEDOR puro (solo subcarpetas sin relación, p. ej. «Libros/») se reparte subcarpeta a subcarpeta;
-            si sus subcarpetas son partes de una cosa (tomos, temporadas, números, prefijo común «Asterix 01/02»)
-            va junto. Una carpeta de más de SCOUT_MAX_DOCS_UNIDAD (300) documentos o SCOUT_MAX_GB_UNIDAD (30 GB)
-            no se manda entera: sus documentos sueltos van juntos y se baja a sus subcarpetas.
-      · AUDIOVISUAL (decisión del usuario): se queda en la MISMA unidad, en carpetas de su raíz —
-        _CINE, _DOCUMENTALES, _TUTORIALES, _SERIES, _MUSICA (los conciertos van con la música)— cada cosa en su
-        carpeta con un _guia.json { accion:'omitir', perfil:{origen:'scout'}, audiovisual:{tipo, titulo, anio,
-        tres_d, calidad, idiomas, temporadas, artista, confianza, por_confirmar, señales} } para un tratamiento
-        futuro (accion 'omitir': si acaba en el Inbox no se cataloga como libro). Una película/documental suelta
-        se llama «Título (año)»; una serie/curso/disco conserva su nombre. Varias películas sueltas en una carpeta
-        → cada una a su carpeta (con su .srt/.nfo del mismo nombre).
-          - Nombres de release (utils/nombre-audiovisual.js, sin IA): título = lo que va antes del primer
-            elemento técnico (año, DVDRip, 1080p, x264, Spanish…), año, SxxEyy (serie), «3D SBS» (3D), calidad,
-            idiomas, grupo. Pistas de clase: documental (Documentary, National Geographic, BBC…), tutorial (Udemy,
-            Curso, Lesson…, o 3+ vídeos numerados como lecciones), concierto (Live at, Concierto…). Sin pista,
-            un vídeo suelto es «película» con por_confirmar (la fase 2 lo cotejará con IMDb).
-          - MÚSICA vs AUDIOLIBRO (utils/musica-o-audiolibro.js, sin IA, por puntos; gana con 2 de ventaja, si no
-            «dudoso» y se deja): audiolibro = .m4b/.aa/.aax, «audiolibro/audiobook/unabridged/leído por» en la
-            ruta, género ID3 Audiobook/Speech, narrador en las etiquetas, pistas «Capítulo/Chapter», pistas largas
-            (>15 min), libro al lado; música = log de ripeo EAC/XLD + .cue (ripeo de CD), FLAC/APE, género ID3
-            musical, «Artista - Álbum (Año)», Discography/OST/320kbps, 6-30 pistas de 2-10 min. Un álbum en
-            CD1/CD2 se mueve entero. Los audiolibros van al Inbox (son biblioteca).
-      · Se DEJAN y se informa: CD de programa, documentos PERSONALES (facturas, nóminas, contratos, DNI… en la
-        mitad de los nombres o en el de la carpeta), audio dudoso, carpetas con una _guia.json del usuario.
-        Con --ia (solo IA gratis, 40 unidades por llamada) se repasan las unidades de documentos: lo que la IA ve
-        personal, ajeno o dudoso se deja.
-    Seguridad: el seco guarda un guion (logs/guiones/scout.json, 24 h); --ejecutar lo aplica comprobando que cada
-    carpeta sigue con los mismos ficheros y bytes. Mover = rename en la misma unidad, o copia verificada + borrado
-    (mover-arbol). Mientras se copia, el destino es «.scout-…» (invisible al vigilante y a PreProceso) y se
-    renombra al acabar; los restos de una ejecución cortada se hacen visibles al principio de la siguiente.
-    Diario de movimientos para deshacer: logs/scout/movimientos-<fecha>.jsonl; informe: logs/scout/informe-*.txt.
-    Las carpetas de origen que quedan literalmente vacías se retiran (rmdir). --max-gb/--max-unidades dosifican
-    lo que entra en la biblioteca por ejecución (lo que no cabe queda «⏳ pendiente» para la siguiente).
-    EN EL PC es lo más rápido si origen y destino están en la misma carpeta compartida (renombrado en el NAS):
-      node scripts/scout.js "U:\_SIN CLASIFICAR" --inbox "U:\Inbox" --preproceso "U:\PreProceso"
-    En el NAS el contenedor necesita ver la carpeta a explorar (un volumen montado).
-    CENSO (antes de soltar a SCOUT en una carpeta desconocida; solo lectura):
-      node scripts/scout-censo.js "M:\"
-    Recorre todo, lista cada comprimido sin abrirlo y lee la cabecera de cada documento. Informe
-    logs/scout/censo-<carpeta>-<fecha>.txt con: qué haría SCOUT con cada unidad, las EVENTUALIDADES (descargas a medias,
-    ficheros vacíos o rellenos de ceros, extensión engañosa, PDF cortado o cifrado, comprimido ilegible, RAR por volúmenes
-    incompleto, comprimidos anidados, nombres con ISBN o con la codificación rota, nombres personales, duplicados
-    probables, índices alfabéticos A-Z, carpetas vacías/guiadas/profundas, sueltos de la raíz), cada una con su número,
-    tamaño, ejemplos y cómo la trata SCOUT hoy; y el volumen por extensión. Inventario JSONL (un fichero por línea) junto al
-    informe para consultas sin volver a recorrer el disco.
-    Los documentos sueltos de 0 bytes o con nombre personal («factura 2023.pdf») ya no viajan con los libros.
+SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
+    Se le da una carpeta cualquiera con contenido diverso (un disco, descargas, «_SIN CLASIFICAR») y la CLASIFICA SIN
+    SACAR NADA DE SU UNIDAD: todo se ordena dentro de <carpeta>/SCOUT/, una subcarpeta por categoría:
+      _EBOOKS, _REVISTAS, _COMICS, _AUDIOLIBROS   material de biblioteca, en dos bandejas:
+            Inbox/       lo CLARO (un libro en uno o varios formatos, una obra en tomos numerados, un audiolibro)
+            PreProceso/  lo que merece más investigación (colecciones, mezclas, comprimidos…), con su ruta relativa
+      _CINE, _DOCUMENTALES, _SERIES, _TRAINING (cursos y tutoriales), _MUSICA Y PODCASTS (música, podcasts,
+      conciertos), _SOFTWARE, _PERSONALES         lo demás, para que futuros scouts hagan su trabajo
+      _INDEFINIDOS    lo que no se puede decidir (el ganador no llega al 70 %): «¿documental o película?»,
+                      «¿música o podcast?», «¿libros o revistas?»
+    Cada unidad lleva su _guia.json con el bloque «scout»: categoría, conclusión, confianza, candidatos con su
+    probabilidad, indicios y datos (título, año, 3D, autor, ISBN del libro…). Lo de biblioteca va con accion «normal»
+    (la ingesta lo trata como si no tuviera guía y la inspección con IA sigue actuando); lo demás con «omitir».
+    Uso (desde el PC sobre una unidad del NAS todo son renombrados: instantáneo):
+      node scripts/scout-censo.js "M:\"                          (antes: qué situaciones hay, solo lectura)
+      node scripts/scout.js "M:\" --fichero "U:\Fichero\fichero.db"            (seco: informe + guion)
+      node scripts/scout.js "M:\" --fichero "U:\Fichero\fichero.db" --ejecutar
+      node scripts/scout.js --deshacer logs/scout/movimientos-<fecha>.jsonl [--ejecutar]
+    Opciones: --max-unidades N, --ia (IA gratis: lo personal → _PERSONALES, lo ajeno o dudoso → _INDEFINIDOS),
+    --solo-docs / --solo-av, --informe <ruta>.
+    Reglas principales:
+    - NO FRAGMENTAR: una carpeta suele ser una unidad (los años de una revista, una colección, un libro de
+      programación con su código) y viaja ENTERA, con su estructura. Solo se reparte la raíz, un cajón genérico
+      («Libros», «Descargas», «Varios», «Nueva carpeta»…), una carpeta que mezcla documentos con cine/música en ramas
+      distintas, o una que supera 300 documentos / 30 GB. Subcarpetas de años, discos, temporadas, código/ejemplos/
+      datos, VIDEO_TS… son PARTES de lo mismo.
+    - Comprimidos e ISO: NO se descomprimen; se LISTAN (bsdtar) y se clasifican por su contenido (documentos,
+      láminas = cómic, vídeo, audio, software; una ISO con VIDEO_TS es un DVD). Un .cue con pistas AUDIO hace de su
+      imagen un CD de música. .nrg/.mdf no se pueden listar: software.
+    - Audio: música / audiolibro / podcast por puntos (log de ripeo, FLAC, género ID3, «Capítulo N», narrador, pistas
+      largas, «episodio»/fechas, feed RSS, el .txt/.nfo que acompaña…). Y el NOMBRE se coteja con el Fichero y la
+      biblioteca (utils/obra-conocida.js): «Yourcenar.MemoriasDeAdriano» = Marguerite Yourcenar, «Memorias de
+      Adriano», un libro que existe → audiolibro (salvo que la carpeta sea claramente un disco ripeado).
+    - Vídeo: serie (SxxEyy), curso (plataforma o lecciones numeradas), concierto, documental (pistas en el nombre) o
+      película (sin pistas, 72-78 %: lo confirmará IMDb). Un DVD toma el título de su carpeta.
+    - Documentos personales (factura, nómina, DNI…) → _PERSONALES, también sueltos. Ficheros de 0 bytes no viajan.
+    - Una carpeta con _guia.json de otro (usuario/agente) no se toca.
+    Seguridad: el seco guarda un guion (24 h) que --ejecutar aplica comprobando que cada carpeta sigue igual; cada
+    unidad pasa por SCOUT/.scout-<n> con una nota de su destino (un corte se termina de colocar en la siguiente
+    ejecución); diario logs/scout/movimientos-<fecha>.jsonl para --deshacer; las carpetas de origen que quedan
+    literalmente vacías se retiran.
+    CENSO (scripts/scout-censo.js, solo lectura): recorre todo, lista cada comprimido y lee la cabecera de cada
+    documento. Informe logs/scout/censo-<carpeta>-<fecha>.txt con lo que haría SCOUT con cada unidad y las
+    EVENTUALIDADES (descargas a medias, ficheros vacíos o rellenos de ceros, extensión engañosa, PDF cortado o cifrado,
+    comprimido ilegible, RAR por volúmenes incompleto, comprimidos anidados, nombres con ISBN, con la codificación rota
+    o personales, duplicados probables, índices alfabéticos A-Z, carpetas vacías/guiadas/profundas…), cada una con su
+    número, tamaño, ejemplos y cómo la trata SCOUT hoy; más el volumen por extensión y un inventario JSONL.
     PENDIENTE (fase 2): volcado IMDb (datasets.imdbws.com) → imdb.db offline para confirmar película/documental,
     año y 3D (Beowulf 3D → la de 2007); TMDB para sinopsis/carteles; MusicBrainz/AcoustID para la música.

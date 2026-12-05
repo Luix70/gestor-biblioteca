@@ -339,7 +339,10 @@ export async function planGuias(raizAbs, esqueleto, interpretacion, { incluirDud
         if (!i) { plan.push({ ...base, guia: null, estado: 'omitida', motivo: 'la IA no la interpretó' }); continue; }
 
         const actual = await leerGuia(abs);
-        const reescribible = origenesReescribibles.includes(actual?.perfil?.origen);
+        // La nota «normal» de SCOUT (clasificación de una carpeta de biblioteca) también se puede reescribir: la
+        // inspección sabe más de la estructura que el comprador que la trajo.
+        const reescribible = origenesReescribibles.includes(actual?.perfil?.origen)
+            || (actual?.perfil?.origen === 'scout' && (!actual.accion || actual.accion === 'normal'));
         // Una guía VIEJA (del agente o aprobada en el panel) que queda sobrando se puede retirar: es la de una carpeta que
         // ahora es PARTE de su madre, o que queda dentro de una unidad (2.ª pasada). Si se dejara, al estar más cerca de
         // los ficheros mandaría sobre la nueva de la madre (medido el 15-sep: las subcarpetas duplicadas «X/X» de

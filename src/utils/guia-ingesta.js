@@ -359,7 +359,10 @@ export function guiaEsSignificativa(g) {
     if (!g) return false;
     if (g.accion && g.accion !== 'normal') return true;
     if (Array.isArray(g.grupos) && g.grupos.length) return true;
-    if (g.perfil && Object.keys(g.perfil).length) return true;
+    // La guía «normal» que deja SCOUT en lo que clasifica como biblioteca (perfil solo con origen:'scout') NO es intención
+    // sobre la ingesta: es su nota de clasificación. Cuenta como sin guía (la inspección con IA sigue actuando).
+    const soloScout = g.perfil?.origen === 'scout' && Object.keys(g.perfil).length === 1;
+    if (g.perfil && Object.keys(g.perfil).length && !soloScout) return true;
     if (g.archivos && Object.keys(g.archivos).length) return true;   // acciones por fichero (contenedores) = intención
     if (g.patron) return true;                                       // patrón de nombres = intención del usuario
     return false;

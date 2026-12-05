@@ -94,6 +94,9 @@ export function parsearNombreAudiovisual(nombre) {
 /** ¿Es un vídeo de muestra/tráiler que acompaña al de verdad? */
 export const esMuestra = (nombre) => RE_MUESTRA.test(path.basename(String(nombre || ''), path.extname(String(nombre || ''))));
 
+// Nombres de vídeo que no son títulos: los de un DVD, un Blu-ray o un ripeo automático.
+const RE_NOMBRE_TECNICO = new RegExp('^(vts_\\d+_\\d+|video_ts|\\d{5}|title_?t?\\d+|track\\s*\\d+|video\\s*\\d*|movie\\s*\\d*|pelicula|film|dvd\\s*\\d*|disc\\s*\\d*|main|feature)$', 'i');
+
 /** Las pistas de clase que da un texto (nombre o ruta). */
 export function pistasDeClase(texto) {
   const s = String(texto || '').replace(/[._]/g, ' ');
@@ -162,7 +165,10 @@ export function clasificarCarpetaVideo({ nombre, rutaRel = '', videos = [], otro
     const pc = parsearNombreAudiovisual(nombre);
     // El de la carpeta manda si dice más: trae el año y el del fichero no, o el del fichero es una sola palabra
     // («oceanos.mkv» dentro de «National Geographic - Oceanos (2010)»).
-    const carpetaDiceMas = pc.titulo && ((pc.anio && !pv.anio) || (!/\s/.test(pv.titulo || '') && pc.titulo.length > (pv.titulo || '').length));
+    // Un nombre TÉCNICO de fichero (un DVD: «VTS_01_1.VOB»; un Blu-ray: «00001.m2ts»; MakeMKV: «title_t00») no dice
+    // nada: el título es el de la carpeta.
+    const tecnico = RE_NOMBRE_TECNICO.test(path.parse(lista[0]?.n || '').name);
+    const carpetaDiceMas = pc.titulo && (tecnico || (pc.anio && !pv.anio) || (!/\s/.test(pv.titulo || '') && pc.titulo.length > (pv.titulo || '').length));
     const p = pv.titulo && pv.titulo.length >= 2 && !carpetaDiceMas ? pv : pc;
     if (esDoc) señales.push('pista de documental en el nombre');
     if (p.tres_d || pc.tres_d) señales.push('3D estereoscópico');

@@ -13,6 +13,7 @@
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { CATEGORIAS, BANDEJAS } from './scout.js';
 
 // ═══ CATÁLOGO DE EVENTUALIDADES ══════════════════════════════════════════════════════════════════════════════
 // trato = lo que hace SCOUT HOY con eso (para revisarlo con el usuario).
@@ -243,11 +244,16 @@ export async function censar(arbol, { acciones = [], alPasar = () => {}, inventa
   const decisiones = new Map();
   for (const a of acciones) {
     const motivo = String(a.motivo || '').replace(/\d+/g, 'N').replace(/«[^»]*»/g, '«…»').slice(0, 90);
-    const k = `${a.tipo === 'av' ? `av:${a.av?.tipo}` : a.tipo} · ${a.av ? '' : motivo}`.replace(/ · $/, '');
+    const c = a.cat;
+    const donde = a.tipo === 'dejar' ? 'se deja' : `${CATEGORIAS[c.tipo]}${c.via ? `/${BANDEJAS[c.via]}` : ''}`;
+    const k = `${donde} · ${motivo}`;
     if (!decisiones.has(k)) decisiones.set(k, { n: 0, bytes: 0, ejemplos: [] });
     const d = decisiones.get(k);
     d.n++; d.bytes += a.bytes || 0;
-    if (d.ejemplos.length < 12) d.ejemplos.push(`${a.rel || '(raíz)'}${a.ficheros ? ` [${a.ficheros.length} fichero(s)]` : ''}${a.av ? ` → «${a.av.titulo}»${a.av.anio ? ` (${a.av.anio})` : ''}` : ''}`);
+    if (d.ejemplos.length < 12) {
+      const que = c ? ` → ${c.conclusion} (${c.candidatos.slice(0, 2).map((x) => `${x.tipo} ${Math.round(x.prob * 100)} %`).join(', ')})` : '';
+      d.ejemplos.push(`${a.rel || '(raíz)'}${a.ficheros ? ` [${a.ficheros.length} fichero(s)]` : ''}${que}`);
+    }
   }
   return { ev, extensiones, decisiones, totales };
 }
