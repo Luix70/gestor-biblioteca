@@ -85,6 +85,7 @@ function limpiarTitulo(nombre) {
         .replace(/97[89][\d-]{10,}/g, ' ')          // ISBN pegado
         .replace(/\[[^\]]*\]/g, ' ')                 // [MP3] [192kbps]…
         .replace(/_/g, ' ')
+        .replace(new RegExp('\\s+[\\[(]?(mp3|wma|m4a|m4b|flac|aac|ogg|opus)[\\])]?\\s*$', 'i'), '') // «Kant in 90 Minutes wma» (formato al final del nombre de carpeta)
         .replace(/\s{2,}/g, ' ')
         .replace(/^[\s\-–—_]+|[\s\-–—_]+$/g, '')
         .trim();
@@ -135,6 +136,32 @@ async function librosPlanos(dir) {
     const libros = [...grupos.entries()].map(([nombre, fs]) => ({ nombre, files: fs, plano: true }));
     if (libros.length && imagenes.length) libros[0].files = [...libros[0].files, ...imagenes]; // imágenes al primero
     return libros;
+}
+
+// Obra de un fichero de audio SUELTO: el nombre sin la numeración de pista/disco («01 of 02 - X», «X - 03»,
+// «X Disc 2», «Track 05»). Dos pistas de un mismo libro dan la misma clave; vacío si solo era numeración.
+const RE_NUM_INICIO = new RegExp('^\\s*(\\d+(\\s*of\\s*\\d+)?|track\\s*\\d+)[\\s.\\-_]*', 'i');
+const RE_NUM_FINAL = new RegExp('[\\s.\\-_,]*((cd|dis[ck]o?|part[e]?|track|pista)\\s*\\d+(\\s*of\\s*\\d+)?|\\d+(\\s*of\\s*\\d+)?)\\s*$', 'i');
+function obraDeFicheroSuelto(nombre) {
+    return limpiarTitulo(path.basename(nombre, path.extname(nombre)))
+        .replace(RE_NUM_INICIO, '').replace(RE_NUM_FINAL, '').trim();
+}
+
+/**
+ * Audios SUELTOS en la raíz de una colección MIXTA (junto a carpetas-libro) → libros virtuales PLANOS, uno por
+ * obra (claveObra «A -- B -- C» o el nombre sin numeración). Solo ficheros DIRECTOS de `dir`: los de las
+ * subcarpetas ya son sus propios libros. Las imágenes de la raíz no se reparten (la portada de cada carpeta-libro
+ * es la suya; la colección se copia entera, así que no se pierden).
+ */
+async function librosSueltosEnRaiz(dir) {
+    const directos = (await listarFicheros(dir)).filter((f) => !f.rel.includes('/') && esAudio(f.nombre));
+    const grupos = new Map();
+    for (const f of directos) {
+        const k = claveObra(f.nombre) || obraDeFicheroSuelto(f.nombre) || limpiarTitulo(path.basename(dir));
+        if (!grupos.has(k)) grupos.set(k, []);
+        grupos.get(k).push({ ...f, grupoForzado: null });
+    }
+    return [...grupos.entries()].map(([nombre, files]) => ({ nombre, files, plano: true }));
 }
 
 /**
@@ -262,17 +289,24 @@ async function clasificar(dir) {
     let ents; try { ents = await fs.readdir(dir, { withFileTypes: true }); } catch { return 'vacio'; }
     ents = ents.filter((e) => !ignorar(e.name));
     const audioDir = ents.filter((e) => e.isFile() && esAudio(e.name));
-    if (audioDir.length) {
-        // Carpeta PLANA: ¿varias OBRAS codificadas en el nombre («Autor -- Obra -- Disc N»)? → colección de
-        // obras (grupo-plano); si es una sola obra → un libro.
-        const claves = new Set(audioDir.map((e) => claveObra(e.name)).filter(Boolean));
-        return claves.size >= 2 ? 'grupo-plano' : 'libro';
-    }
     const subdirs = ents.filter((e) => e.isDirectory());
     const conAudio = [];
     for (const s of subdirs) {
         const fs2 = await listarFicheros(path.join(dir, s.name));
         if (fs2.some((f) => esAudio(f.nombre))) conAudio.push(s.name);
+    }
+    // COLECCIÓN MIXTA: audio suelto en la raíz Y ≥2 subcarpetas-libro (no discos/partes). Caso real 5-dic
+    // «Paul Strathern - 20 Philosophers in 90 Minutes»: 18 libros en carpetas + Kierkegaard y San Agustín como
+    // mp3 sueltos. Antes el audio de la raíz decidía «un solo libro» y la colección no se detectaba nunca
+    // (con la guía forzando «colección», el vigilante la reintentaba cada 10 s). Con UNA sola subcarpeta se
+    // sigue tratando como un libro (pistas sueltas + un «Bonus»), que es lo prudente.
+    const librosEnSub = conAudio.filter((n) => !esParte(n));
+    if (audioDir.length && librosEnSub.length >= 2) return 'grupo';
+    if (audioDir.length) {
+        // Carpeta PLANA: ¿varias OBRAS codificadas en el nombre («Autor -- Obra -- Disc N»)? → colección de
+        // obras (grupo-plano); si es una sola obra → un libro.
+        const claves = new Set(audioDir.map((e) => claveObra(e.name)).filter(Boolean));
+        return claves.size >= 2 ? 'grupo-plano' : 'libro';
     }
     if (conAudio.length) return conAudio.every(esParte) ? 'libro' : 'grupo';
     return ents.some((e) => e.isFile() && esPdf(e.name)) || (await listarFicheros(dir)).some((f) => esPdf(f.nombre)) ? 'pdf' : 'vacio';
@@ -296,6 +330,9 @@ async function recolectarColecciones(dir, salida) {
     const hijos = [];
     for (const e of ents) { const abs = path.join(dir, e.name); hijos.push({ name: e.name, abs, clase: await clasificar(abs) }); }
     const libros = hijos.filter((h) => h.clase === 'libro' || h.clase === 'pdf').map((h) => ({ nombre: h.name, abs: h.abs }));
+    // Obras SUELTAS en la raíz de la colección (mp3 de un libro entero junto a las carpetas-libro): cada una es
+    // un libro virtual PLANO más; si no, quedaban fuera del catálogo (y, reciclado el origen, invisibles).
+    libros.push(...await librosSueltosEnRaiz(dir));
     if (libros.length) salida.push({ nombre: limpiarTitulo(path.basename(dir)), dir, libros });
     // Recurre en sub-grupos (colecciones más profundas: autores) y en carpetas planas anidadas.
     for (const g of hijos.filter((h) => h.clase === 'grupo' || h.clase === 'grupo-plano')) await recolectarColecciones(g.abs, salida);
