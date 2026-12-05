@@ -5440,6 +5440,13 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
     - Láminas escaneadas sin documentos (≥ 12 imágenes): un tomo aunque venga en capítulos por subcarpeta. Cómic
       (manga, «ch44», grupo de scan entre corchetes, capítulos numerados) → _COMICS/PreProceso con guía «empaquetar»
       (cbz; con varios tomos dentro, uno por tomo); un libro escaneado → _EBOOKS/PreProceso (el preproceso hace su PDF).
+    - Anualidad de revista DENTRO de un comprimido de nombre críptico («d1fe0siga4h.zip» → «1401.pdf … 1412.pdf»):
+      los nombres AAMM dan las fechas; la PORTADA de un número (sacado a un temporal) dice la cabecera, que se busca
+      entre las catalogadas (por ISSN impreso o por nombre: «Scientific American» → «Scientific American Magazine»,
+      0036-8733). Al ejecutar es la ÚNICA vez que SCOUT descomprime: solo esos documentos, con nombre limpio
+      («Scientific American 2014-01.pdf»), en _REVISTAS/Inbox/Scientific American 2014/ con su guía (cabecera, ISSN,
+      periodo). El comprimido original y lo que lo acompañaba van a SCOUT/_COMPRIMIDOS_EXPANDIDOS/ (borrarlo es
+      decisión tuya). --deshacer lo devuelve todo a su sitio.
     - Envoltorio redundante («X.part1/X/…»: una sola carpeta que repite el nombre) → la unidad es la de DENTRO; si la
       de dentro es genérica («contents», «files», «disc 1») la unidad es la de fuera, entera.
     - ISO/disco de instalación (autorun.inf o setup.exe en la raíz) → _SOFTWARE aunque traiga manuales en PDF; una

@@ -24,6 +24,7 @@
       2011 (cabecera + ISSN 1528-0608 del catálogo), Classics of American Literature (_APRENDIZAJE/_AUDIO, incompleto),
       Claude Chabrol (documental 2007), Classic Experiments (capítulos → PreProceso), Collection osez (colección ya existente).
       Después: Death Note vol01-12 (manga en láminas → _COMICS/PreProceso + cbz), Differential Equations Books (materia 517.9).
+      d1fe0siga4h.zip (Scientific American 2014 expandida limpia; probado sobre una copia: ejecutar + deshacer).
 - [ ] El censo de M: en marcha se lanzó con el código v1: repetirlo con el actual para la sección de decisiones.
 - [ ] Que el vigilante MUESTRE el `scout.aviso` de la guía al ingerir (hoy solo queda escrito en `_guia.json`).
 - [ ] Seco: `node scripts/scout.js "M:\\" --fichero "U:\Fichero\fichero.db"` → revisar `logs/scout/informe-*.txt`.

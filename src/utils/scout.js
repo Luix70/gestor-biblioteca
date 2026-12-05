@@ -21,6 +21,7 @@
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { formatoDocumento, esVideo, esImagenArchivo } from './criba-material.js';
@@ -35,7 +36,7 @@ import { NOMBRE_GUIA, leerGuia } from './guia-ingesta.js';
 import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMuestra } from './nombre-audiovisual.js';
 import { musicaOAudiolibro } from './musica-o-audiolibro.js';
 import { clasificarPorNombre } from './revista-por-nombre.js';
-import { tituloComunDeTomos, cotejarObraEnBiblioteca, identificarTirada, perfilDeTirada, coleccionDeCarpeta, cotejarColeccionEnBiblioteca, materiaDeCarpeta } from './scout-identidad.js';
+import { tituloComunDeTomos, cotejarObraEnBiblioteca, identificarTirada, perfilDeTirada, coleccionDeCarpeta, cotejarColeccionEnBiblioteca, materiaDeCarpeta, numerosAAMM, cabeceraEnTexto } from './scout-identidad.js';
 
 const execFileP = promisify(execFile);
 
@@ -160,7 +161,33 @@ export async function detalleComprimido(ruta) {
             : cuenta.imagen >= ficheros.length * 0.8 ? 'imagenes'   // láminas: un cómic o un escaneo
               : cuenta.comprimido ? 'dudoso'                         // solo otros comprimidos: hay que abrirlo
                 : 'otro';
-  return { clase, entradas: ficheros.length, cuenta, anidados: cuenta.comprimido, ejemplos: ficheros.slice(0, 5), error };
+  // `docs` = las entradas que son documentos (hasta 500): con ellas se reconoce lo que hay dentro sin abrirlo
+  // («1401.pdf … 1412.pdf» = una anualidad de revista).
+  const docs = ficheros.filter((x) => /^(doc|audiolibro)$/.test(claseDe(x))).slice(0, 500);
+  return { clase, entradas: ficheros.length, cuenta, anidados: cuenta.comprimido, ejemplos: ficheros.slice(0, 5), docs, error };
+}
+
+/**
+ * El tar que LEE zip/rar/7z/ISO: bsdtar. En Windows es el del sistema (System32\tar.exe; el del PATH puede ser el GNU
+ * de Git, que no los lee), y se le pasa el comprimido por su nombre desde su carpeta (con «M:\…» toma «M:» por un host).
+ */
+const TAR_LECTOR = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'bsdtar';
+
+/**
+ * Texto de las primeras páginas de UNA entrada (un PDF) de un comprimido, sin descomprimir el resto: se saca a un
+ * temporal, se lee con pdftotext y se borra. Para reconocer qué es («la portada dice Scientific American»).
+ */
+async function textoDeEntrada(archivo, entrada, { paginas = 3 } = {}) {
+  if (!entrada || !/\.pdf$/i.test(entrada)) return '';
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'scout-'));
+  try {
+    await execFileP(TAR_LECTOR, ['-xf', path.basename(archivo), '-C', tmp, entrada], { cwd: path.dirname(archivo), timeout: 300000, maxBuffer: 1 << 20 });
+    const pdf = path.join(tmp, ...entrada.replace(/\\/g, '/').split('/'));
+    const { stdout } = await execFileP('pdftotext', ['-f', '1', '-l', String(paginas), pdf, '-'], { timeout: 60000, maxBuffer: 16 << 20 });
+    return stdout || '';
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 /**
@@ -493,6 +520,25 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
         return;
       }
       const nombresDocs = docsPropios(n).map((f) => f.n);
+      // ANUALIDAD DE REVISTA DENTRO DE UN COMPRIMIDO (usuario, 5-dic: «d1fe0siga4h/d1fe0siga4h.zip» → carpetas de nombre
+      // críptico → «1401.pdf … 1412.pdf», Scientific American 2014). Nada en los nombres dice qué revista es: se lee la
+      // PORTADA de un número (sacado a un temporal, sin descomprimir el resto) y se busca la cabecera ya catalogada.
+      // Al ejecutar se EXPANDE limpio en _REVISTAS/Inbox/<Cabecera AAAA>/ («Cabecera 2014-01.pdf»…) con su guía, y el
+      // comprimido original (con lo que lo acompañaba) se guarda en SCOUT/_COMPRIMIDOS_EXPANDIDOS: nada se pierde.
+      const comprimidos = docsPropios(n).filter((f) => f.comp?.docs?.length);
+      if (comprimidos.length === 1 && nombresDocs.length === 1) {
+        const tirada = await revistaEnComprimido(n, comprimidos[0]);
+        if (tirada) {
+          clasificar({ abs: n.abs, rel: n.rel, motivo: 'anualidad de revista en un comprimido', n: tirada.numeros.length, bytes: t.bytes,
+            muestra: tirada.numeros.slice(0, 4).map((x) => x.entrada), nombreDestino: tirada.carpeta,
+            expandir: { archivo: comprimidos[0].n, renombrar: Object.fromEntries(tirada.numeros.map((x) => [x.entrada, x.nuevo])) } },
+          { ...clasificacion({ revista: 0.93, ebook: 0.07 }, { indicios: tirada.indicios,
+            datos: { cabecera: tirada.cabecera, issn: tirada.issn, periodo: tirada.periodo, numeros: tirada.numeros.length },
+            conclusion: `${tirada.carpeta}: ${tirada.numeros.length} número(s) dentro de «${comprimidos[0].n}» (se expande limpio)`, via: 'inbox' }),
+            guia: { perfil: { tipo_probable: 'revista', cabecera: tirada.cabecera, ...(tirada.issn ? { issn: tirada.issn } : {}), periodo: tirada.periodo, numeracion: 'fecha', sin_coleccion: true } } });
+          return;
+        }
+      }
       // ANUALIDAD DE UNA REVISTA («Circuit Cellar. 2011. Magazine/246.pdf…»): la cabecera y su ISSN se reconocen UNA
       // vez y van a la guía; cada número entra después sin identificarse por separado (usuario, 5-dic).
       const tirada = await identificarTirada(n.nombre, nombresDocs, { resolverIssn });
@@ -666,6 +712,31 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     clasificar({ abs: n.abs, rel: n.rel, motivo: 'láminas escaneadas', n: n.tot.imagen, bytes: n.tot.bytes, muestra: muestra.slice(0, 4) }, cat);
   }
 
+  /**
+   * ¿El comprimido `f` de la carpeta `n` es una anualidad de revista? Sus documentos se llaman AAMM («1401.pdf»):
+   * se lee la portada del primero y se reconoce la cabecera catalogada. Devuelve el plan de expansión o null.
+   */
+  async function revistaEnComprimido(n, f) {
+    const fechas = numerosAAMM(f.comp.docs.map((e) => path.posix.basename(e.replace(/\\/g, '/'))));
+    if (!fechas || !db) return null;
+    const entradas = new Map(f.comp.docs.map((e) => [path.posix.basename(e.replace(/\\/g, '/')), e]));
+    const texto = await textoDeEntrada(path.join(n.abs, f.n), entradas.get(fechas[0].nombre)).catch(() => '');
+    const cab = await cabeceraEnTexto(db, texto);
+    if (!cab) return null;
+    const anios = [...new Set(fechas.map((x) => x.anio))];
+    const periodo = { desde: Math.min(...anios), hasta: Math.max(...anios) };
+    const nombreLimpio = cab.cabecera.replace(/\s+(magazine|revista)$/i, '').trim();
+    const carpeta = `${nombreLimpio} ${periodo.desde}${periodo.hasta !== periodo.desde ? `-${periodo.hasta}` : ''}`;
+    const numeros = fechas.map((x) => ({
+      entrada: entradas.get(x.nombre),
+      nuevo: `${nombreLimpio} ${x.anio}-${String(x.mes).padStart(2, '0')}${path.extname(x.nombre).toLowerCase()}`,
+    }));
+    const indicios = [`${fechas.length} documento(s) AAMM dentro del comprimido (${fechas[0].nombre} = ${fechas[0].mes}/${fechas[0].anio})`,
+      `cabecera «${cab.cabecera}» por el ${cab.por} de «${fechas[0].nombre}»`];
+    if (cab.issn) indicios.push(`ISSN ${cab.issn} (cabecera catalogada)`);
+    return { cabecera: cab.cabecera, issn: cab.issn, periodo, carpeta, numeros, indicios };
+  }
+
   /** Software: una carpeta de instaladores/imágenes de disco (entera), o los instaladores sueltos de una carpeta. */
   async function decidirSoftware(n, { soloFicheros = false } = {}) {
     if (n.rel && !soloFicheros) {
@@ -809,7 +880,7 @@ const nombreSeguro = (s) => String(s || 'sin nombre').replace(/[<>:"/\\|?*\x00-\
 export function destinoDe(a, raiz) {
   const cat = a.cat;
   const base = path.join(raiz, CARPETA_SCOUT, CATEGORIAS[cat.tipo] || CATEGORIAS.indefinido);
-  const nombreUnidad = a.ficheros ? path.parse(a.ficheros[0]).name : path.basename(a.abs);
+  const nombreUnidad = a.nombreDestino || (a.ficheros ? path.parse(a.ficheros[0]).name : path.basename(a.abs));
   const relDirs = (a.rel || '').split('/').filter(Boolean);
   if (DE_BIBLIOTECA.has(cat.tipo)) {
     const bandeja = path.join(base, BANDEJAS[cat.via] || BANDEJAS.preproceso);
@@ -896,9 +967,56 @@ export async function aplicarAccion(a, { raiz }) {
   // Una carpeta de PreProceso conserva la ruta relativa: si ya existe (otra unidad de la misma ruta), se le da otro
   // nombre libre — nunca se mezclan dos unidades en una carpeta.
   const final = await destinoLibre(destinoDe(a, raiz));
+  if (a.expandir) {
+    const original_en = await expandirUnidad(a, final, raiz);
+    await escribirGuiaScout(final, a);
+    return { destino: final, original_en };
+  }
   await moverUnidad(a, final, raiz);
   await escribirGuiaScout(final, a);
   return { destino: final };
+}
+
+/** Donde se guardan los comprimidos que SCOUT expandió (con lo que los acompañaba en su carpeta). */
+export const CARPETA_EXPANDIDOS = '_COMPRIMIDOS_EXPANDIDOS';
+
+/**
+ * EXPANDE una unidad que está dentro de un comprimido (una anualidad de revista): saca solo los documentos previstos,
+ * con su nombre limpio («Scientific American 2014-01.pdf»), sin las carpetas de nombre críptico ni los ficheros
+ * basura, a `final`. Comprueba que están todos y no vacíos ANTES de tocar el original; luego la carpeta original
+ * entera (el comprimido y lo que lo acompañaba) va a SCOUT/_COMPRIMIDOS_EXPANDIDOS/<ruta>: nada se pierde, y
+ * borrarla es decisión del usuario. Devuelve dónde quedó el original.
+ */
+async function expandirUnidad(a, final, raiz) {
+  const dirScout = path.join(raiz, CARPETA_SCOUT);
+  await fs.mkdir(dirScout, { recursive: true });
+  const oculta = path.join(dirScout, `${OCULTA}${process.pid}-${Date.now()}-${++contadorOculta}`);
+  const extraido = `${oculta}.x`;
+  await fs.mkdir(oculta, { recursive: true });
+  await fs.mkdir(extraido, { recursive: true });
+  try {
+    const archivo = path.join(a.abs, a.expandir.archivo);
+    const entradas = Object.keys(a.expandir.renombrar);
+    await execFileP(TAR_LECTOR, ['-xf', path.basename(archivo), '-C', extraido, ...entradas],
+      { cwd: path.dirname(archivo), timeout: 6 * 3600 * 1000, maxBuffer: 16 << 20 });
+    for (const [entrada, nuevo] of Object.entries(a.expandir.renombrar)) {
+      const desde = path.join(extraido, ...entrada.replace(/\\/g, '/').split('/'));
+      const st = await fs.stat(desde).catch(() => null);
+      if (!st?.size) throw new Error(`falta o está vacío tras expandir: ${entrada}`);
+      await fs.rename(desde, path.join(oculta, nombreSeguro(nuevo)));
+    }
+    await fs.mkdir(path.dirname(final), { recursive: true });
+    await fs.rename(oculta, final);
+  } catch (e) {
+    await fs.rm(oculta, { recursive: true, force: true }).catch(() => {});
+    throw e;
+  } finally {
+    await fs.rm(extraido, { recursive: true, force: true }).catch(() => {});
+  }
+  const guardado = await destinoLibre(path.join(dirScout, CARPETA_EXPANDIDOS, ...(a.rel || path.basename(a.abs)).split('/')));
+  await fs.mkdir(path.dirname(guardado), { recursive: true });
+  await moverArbol(a.abs, guardado);
+  return guardado;
 }
 
 /**

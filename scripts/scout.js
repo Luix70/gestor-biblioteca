@@ -118,9 +118,9 @@ for (const a of aplicables) {
   p3.paso(a.rel || path.basename(a.abs));
   try {
     if (!(await sigueComoEnSeco(a))) { saltadas++; p3.nota(`   ⏭  ha cambiado desde el seco, no se toca: ${a.rel}`); continue; }
-    const { destino } = await aplicarAccion(a, { raiz: RAIZ });
+    const { destino, original_en } = await aplicarAccion(a, { raiz: RAIZ });
     hechas++;
-    await fs.appendFile(diario, JSON.stringify({ fecha: new Date(), categoria: a.cat.tipo, bandeja: a.cat.via, origen: a.abs, ficheros: a.ficheros, destino }) + '\n');
+    await fs.appendFile(diario, JSON.stringify({ fecha: new Date(), categoria: a.cat.tipo, bandeja: a.cat.via, origen: a.abs, ficheros: a.ficheros, destino, original_en }) + '\n');
   } catch (e) {
     fallidas++;
     p3.nota(`   ❌ ${a.rel}: ${e.message}`);
@@ -255,6 +255,15 @@ async function deshacer(rutaDiario) {
     p.paso(path.basename(m.destino || ''));
     if (!m.destino || !(await fs.stat(m.destino).catch(() => null))) { faltan++; p.nota(`   ⚠️  ya no está: ${m.destino}`); continue; }
     if (!EJECUTAR) { hechas++; continue; }
+    // Una unidad EXPANDIDA de un comprimido: lo expandido sobra (está en el comprimido) y el original vuelve a su sitio.
+    if (m.original_en) {
+      if (!(await fs.stat(m.original_en).catch(() => null))) { faltan++; p.nota(`   ⚠️  no está el original: ${m.original_en}`); continue; }
+      await fs.mkdir(path.dirname(m.origen), { recursive: true });
+      await moverArbol(m.original_en, await destinoLibre(m.origen));
+      await fs.rm(m.destino, { recursive: true, force: true });
+      hechas++;
+      continue;
+    }
     // La guía de SCOUT no vuelve: era suya.
     await fs.rm(path.join(m.destino, '_guia.json'), { force: true }).catch(() => {});
     if (m.ficheros) {

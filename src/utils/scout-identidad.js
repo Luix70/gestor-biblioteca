@@ -271,3 +271,60 @@ export async function cotejarColeccionEnBiblioteca(db, nombre, ficheros) {
   return { coleccion_id: String(col._id), nombre: col.nombre, miembros: miembros.length, ya_estan, nuevos };
 }
 
+// ═══ NÚMEROS DE REVISTA SIN NOMBRE («1401.pdf» … «1412.pdf») ════════════════════════════════════════════════
+
+/**
+ * ¿Los nombres son FECHAS AAMM («1401.pdf» = enero de 2014)? Todos, al menos 3, con meses 01-12 y un solo siglo.
+ * Devuelve [{ nombre, anio, mes }] ordenados, o null. Un «1405.pdf» suelto es ambiguo (¿nº 1405?): por eso se piden
+ * todos y varios.
+ */
+export function numerosAAMM(nombres) {
+  if (nombres.length < 3) return null;
+  const actual = new Date().getFullYear() % 100;
+  const out = [];
+  for (const nombre of nombres) {
+    const m = sinExtension(nombre).match(/^(\d{2})(0[1-9]|1[0-2])$/);
+    if (!m) return null;
+    const yy = Number(m[1]);
+    out.push({ nombre, anio: yy <= actual + 1 ? 2000 + yy : 1900 + yy, mes: Number(m[2]) });
+  }
+  if (new Set(out.map((x) => `${x.anio}-${x.mes}`)).size !== out.length) return null;
+  return out.sort((a, b) => a.anio - b.anio || a.mes - b.mes);
+}
+
+// Palabras genéricas que acompañan al nombre de una cabecera catalogada y no se imprimen en la portada.
+const RE_GENERICO_CABECERA = /\b(magazine|revista|zeitschrift|rivista|journal|edici[oó]n\s+espa[ñn]ola|spanish\s+edition)\b/gi;
+let cabecerasCatalogadas = null;   // caché: [{ nombre, issn, clave }]
+
+/**
+ * ¿Qué CABECERA ya catalogada es este número? Se busca en el texto de su portada (las primeras páginas): primero un
+ * ISSN que tenga una cabecera; si no, el NOMBRE de una cabecera (sin «Magazine»/«Revista», que la portada no
+ * imprime), como palabras enteras y de al menos 6 letras; entre varias, la de nombre más largo («Scientific American
+ * Mind» gana a «Scientific American» si lo pone). Solo lectura. Devuelve { cabecera, issn, por } o null.
+ */
+export async function cabeceraEnTexto(db, texto) {
+  if (!db || !texto) return null;
+  if (!cabecerasCatalogadas) {
+    try {
+      const filas = await db.collection('colecciones').find({ tipo: 'revista' }, { projection: { nombre: 1, issn: 1 } }).toArray();
+      cabecerasCatalogadas = filas.map((f) => ({
+        nombre: f.nombre, issn: f.issn || null,
+        clave: palabrasDe(String(f.nombre || '').replace(RE_GENERICO_CABECERA, ' ')).join(' '),
+      })).filter((f) => f.clave.replace(/\s/g, '').length >= 6);
+    } catch { return null; }
+  }
+  // 1) ISSN impreso.
+  for (const m of String(texto).matchAll(/\bISSN[:\s]*(\d{4})\s*[-–]?\s*(\d{3}[\dXx])\b/g)) {
+    const issn = `${m[1]}-${m[2].toUpperCase()}`;
+    const c = cabecerasCatalogadas.find((x) => x.issn === issn);
+    if (c) return { cabecera: c.nombre, issn, por: `ISSN ${issn} impreso` };
+  }
+  // 2) El nombre. El texto en palabras, y también «pegado» (ScientificAmerican.com).
+  const enPalabras = ` ${palabrasDe(texto).join(' ')} `;
+  const pegado = enPalabras.replace(/\s/g, '');
+  const casan = cabecerasCatalogadas.filter((c) => enPalabras.includes(` ${c.clave} `) || (c.clave.length >= 10 && pegado.includes(c.clave.replace(/\s/g, ''))));
+  if (!casan.length) return null;
+  casan.sort((a, b) => b.clave.length - a.clave.length || (b.issn ? 1 : 0) - (a.issn ? 1 : 0));
+  return { cabecera: casan[0].nombre, issn: casan[0].issn, por: 'nombre en la portada' };
+}
+
