@@ -34,7 +34,7 @@ const UNRAR_WIN = ['C:\\Program Files\\WinRAR\\UnRAR.exe', 'C:\\Program Files (x
 // ── Reconocer comprimidos y sus partes ──────────────────────────────────────────────────────────────────────
 
 /** Nunca se abren: cómics, imágenes de disco. */
-const RE_NO_SE_ABRE = /\.(cbz|cbr|cb7|iso|img|nrg|mdf|bin|cue)$/i;
+const RE_NO_SE_ABRE = /\.(cbz|cbr|cb7|iso|img|nrg|mdf|mds|bin|cue|dmg|udf|cdi|b5i|isz|vcd)$/i;   // cómics e imágenes de disco: nunca se borran
 /**
  * ¿Es el PRIMER fichero de un comprimido (el que se abre)? Devuelve { base, tipo, multiparte } o null.
  *   «X.part01.rar»/«X.part1.rar» → base «X», rar multiparte · «X.rar» (con «X.r00» al lado) → rar multiparte
@@ -275,4 +275,23 @@ export async function buscarComprimidos(raiz, { excluir = () => false, quedarse 
   }
   await visitar(path.resolve(raiz), 0);
   return { aExpandir: out, dejados };
+}
+
+// ── Fichas de las imágenes de disco (las escribe preparar-unidad; las lee scout·detalleComprimido) ──────────────
+
+/** Sufijo de la ficha de una imagen de disco: «X.iso» → «X.iso.scout.json». */
+export const SUFIJO_FICHA = '.scout.json';
+export const VERSION_FICHA = 1;
+
+/**
+ * La ficha de una imagen si existe y sigue valiendo (la misma imagen: tamaño y fecha). Con ella SCOUT no vuelve a
+ * listar la imagen, que por la red es lo lento (usuario, 6-dic).
+ */
+export async function leerFichaImagen(rutaImagen) {
+  try {
+    const ficha = JSON.parse(await fs.readFile(rutaImagen + SUFIJO_FICHA, 'utf8'));
+    const st = await fs.stat(rutaImagen);
+    if (ficha.version !== VERSION_FICHA || ficha.bytes !== st.size || Math.abs((ficha.mtime || 0) - st.mtimeMs) > 2000) return null;
+    return ficha;
+  } catch { return null; }
 }

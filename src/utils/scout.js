@@ -37,7 +37,7 @@ import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMues
 import { identificarAudiovisual } from './buscador-imdb.js';
 import { musicaOAudiolibro } from './musica-o-audiolibro.js';
 import { clasificarPorNombre } from './revista-por-nombre.js';
-import { primeraParte, partesDe, multiparteIncompleto, RE_DESCARGA_INCOMPLETA } from './scout-expandir.js';
+import { primeraParte, partesDe, multiparteIncompleto, RE_DESCARGA_INCOMPLETA, leerFichaImagen } from './scout-expandir.js';
 import { leerNota, RE_NOTA } from './nota-ripeo.js';
 import { tituloPorIniciales, leerCaratula } from './audio-identidad.js';
 import { createHash } from 'node:crypto';
@@ -140,7 +140,12 @@ async function mirarComprimido(ruta) {
  * @returns {Promise<{clase:string, entradas:number, cuenta:object, anidados:number, ejemplos:string[], error?:string}>}
  */
 const RE_DVD = new RegExp('(^|[\\\\/])(video_ts|bdmv)[\\\\/]', 'i');
-export async function detalleComprimido(ruta) {
+export async function detalleComprimido(ruta, { sinFicha = false, todosLosDocs = false } = {}) {
+  // Imagen de disco ya leída por la avanzadilla (preparar-unidad, en el NAS): su ficha, sin volver a listarla.
+  if (!sinFicha) {
+    const ficha = await leerFichaImagen(ruta);
+    if (ficha?.detalle) return { ...ficha.detalle, de_ficha: true };
+  }
   let entradas = null;
   let error = null;
   try { entradas = await listarComprimido(ruta); } catch (e1) {
@@ -181,7 +186,7 @@ export async function detalleComprimido(ruta) {
                 : 'otro';
   // `docs` = las entradas que son documentos (hasta 500): con ellas se reconoce lo que hay dentro sin abrirlo
   // («1401.pdf … 1412.pdf» = una anualidad de revista).
-  const docs = ficheros.filter((x) => /^(doc|audiolibro)$/.test(claseDe(x))).slice(0, 500);
+  const docs = ficheros.filter((x) => /^(doc|audiolibro)$/.test(claseDe(x))).slice(0, todosLosDocs ? Infinity : 500);
   return { clase, entradas: ficheros.length, cuenta, anidados: cuenta.comprimido, ejemplos: ficheros.slice(0, 5), docs, error };
 }
 

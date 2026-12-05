@@ -265,67 +265,11 @@ async function expandirTodo(raiz) {
     console.log('Uso: node scripts/scout.js "<ruta>" --expandir [--ejecutar]');
     process.exit(1);
   }
-  const { buscarComprimidos, expandirComprimido, multiparteIncompleto, moverAIncompletos, primeraParte, RE_ERROR_INCOMPLETO } = await import('../src/utils/scout-expandir.js');
-  const { detalleComprimido } = await import('../src/utils/scout.js');
-  const excluir = (nombre, nivel) => nivel === 0 && ['scout', 'cdu', 'inbox', 'preproceso', 'cuarentena', 'papelera', 'fichero'].includes(nombre.toLowerCase());
-  // No se abren los instaladores (software intacto) ni los comprimidos de solo imágenes (cómics).
-  const quedarse = async (ruta) => {
-    const d = await detalleComprimido(ruta).catch(() => null);
-    if (d?.clase === 'software') return 'software (se conserva intacto)';
-    if (d?.clase === 'imagenes') return 'solo imágenes (cómic: lo renombra el vigilante a .cbz)';
-    return null;
-  };
+  // El mismo motor que la avanzadilla del NAS (scripts/preparar-unidad.js), solo la parte de los comprimidos.
+  const { expandirArbol } = await import('../src/utils/preparar-unidad.js');
   console.log(`\n${EJECUTAR ? '⚙️  EXPANSIÓN' : '🔍 SECO de la expansión (no se abre ni se borra nada)'} · «${raiz}»\n`);
   const diario = path.join(RAIZ_APP, 'logs', 'scout', `expansiones-${sello.replace(/[: ]/g, '-')}.jsonl`);
-  await fs.mkdir(path.dirname(diario), { recursive: true });
-  const totales = { expandidos: 0, ficheros: 0, incompletos: 0, fallidos: 0, dejados: 0 };
-  for (let vuelta = 1; vuelta <= 8; vuelta++) {
-    const p0 = progreso(0, `Buscando comprimidos (vuelta ${vuelta})`);
-    const { aExpandir, dejados } = await buscarComprimidos(raiz, { excluir, quedarse, alPasar: (d) => p0.paso(path.relative(raiz, d)) });
-    p0.fin();
-    if (vuelta === 1) {
-      totales.dejados = dejados.length;
-      for (const d of dejados.slice(0, 20)) console.log(`   ✋ ${path.relative(raiz, path.join(d.dir, d.nombre))} — ${d.motivo}`);
-    }
-    if (!aExpandir.length) break;
-    const bytes = aExpandir.reduce((s, c) => s + c.bytes, 0);
-    console.log(`   Vuelta ${vuelta}: ${aExpandir.length} comprimido(s), ${GB(bytes)}`);
-    if (!EJECUTAR) {
-      for (const c of aExpandir.slice(0, 40)) {
-        const inc = await multiparteIncompleto(c.dir, c.partes);
-        console.log(`   ${inc ? '⚠️ ' : '📦'} ${path.relative(raiz, path.join(c.dir, c.nombre))}${c.partes.length > 1 ? ` (+${c.partes.length - 1} parte(s))` : ''} · ${GB(c.bytes)}${inc ? ` → _INCOMPLETOS: ${inc}` : ''}`);
-      }
-      if (aExpandir.length > 40) console.log(`   … y ${aExpandir.length - 40} más`);
-      console.log('\n(Seco: lo que salga de estos comprimidos se verá al expandir. Repite con --ejecutar.)');
-      return;
-    }
-    const p = progreso(aExpandir.length, `Expandiendo (vuelta ${vuelta})`);
-    for (const c of aExpandir) {
-      p.paso(c.nombre);
-      const base = primeraParte(c.nombre, c.partes)?.base || c.nombre;
-      const inc = await multiparteIncompleto(c.dir, c.partes);
-      let r;
-      if (inc) r = { ok: false, motivo: inc, incompleto: true };
-      else {
-        const hermanos = await fs.readdir(c.dir).catch(() => c.partes);
-        r = await expandirComprimido(c.dir, c.nombre, hermanos);
-        if (!r.ok && c.partes.length > 1 && RE_ERROR_INCOMPLETO.test(r.motivo)) r.incompleto = true;
-      }
-      if (r.ok) { totales.expandidos++; totales.ficheros += r.ficheros; }
-      else if (r.incompleto) {
-        r.destino = await moverAIncompletos(raiz, c.dir, c.partes, base, r.motivo).catch((e) => { r.motivo += ` · no se pudo apartar: ${e.message}`; return null; });
-        totales.incompletos++;
-        p.nota(`   ⚠️  incompleto: ${path.relative(raiz, path.join(c.dir, c.nombre))} — ${r.motivo}`);
-      } else {
-        totales.fallidos++;
-        p.nota(`   ❌ ${path.relative(raiz, path.join(c.dir, c.nombre))} — ${r.motivo}`);
-      }
-      await fs.appendFile(diario, JSON.stringify({ fecha: new Date(), dir: c.dir, comprimido: c.nombre, partes: c.partes, ...r }) + '\n');
-    }
-    p.fin();
-    // Un comprimido que falló sin estar incompleto se queda donde está: la vuelta siguiente lo volvería a intentar.
-    if (totales.fallidos) break;
-  }
+  const { totales } = await expandirArbol(raiz, { ejecutar: EJECUTAR, diario: EJECUTAR ? diario : null });
   console.log(`\n✅ Expandidos ${totales.expandidos} (${totales.ficheros} ficheros) · a _INCOMPLETOS ${totales.incompletos} · con error ${totales.fallidos} · no se abren ${totales.dejados}`);
   if (EJECUTAR) console.log(`   Diario: ${diario}\n   Ahora: node scripts/scout.js "${raiz}"   (seco de la clasificación)`);
 }

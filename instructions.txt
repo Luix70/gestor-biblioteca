@@ -5555,4 +5555,16 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
     descarga (.nfo .sfv .md5 .par2) o de sistema → _DESCARTABLES (se borran): el seco los lista con «✖ se borra» y
     --ejecutar los borra (si siguen teniendo el mismo tamaño); no se deshace. Dentro de un programa, un libro o una
     película viajan con su unidad.
+    PREPARAR UNA UNIDAD — la «avanzadilla» (6-dic): node scripts/preparar-unidad.js "<ruta>" [--ejecutar]
+    [--solo-comprimidos|--solo-imagenes] (seco por defecto) va por delante de SCOUT: abre todos los comprimidos (zip,
+    rar, 7z, tar, multiparte y partidos) en su carpeta homónima, recursivo, comprobado, y BORRA el comprimido; las
+    IMÁGENES DE DISCO (.iso .nrg .img .mdf .bin .dmg…) se CONSERVAN siempre (pueden usarse montadas: programas, copias
+    de DVD): ficha «X.iso.scout.json» junto a la imagen (listado, tipos, qué parece) que SCOUT lee en vez de volver a
+    listarla, y si traen DOCUMENTOS se extraen solo esos y la imagen se guarda con ellos en «X/» (viajan juntos).
+    Estado legible en logs/preparar-unidad-estado.txt; registro con hora en logs/scripts/preparar-unidad-*.log;
+    diario logs/scout/preparar-*.jsonl; marca .scout-preparado.json en la raíz. Se puede parar y relanzar.
+    En el NAS (sin red de por medio; contenedor de un solo uso, aparte de la app):
+      sudo docker run --rm -d --name preparar-usb --memory 400m -v /volume1/docker/GestorBiblioteca:/app         -v /volumeUSB2/usbshare:/discos/usbshare2 -w /app <imagen> node scripts/preparar-unidad.js /discos/usbshare2 --ejecutar
+    (sin UnRAR en el NAS: algún RAR moderno o con filtros queda intacto y listado para abrirlo desde el PC).
+    `scripts/scout.js --expandir` usa el mismo motor (solo comprimidos).
     PENDIENTE: TMDB para sinopsis/carteles; MusicBrainz/AcoustID para la música.
