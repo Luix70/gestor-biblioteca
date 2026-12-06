@@ -26,7 +26,18 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { destinoLibre } from './mover-arbol.js';
 
-const execFileP = promisify(execFile);
+const execFileCrudo = promisify(execFile);
+
+/**
+ * Lanza un extractor con la ENTRADA CERRADA (incidente 6-dic: un .rar cifrado dejó a UnRAR esperando la contraseña
+ * por teclado 9 horas y paró toda la preparación de M:). Si algún extractor pregunta algo, recibe fin de entrada y
+ * falla en el acto en vez de esperar a nadie. A UnRAR, además, se le pasa «-p-» (no preguntar contraseña).
+ */
+function execFileP(...args) {
+  const promesa = execFileCrudo(...args);
+  promesa.child?.stdin?.end();
+  return promesa;
+}
 
 const TAR_LECTOR = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'bsdtar';
 const UNRAR_WIN = ['C:\\Program Files\\WinRAR\\UnRAR.exe', 'C:\\Program Files (x86)\\WinRAR\\UnRAR.exe'];
@@ -103,7 +114,7 @@ async function listarFicheros(archivo, { rarMulti = false } = {}) {
   let lineas = [];
   const u = rarMulti ? await unrar() : null;
   if (u) {
-    const { stdout } = await execFileP(u, ['lb', archivo], { maxBuffer: 256 << 20, timeout: 600000 });
+    const { stdout } = await execFileP(u, ['lb', '-p-', archivo], { maxBuffer: 256 << 20, timeout: 600000 });
     lineas = stdout.split(/\r?\n/);
   } else if (rarMulti) {
     const { stdout } = await execFileP('lsar', [archivo], { maxBuffer: 256 << 20, timeout: 600000 });
@@ -126,7 +137,7 @@ async function extraerEn(archivo, dir, { rarMulti = false } = {}) {
   const largo = { maxBuffer: 64 << 20, timeout: 12 * 3600 * 1000 };
   if (rarMulti) {
     const u = await unrar();
-    if (u) { await execFileP(u, ['x', '-o-', '-inul', '-y', archivo, dir + path.sep], largo); return; }
+    if (u) { await execFileP(u, ['x', '-p-', '-o-', '-inul', '-y', archivo, dir + path.sep], largo); return; }
     await execFileP('unar', ['-force-overwrite', '-no-directory', '-output-directory', dir, archivo], largo);
     return;
   }
