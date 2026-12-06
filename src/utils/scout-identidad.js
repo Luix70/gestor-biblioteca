@@ -182,6 +182,10 @@ let resumenUdc = null;   // caché: [{ codigo, frases: [[raíces]] }]
  */
 export async function materiaDeCarpeta(db, nombreCarpeta) {
   if (!db) return null;
+  // Un nombre de PERSONA no es una materia (seco de M:, 6-dic: «Perry_ S. D_» —S. D. Perry, novelista— casó con
+  // «perry», la sidra de pera, y sus 7 novelas iban a la CDU 663.3). Una inicial suelta («S.», «D_», «J R R»)
+  // delata un autor; «A», «I», «Y», «O», «E», «U» sin punto son palabras («A Physics…», «Historia y…»).
+  if (/(^|[\s,-])(\p{Lu}[._]|[B-DF-HJ-NP-TV-XZ](\s|$))/u.test(String(nombreCarpeta || ''))) return null;
   const buscadas = [...new Set(palabrasMateria(String(nombreCarpeta || '').replace(/[._]+/g, ' ')))];
   if (!buscadas.length || buscadas.length > 5) return null;
   if (!resumenUdc) {

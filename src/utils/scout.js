@@ -105,7 +105,22 @@ const RE_PARTE_NO_PRIMERA = /\.(part0*([2-9]|[1-9]\d+)\.rar|r\d{2}|z\d{2}|(7z|zi
 const RE_PRIMERA_PARTIDA = /\.(7z|zip|rar|tar)\.0*1$/i;
 
 // Documentos PERSONALES o administrativos: nunca a la biblioteca (se dejan y se informa).
-const RE_PERSONAL = /\b(factura|facturas|n[oó]mina|n[oó]minas|extracto|recibo|dni|nie|pasaporte|contrato|presupuesto|curr[ií]cul(um|o)|\bcv\b|declaraci[oó]n|hacienda|irpf|renta\s*20\d\d|p[oó]liza|seguro|albar[aá]n|ticket|invoice|receipt|payslip|bank\s*statement|tax\s*return|escritura|hipoteca|certificado\s+de|vida\s+laboral|justificante|multa)\b/i;
+// Dos fuerzas (seco de M:, 6-dic): una sola palabra como «curriculum» o «declaración» mandaba a _PERSONALES
+// «The Primary Curriculum» (Routledge), la «Declaración Universal de los Derechos Humanos» o la «Declaración de
+// Helsinki». Las palabras FUERTES casi solo aparecen en papeles propios; las DÉBILES también en títulos de libros
+// («El contrato social», «Seguro de vida» como novela), así que solo cuentan en un nombre corto, sin ISBN.
+const RE_PERSONAL_FUERTE = /\b(factura|facturas|n[oó]mina|n[oó]minas|dni|pasaporte|irpf|renta\s*20\d\d|declaraci[oó]n\s+(de\s+la\s+)?(renta|irpf|hacienda|impuestos?|patrimonio)|p[oó]liza|albar[aá]n|invoice|receipt|payslip|bank\s*statement|tax\s*return|hipoteca|vida\s+laboral|justificante|multa|curr[ií]cul(um|o)\s+vitae|\bcv\b)\b/i;
+const RE_PERSONAL_DEBIL = /\b(extracto|recibo|nie|contrato|presupuesto|curr[ií]cul(um|o)|hacienda|seguro|ticket|escritura|certificado\s+de)\b/i;
+const RE_ISBN_EN_NOMBRE = /(97[89][\d-]{10,14}|\b\d{9}[\dXx]\b)/;
+
+/** ¿El nombre (de fichero o carpeta) es el de un papel personal/administrativo? */
+export function esNombrePersonal(nombre) {
+  const limpio = nombre.replace(/\.[a-z0-9]{2,4}$/i, '').replace(/[._]/g, ' ').trim();
+  if (RE_ISBN_EN_NOMBRE.test(limpio)) return false;            // un ISBN en el nombre = un libro
+  if (RE_PERSONAL_FUERTE.test(limpio)) return true;
+  const palabras = limpio.split(/[\s\-–—,;()\[\]]+/).filter((w) => /\p{L}{2,}/u.test(w));
+  return palabras.length <= 4 && RE_PERSONAL_DEBIL.test(limpio);
+}
 
 // Límites de una unidad que se manda ENTERA a PreProceso. Por encima se baja un nivel: PreProceso está pensado
 // para dejes manejables (una colección, una serie), no para «_SIN CLASIFICAR» de 1 TB de golpe.
@@ -184,10 +199,17 @@ export function detalleDeListado(entradas, { todosLosDocs = false } = {}) {
   const enRaiz = ficheros.filter((x) => !/[\\/]/.test(x.replace(/^\.?[\\/]/, '').replace(/[\\/]$/, '')));
   const instalador = enRaiz.some((x) => /(^|[\\/])(autorun\.inf|setup\.exe|install(er)?\.exe|setup\.msi)$/i.test(x));
   const deInstalacion = instalador && cuenta.doc < Math.max(20, ficheros.length * 0.5);
+  // Los documentos MANDAN solo si pesan en el listado (seco de M:, 6-dic): con «cuenta.doc ? 'doc'» un solo PDF
+  // de licencia hacía «libro» a «mysql-connector-java-5.0.8.zip» (cientos de .class/.jar) o a una plantilla web, y
+  // SCOUT los mandaba a _EBOOKS/Inbox. Sin tamaños (aquí solo hay nombres) se mide por NÚMERO: ≥ 40 % de los
+  // ficheros, o al menos 5 que sean ≥ 15 % (un curso con sus PDF entre ejercicios). La avanzadilla
+  // (preparar-unidad·decidirApertura) decide después por BYTES qué abrir.
+  const docsMandan = cuenta.doc >= Math.max(1, ficheros.length * 0.4)
+    || (cuenta.doc >= 5 && cuenta.doc >= ficheros.length * 0.15);
   const clase = !ficheros.length ? 'dudoso'
     : esDvd ? 'video'
     : deInstalacion ? 'software'
-    : cuenta.doc ? 'doc'
+    : docsMandan ? 'doc'
       : cuenta.software ? 'software'
         : cuenta.video ? 'video'
           : cuenta.audio ? 'audio'
@@ -232,7 +254,7 @@ export async function escanear(raiz, { profundidadMax = 14, alPasar = () => {} }
   async function nodo(abs, rel, nivel) {
     alPasar(rel || path.basename(abs));
     const n = { abs, rel, nombre: path.basename(abs), ficheros: [], hijos: [], tieneGuia: false,
-      tot: { doc: 0, audiolibro: 0, compDoc: 0, video: 0, vbytes: 0, audio: 0, software: 0, imagen: 0, bytes: 0, ficheros: 0 } };
+      tot: { doc: 0, audiolibro: 0, compDoc: 0, video: 0, vbytes: 0, audio: 0, abytes: 0, software: 0, imagen: 0, bytes: 0, ficheros: 0 } };
     let ents = [];
     try { ents = await fs.readdir(abs, { withFileTypes: true }); } catch { n.ilegible = true; return n; }
     for (const e of ents) {
@@ -287,7 +309,7 @@ export async function escanear(raiz, { profundidadMax = 14, alPasar = () => {} }
       else if (f.clase === 'audiolibro') t.audiolibro++;
       else if (f.clase === 'comprimido:doc' || f.clase === 'comprimido:imagenes' || f.clase === 'comprimido:dudoso') t.compDoc++;
       else if (f.clase === 'video' || f.clase === 'comprimido:video') { t.video++; t.vbytes += f.b; }
-      else if (f.clase === 'audio' || f.clase === 'comprimido:audio') t.audio++;
+      else if (f.clase === 'audio' || f.clase === 'comprimido:audio') { t.audio++; t.abytes += f.b; }
       else if (f.clase === 'software' || f.clase === 'comprimido:software') t.software++;
       else if (f.clase === 'imagen') t.imagen++;
     }
@@ -305,7 +327,7 @@ const subUtiles = (n) => n.hijos.filter((h) => !SUB_PORTADAS.test(h.nombre) && h
 // los de 0 bytes (nada que catalogar) y los de nombre PERSONAL (una «factura 2023.pdf» suelta entre libros
 // viajaba con ellos; la comprobación de «personal» solo miraba la carpeta entera).
 const docsPropios = (n) => n.ficheros.filter((f) => ['doc', 'audiolibro', 'comprimido:doc', 'comprimido:imagenes', 'comprimido:dudoso', 'parte'].includes(f.clase)
-  && f.b > 0 && !RE_PERSONAL.test(f.n.replace(/[._]/g, ' ')));
+  && f.b > 0 && !esNombrePersonal(f.n));
 const muestraNombres = (n, max = 12) => {
   const out = [];
   const visitar = (x) => { for (const f of x.ficheros) if (out.length < max && /^(doc|audiolibro|comprimido)/.test(f.clase)) out.push(x.rel ? `${x.rel}/${f.n}` : f.n); for (const h of x.hijos) visitar(h); };
@@ -313,11 +335,19 @@ const muestraNombres = (n, max = 12) => {
   return out;
 };
 
+// Carpetas que delatan la instalación de un programa (sus recursos), no una colección de medios.
+const RE_CARPETA_DE_PROGRAMA = /^(res|resources|bin|lib|libs|plugins|voices|sounds|skins|lang|languages|locale|dll|runtime)$/i;
+/** ¿Lleva dentro (hasta 3 niveles) una carpeta típica de programa? */
+function tieneEstructuraDePrograma(n, nivel = 0) {
+  if (nivel > 3) return false;
+  return n.hijos.some((h) => RE_CARPETA_DE_PROGRAMA.test(h.nombre) || tieneEstructuraDePrograma(h, nivel + 1));
+}
+
 /** ¿Parece un lote de documentos PERSONALES? (la mitad o más de sus nombres, o el nombre de la carpeta) */
 function pareceePersonal(n) {
-  if (RE_PERSONAL.test(n.nombre.replace(/[._]/g, ' '))) return true;
+  if (esNombrePersonal(n.nombre)) return true;
   const nombres = muestraNombres(n, 40);
-  return nombres.length >= 2 && nombres.filter((x) => RE_PERSONAL.test(path.basename(x).replace(/[._]/g, ' '))).length >= nombres.length / 2;
+  return nombres.length >= 2 && nombres.filter((x) => esNombrePersonal(path.basename(x))).length >= nombres.length / 2;
 }
 
 /**
@@ -325,6 +355,11 @@ function pareceePersonal(n) {
  * libreto: el vídeo domina (≥ 80 % de los bytes) y los documentos son pocos.
  */
 const dominaVideo = (n) => !esRaiz(n) && n.tot.video > 0 && n.tot.vbytes >= n.tot.bytes * 0.8 && libDe(n.tot) <= Math.max(2, Math.floor(n.tot.video / 5));
+// Audio con MUCHOS papeles al lado (seco de M:, 6-dic: «Vivaldi … COLLECTION.FLAC.APE», 55 GB de música con 132
+// libretos/notas .doc, iba a _INTERES DUDOSO y, quitado eso, a «libro por capítulos»). Con ≥ 90 % de los bytes en
+// audio y ≥ 10 documentos, los documentos acompañan: decide la rama audiovisual (música/audiolibro/curso). Un libro
+// con su CD (1-3 documentos) no entra: sigue siendo un libro.
+const dominaAudio = (n) => !esRaiz(n) && n.tot.audio > 0 && n.tot.abytes >= n.tot.bytes * 0.9 && libDe(n.tot) >= 10;
 
 // Subcarpetas que son PARTES de una misma cosa: temporadas, discos, módulos o lecciones numeradas. Una carpeta cuyas
 // subcarpetas son todas así es UNA unidad (la serie, el álbum, el curso), no varias.
@@ -542,6 +577,7 @@ function deInteresDudoso(n) {
   let total = 0;
   let pobres = 0;
   let sinExpandir = 0;
+  let bytesDocs = 0;
   const formatos = new Map();
   const contar = (nombre) => {
     total++;
@@ -552,13 +588,17 @@ function deInteresDudoso(n) {
   };
   const visitar = (x) => {
     for (const f of x.ficheros) {
-      if (f.clase === 'doc') contar(f.n);
-      else if (f.comp?.docs?.length) { sinExpandir++; f.comp.docs.forEach(contar); }
+      if (f.clase === 'doc') { contar(f.n); bytesDocs += f.b; }
+      else if (f.comp?.docs?.length) { sinExpandir++; bytesDocs += f.b; f.comp.docs.forEach(contar); }
     }
     for (const h of x.hijos) visitar(h);
   };
   visitar(n);
   if (total < MIN_DUDOSO || pobres < total * PROPORCION_DUDOSO) return null;
+  // Los documentos tienen que ser LO QUE ES la carpeta (seco de M:, 6-dic): «Vivaldi … COLLECTION.FLAC.APE»
+  // (55 GB de música con 132 libretos/notas en .doc) iba entera a _INTERES DUDOSO por sus papeles. Si el vídeo o
+  // el audio pesan más que los documentos, la carpeta es otra cosa y la deciden sus reglas audiovisuales.
+  if ((n.tot.audio || n.tot.video) && bytesDocs < n.tot.bytes * 0.5) return null;
   return { total, pobres, formatos: [...formatos.entries()].sort((a, b) => b[1] - a[1]).map(([e]) => e), sinExpandir: sinExpandir || undefined };
 }
 
@@ -730,7 +770,11 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     const lib = libDe(t);
 
     // ── Sin documentos: audiovisual, software, o nada que hacer ────────────────────────────────────────────
-    if (lib === 0 || (av && dominaVideo(n))) {
+    if (lib === 0 || (av && (dominaVideo(n) || dominaAudio(n)))) {
+      // Un PROGRAMA con sus recursos (seco de M:, 6-dic: «Sygic 13.2.2», un navegador GPS con Res/voices/<idioma>
+      // en .ogg) iba por la rama audiovisual porque traía audio, y se repartía voz a voz por _INDEFINIDOS: un
+      // programa troceado no sirve. Con ejecutables, sin vídeo y una carpeta típica de programa dentro, va ENTERO.
+      if (!esRaiz(n) && t.software && !t.video && tieneEstructuraDePrograma(n)) { await decidirSoftware(n); return; }
       if (av && (t.video || t.audio)) await decidirAudiovisual(n);
       else if (t.software) await decidirSoftware(n);
       else if (docs && t.imagen >= MIN_LAMINAS) await decidirLaminas(n);
@@ -951,7 +995,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
         clasificacion(dg.pesos, { indicios: ['documento suelto', ...dg.indicios], conclusion: 'documento suelto', via: 'inbox' }));
     }
     // Documentos PERSONALES sueltos (una «factura 2023.pdf» entre libros): a _PERSONALES, uno a uno.
-    for (const f of n.ficheros.filter((f) => f.b > 0 && RE_PERSONAL.test(f.n.replace(/[._]/g, ' ')) && /^(doc|comprimido:doc)$/.test(f.clase))) {
+    for (const f of n.ficheros.filter((f) => f.b > 0 && esNombrePersonal(f.n) && /^(doc|comprimido:doc)$/.test(f.clase))) {
       clasificar({ abs: n.abs, rel: n.rel, ficheros: [f.n], motivo: 'documento personal suelto', n: 1, bytes: f.b },
         clasificacion({ personal: 1 }, { indicios: ['nombre de documento personal'], conclusion: 'documento personal' }));
     }

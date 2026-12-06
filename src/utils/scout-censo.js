@@ -13,7 +13,7 @@
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { CATEGORIAS, BANDEJAS } from './scout.js';
+import { CATEGORIAS, BANDEJAS, esNombrePersonal } from './scout.js';
 
 // ═══ CATÁLOGO DE EVENTUALIDADES ══════════════════════════════════════════════════════════════════════════════
 // trato = lo que hace SCOUT HOY con eso (para revisarlo con el usuario).
@@ -108,7 +108,7 @@ const RE_RAR_VIEJO = /^(.*)\.(rar|r(\d{2}))$/i;
 const RE_7Z_VOL = /^(.*\.7z)\.0*(\d+)$/i;
 const RE_ISBN_NOMBRE = /^\s*(97[89][\d-]{10,14}|\d{9}[\dXx])(?=[\s._\-()[\]]|$)/;
 const RE_CODIFICACION_ROTA = /Ã[\x80-\xBF¡-ÿ]|Â[\x80-\xBF ]|�|[ß](?=[a-záéíóúñ])/;
-const RE_PERSONAL = /\b(factura|facturas|n[oó]mina|n[oó]minas|extracto|recibo|dni|pasaporte|contrato|presupuesto|curr[ií]cul(um|o)|declaraci[oó]n|hacienda|irpf|p[oó]liza|albar[aá]n|invoice|receipt|payslip|escritura|hipoteca|vida\s+laboral|justificante)\b/i;
+// Nombre personal: el mismo detector que SCOUT (scout.js·esNombrePersonal), para que el censo y la decisión no discrepen.
 const RE_LETRA = /^([a-zñ]|0-9|#|\d|[a-z]\s*-\s*[a-z])$/i;
 
 // ═══ CENSO ══════════════════════════════════════════════════════════════════════════════════════════════════
@@ -164,7 +164,7 @@ export async function censar(arbol, { acciones = [], alPasar = () => {}, inventa
       if (RE_INCOMPLETA.test(f.n)) marca('descarga-incompleta');
       if (RE_ISBN_NOMBRE.test(f.n)) marca('nombre-isbn');
       if (RE_CODIFICACION_ROTA.test(f.n)) marca('nombre-codificacion-rota');
-      if (RE_PERSONAL.test(f.n.replace(/[._]/g, ' '))) marca('nombre-personal');
+      if (esNombrePersonal(f.n)) marca('nombre-personal');
       if (f.b === 0) marca('vacio');
       if (f.b > 100 * 1024) {
         const clave = `${f.n.toLowerCase()}|${f.b}`;

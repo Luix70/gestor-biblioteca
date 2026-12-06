@@ -5509,6 +5509,16 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
     - La anualidad dentro de un zip: si en el zip no queda otro documento/vídeo/audio, el zip se BORRA tras expandir
       (antes se guardaba en _COMPRIMIDOS_EXPANDIDOS, que solo se usa ya cuando dentro queda algo más).
     - Una carpeta con _guia.json de otro (usuario/agente) no se toca.
+    - Ajustes tras el seco de M: (6-dic):
+      · Un comprimido es «de documentos» solo si los documentos pesan en su listado (≥ 40 % de los ficheros, o ≥ 5
+        que sean ≥ 15 %): un PDF de licencia ya no convierte en libro un zip de código o una plantilla web.
+      · «Personal» por nombre en dos fuerzas: factura/nómina/DNI/IRPF/declaración DE LA RENTA… siempre;
+        contrato/curriculum/seguro/recibo… solo en nombres cortos y sin ISBN («The Primary Curriculum», la
+        «Declaración de Helsinki» o «El contrato social» son libros). El censo usa el mismo detector.
+      · Un nombre de PERSONA no es materia CDU («Perry_ S. D_» casaba con «perry», sidra de pera).
+      · Un PROGRAMA con sus recursos (Res/, voices/, bin/, plugins/…) va entero a _SOFTWARE aunque traiga audio.
+      · Audio con ≥ 10 papeles (≥ 90 % de los bytes en audio) lo decide la rama audiovisual: una colección FLAC
+        con sus libretos .doc es música, no _INTERES DUDOSO ni un libro por capítulos.
     Seguridad: el seco guarda un guion (24 h) que --ejecutar aplica comprobando que cada carpeta sigue igual; cada
     unidad pasa por SCOUT/.scout-<n> con una nota de su destino (un corte se termina de colocar en la siguiente
     ejecución); diario logs/scout/movimientos-<fecha>.jsonl para --deshacer; las carpetas de origen que quedan
