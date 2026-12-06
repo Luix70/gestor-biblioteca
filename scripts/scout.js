@@ -43,6 +43,7 @@ import { conTexto, extraerJSON } from '../src/utils/vision.js';
 import { buscarObraConocida } from '../src/utils/obra-conocida.js';
 import { buscarEdicionesEnFichero } from '../src/utils/buscador-local.js';
 import { conectarDB } from '../src/database.js';
+import { resolverIssnCabecera } from '../src/utils/afinar-guias.js';
 
 const RAIZ_APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
