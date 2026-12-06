@@ -37,7 +37,7 @@ import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMues
 import { identificarAudiovisual } from './buscador-imdb.js';
 import { idiomasDeVideos, idiomaDePista } from './pistas-video.js';
 import { musicaOAudiolibro } from './musica-o-audiolibro.js';
-import { clasificarPorNombre } from './revista-por-nombre.js';
+import { clasificarPorNombre, datosDelNombre } from './revista-por-nombre.js';
 import { primeraParte, partesDe, multiparteIncompleto, RE_DESCARGA_INCOMPLETA, leerFichaImagen } from './scout-expandir.js';
 import { leerNota, RE_NOTA } from './nota-ripeo.js';
 import { tituloPorIniciales, leerCaratula } from './audio-identidad.js';
@@ -334,6 +334,15 @@ const muestraNombres = (n, max = 12) => {
   visitar(n);
   return out;
 };
+
+// COPIA DE SEGURIDAD PERSONAL: por su nombre, o por la marca del cliente de sincronización que la creó
+// («.copy.cache» de Copy.com, «.dropbox», «.dropbox.cache», «.sync»).
+const RE_COPIA_PERSONAL = /\b(backup|back-up|copia\s+de\s+seguridad|respaldo|mis\s+documentos|my\s+documents|documentos\s+personales)\b/i;
+const RE_MARCA_SINCRONIZACION = /^\.(copy\.cache|dropbox(\.cache)?|sync|tmp\.drivedownload|tmp\.driveupload)$/i;
+const RE_CARPETA_DE_LIBROS = /^(libros|books|e-?books|ebooks|biblioteca|library|lecturas|revistas|magazines|c[oó]mics?)$/i;
+const RE_FICHERO_DE_SISTEMA = /^(desktop\.ini|thumbs\.db|\.ds_store|icon\r?)$/i;
+const esCopiaPersonal = (n) => RE_COPIA_PERSONAL.test(n.nombre.replace(/[._]+/g, ' '))
+  || n.hijos.some((h) => RE_MARCA_SINCRONIZACION.test(h.nombre));
 
 // Carpetas que delatan la instalación de un programa (sus recursos), no una colección de medios.
 const RE_CARPETA_DE_PROGRAMA = /^(res|resources|bin|lib|libs|plugins|voices|sounds|skins|lang|languages|locale|dll|runtime)$/i;
@@ -742,6 +751,10 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
   async function visitar(n) {
     if (n.ilegible) { dejar({ abs: n.abs, rel: n.rel, motivo: 'carpeta ilegible' }); return; }
     if (await guiaAjena(n)) { dejar({ abs: n.abs, rel: n.rel, motivo: 'ya tiene _guia.json propia', bytes: n.tot.bytes }); return; }
+    // Copia de seguridad PERSONAL (Copy.com/Dropbox/OneDrive, «_COPY BACKUP»…): sus libros a la biblioteca, el
+    // resto (papeles, fotos, viajes, programas, trabajo) entero a _PERSONALES. Antes que el envoltorio: «_COPY
+    // BACKUP/Copy» se colapsaría a «Copy» y se perdería el nombre que la delata.
+    if (!esRaiz(n) && esCopiaPersonal(n)) { await decidirCopiaPersonal(n); return; }
     // Envoltorio redundante («X.part1/X/…»): se decide sobre la de dentro, que es la unidad.
     const env = envoltorio(n);
     if (env === 'colapsar') { await visitar(n.hijos[0]); return; }
@@ -1069,6 +1082,52 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
   }
 
   /** Software: una carpeta de instaladores/imágenes de disco (entera), o los instaladores sueltos de una carpeta. */
+  /**
+   * COPIA DE SEGURIDAD PERSONAL (usuario, 6-dic, «M:\_COPY BACKUP\Copy»: facturas, el DNI escaneado, manuales
+   * de la cámara, fotos de viajes, el trabajo de INDESAN, programas… y una carpeta «Libros»): «separa los libros
+   * reales y lo demás a _PERSONALES».
+   *   · Subcarpeta de LIBROS (Libros/Books/eBooks/Biblioteca/Revistas/Comics…) → se decide como siempre.
+   *   · Otra copia anidada (o el único hijo de un envoltorio) → misma regla, un nivel más abajo.
+   *   · Cualquier otra subcarpeta → ENTERA a _PERSONALES (sin trocear: es la carpeta de alguien).
+   *   · Ficheros sueltos: a la biblioteca solo si son una PUBLICACIÓN reconocida — ISBN en el nombre, número de
+   *     revista por su nombre («Machinery - December 2015.pdf», «Entrepreneur Spain 2016-02.pdf») u obra del
+   *     Fichero por autor y título —; los demás, a _PERSONALES uno a uno.
+   */
+  async function decidirCopiaPersonal(n) {
+    const hijosUtiles = n.hijos.filter((h) => h.tot.ficheros > 0 && !RE_MARCA_SINCRONIZACION.test(h.nombre));
+    const propios = n.ficheros.filter((f) => f.b > 0 && !RE_FICHERO_DE_SISTEMA.test(f.n));
+    for (const h of hijosUtiles) {
+      if (RE_CARPETA_DE_LIBROS.test(h.nombre)) { await visitar(h); continue; }
+      if (esCopiaPersonal(h) || (!propios.length && hijosUtiles.length === 1)) { await decidirCopiaPersonal(h); continue; }
+      clasificar({ abs: h.abs, rel: h.rel, motivo: 'copia personal', n: h.tot.ficheros, bytes: h.tot.bytes, muestra: muestraNombres(h, 6) },
+        clasificacion({ personal: 1 }, { indicios: [`dentro de la copia de seguridad personal «${n.rel}»`], conclusion: 'documentos personales' }));
+    }
+    for (const f of propios) {
+      const publicacion = /^(doc|comprimido:doc)$/.test(f.clase) ? await publicacionReconocida(f.n) : null;
+      if (publicacion) {
+        const nodoF = { ...n, ficheros: [f], hijos: [] };
+        const dg = pesosDocumentales(nodoF);
+        clasificar({ abs: n.abs, rel: n.rel, ficheros: [f.n], motivo: 'documento suelto', n: 1, bytes: f.b, muestra: [f.n] },
+          clasificacion(dg.pesos, { indicios: ['documento suelto', `en una copia personal, pero es una publicación (${publicacion})`, ...dg.indicios], conclusion: 'documento suelto', via: 'inbox' }));
+      } else {
+        clasificar({ abs: n.abs, rel: n.rel, ficheros: [f.n], motivo: 'copia personal', n: 1, bytes: f.b },
+          clasificacion({ personal: 1 }, { indicios: [`suelto en la copia de seguridad personal «${n.rel}»`], conclusion: 'documento personal' }));
+      }
+    }
+  }
+
+  /** ¿Es este nombre de fichero una publicación? Devuelve el porqué, o null. */
+  async function publicacionReconocida(nombre) {
+    if (RE_ISBN_EN_NOMBRE.test(nombre)) return 'ISBN en el nombre';
+    const d = datosDelNombre(nombre);
+    if (d.señal || (d.apoyo === 'mes y año')) return 'número de revista por el nombre';
+    if (obraConocida) {
+      const obra = await obraConocida(nombre.replace(/\.[a-z0-9]{2,4}$/i, '')).catch(() => null);
+      if (obra) return `obra conocida: ${obra.autor} - ${obra.titulo}`;
+    }
+    return null;
+  }
+
   async function decidirSoftware(n, { soloFicheros = false } = {}) {
     if (!esRaiz(n) && !soloFicheros) {
       clasificar({ abs: n.abs, rel: n.rel, motivo: 'software', n: n.tot.software, bytes: n.tot.bytes, muestra: muestraNombres(n, 6) },

@@ -5519,6 +5519,11 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
       · Un PROGRAMA con sus recursos (Res/, voices/, bin/, plugins/…) va entero a _SOFTWARE aunque traiga audio.
       · Audio con ≥ 10 papeles (≥ 90 % de los bytes en audio) lo decide la rama audiovisual: una colección FLAC
         con sus libretos .doc es música, no _INTERES DUDOSO ni un libro por capítulos.
+      · COPIA DE SEGURIDAD PERSONAL (nombre con backup/copia de seguridad/respaldo/mis documentos, o la marca
+        del cliente de sincronización: .copy.cache, .dropbox, .sync…): su subcarpeta de LIBROS (Libros/Books/
+        eBooks/Biblioteca/Revistas/Comics) se clasifica como siempre; cualquier otra subcarpeta va ENTERA a
+        _PERSONALES; un fichero suelto va a la biblioteca solo si es una publicación reconocida (ISBN en el nombre,
+        número de revista por el nombre, obra del Fichero), si no a _PERSONALES (usuario, «M:\_COPY BACKUP»).
     Seguridad: el seco guarda un guion (24 h) que --ejecutar aplica comprobando que cada carpeta sigue igual; cada
     unidad pasa por SCOUT/.scout-<n> con una nota de su destino (un corte se termina de colocar en la siguiente
     ejecución); diario logs/scout/movimientos-<fecha>.jsonl para --deshacer; las carpetas de origen que quedan
