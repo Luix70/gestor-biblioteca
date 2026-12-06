@@ -21,6 +21,7 @@
  *   title.episode  nº de episodios y temporadas de cada serie (los episodios en sí no se guardan)
  *   title.akas     títulos en cada idioma/región («El Padrino» → The Godfather)
  *   title.crew     directores            name.basics  sus nombres (solo los que se usan)
+ *   wikidata-idioma-original.tsv  idioma original (no viene en IMDb; lo baja scripts/imdb-idiomas.js de Wikidata)
  * Los opcionales que falten se saltan con aviso; se pueden añadir después con --desde-cero.
  *
  * Qué se guarda: todo lo que no es episodio ni videojuego (movie, tvMovie, video, short, tvShort, tvSeries,
@@ -42,6 +43,7 @@ import readline from 'node:readline';
 import Database from 'better-sqlite3';
 import { progreso } from '../src/utils/progreso-cli.js';
 import { claveTitulo, rutaImdb } from '../src/utils/buscador-imdb.js';
+import { cargarIdiomasEnImdb, rutaTsvIdiomas } from '../src/utils/imdb-idiomas.js';
 
 const args = process.argv.slice(2);
 const arg = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : null; };
@@ -258,6 +260,13 @@ db.exec(`
 ponerMeta('fecha_volcado', fs.statSync(fichero('title.basics')).mtime.toISOString().slice(0, 10));
 ponerMeta('construido', new Date().toISOString());
 ponerMeta('ficheros', ['title.basics', 'title.ratings', 'title.episode', 'title.akas', 'title.crew', 'name.basics'].filter(hay).join(','));
+// Idioma original (Wikidata): si hay copia descargada por scripts/imdb-idiomas.js, una reconstrucción la recarga.
+if (fs.existsSync(rutaTsvIdiomas(ORIGEN))) {
+  const r = await cargarIdiomasEnImdb(db, rutaTsvIdiomas(ORIGEN));
+  console.log(`   Idioma original (Wikidata): ${r.titulos.toLocaleString('es')} títulos`);
+} else {
+  console.log('   (sin idioma original: node scripts/imdb-idiomas.js lo descarga de Wikidata y lo añade)');
+}
 const n = db.prepare('SELECT (SELECT count(*) FROM titulos) t, (SELECT count(*) FROM nombres) n, (SELECT count(*) FROM personas) p').get();
 db.close();
 if (fs.existsSync(DESTINO)) fs.rmSync(DESTINO);

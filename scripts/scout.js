@@ -87,7 +87,7 @@ if (!acciones) {
   console.log(`   📂 ${carpetas} carpeta(s) recorridas en ${p1.fin()} · ${arbol.tot.ficheros} fichero(s), ${GB(arbol.tot.bytes)}`);
   console.log(`      documentos ${arbol.tot.doc} · comprimidos con documentos ${arbol.tot.compDoc} · audiolibros ${arbol.tot.audiolibro} · vídeos ${arbol.tot.video} · audio ${arbol.tot.audio} · software ${arbol.tot.software}\n`);
 
-  acciones = await decidir(arbol, { docs: DOCS, av: AV, vision: !bandera('--sin-vision'), ...(await prepararCotejo()) });
+  acciones = await decidir(arbol, { docs: DOCS, av: AV, vision: !bandera('--sin-vision'), progreso, ...(await prepararCotejo()) });
   if (CON_IA) await repasarConIA(acciones);
 
   let unidades = 0;

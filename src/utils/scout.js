@@ -35,6 +35,7 @@ import { moverArbol, destinoLibre, huella } from './mover-arbol.js';
 import { NOMBRE_GUIA, leerGuia } from './guia-ingesta.js';
 import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMuestra, agruparVideosSueltos } from './nombre-audiovisual.js';
 import { identificarAudiovisual } from './buscador-imdb.js';
+import { idiomasDeVideos, idiomaDePista } from './pistas-video.js';
 import { musicaOAudiolibro } from './musica-o-audiolibro.js';
 import { clasificarPorNombre } from './revista-por-nombre.js';
 import { primeraParte, partesDe, multiparteIncompleto, RE_DESCARGA_INCOMPLETA, leerFichaImagen } from './scout-expandir.js';
@@ -630,7 +631,7 @@ function contrastarConImdb(tipoNombre, pesos, datos, indicios = []) {
   const f = r.ficha;
   // corto/especial de IMDb se archivan como película (no hay categoría propia); el género Documentary ya los hizo documental.
   const tipo = r.tipo === 'corto' || r.tipo === 'especial' ? 'pelicula' : r.tipo;
-  const resumen = `IMDb: «${f.titulo}»${f.anio ? ` (${f.anio})` : ''} ${f.tipo_imdb}${f.generos.length ? ` · ${f.generos.join(', ')}` : ''} · ${f.imdb}`;
+  const resumen = `IMDb: «${f.titulo}»${f.anio ? ` (${f.anio})` : ''} ${f.tipo_imdb}${f.generos.length ? ` · ${f.generos.join(', ')}` : ''}${f.idioma_original ? ` · idioma original ${f.idioma_original.join(', ')}` : ''} · ${f.imdb}`;
   if (tipoNombre === 'serie' && tipo !== 'serie') {
     // Capítulos numerados que IMDb tiene como UNA obra («Stanley_Kubricks_Boxes1…5» = «Stanley Kubrick's Boxes»,
     // tvMovie documental de 2008): sigue siendo una serie de capítulos (así la ve el usuario), pero con los datos
@@ -638,7 +639,7 @@ function contrastarConImdb(tipoNombre, pesos, datos, indicios = []) {
     if (!r.seguro) return { pesos, datos, indicios: [...indicios, `${resumen} — dudoso, no cambia la serie`] };
     return { pesos, datos: { ...datos, imdb: f.imdb, imdb_tipo: f.tipo_imdb, titulo_imdb: f.titulo, anio: f.anio || datos.anio,
       generos: f.generos.length ? f.generos : undefined, minutos: f.minutos, nota_imdb: f.nota, directores: f.directores,
-      documental: r.documental || undefined }, indicios: [...indicios, `${resumen} — en IMDb es una obra; aquí, en capítulos`] };
+      idioma_original: f.idioma_original, documental: r.documental || undefined }, indicios: [...indicios, `${resumen} — en IMDb es una obra; aquí, en capítulos`] };
   }
   if (!r.seguro) {
     const otros = r.candidatos.slice(1, 4).map((c) => `${c.titulo}${c.anio ? ` (${c.anio})` : ''} ${c.tipo_imdb}`).join('; ');
@@ -652,6 +653,8 @@ function contrastarConImdb(tipoNombre, pesos, datos, indicios = []) {
     ...datos,
     titulo: f.titulo,
     titulo_original: f.titulo_original,
+    // Idioma original (Wikidata): para buscar por idioma; el de la COPIA va aparte (idiomas_audio/idiomas_subtitulos).
+    idioma_original: f.idioma_original,
     anio: f.anio || datos.anio,
     imdb: f.imdb,
     imdb_tipo: f.tipo_imdb,
@@ -675,7 +678,7 @@ function contrastarConImdb(tipoNombre, pesos, datos, indicios = []) {
  * `cat` = la clasificación (tipo de categoría, bandeja, confianza, candidatos, indicios, datos, conclusión).
  * `ficheros` (opcional) = solo esos ficheros de la carpeta (los sueltos de una carpeta contenedora).
  */
-export async function decidir(raizNodo, { docs = true, av = true, obraConocida = null, db = null, resolverIssn = null, vision = false } = {}) {
+export async function decidir(raizNodo, { docs = true, av = true, obraConocida = null, db = null, resolverIssn = null, vision = false, progreso = null } = {}) {
   const acciones = [];
   const clasificar = (a, cat) => acciones.push({ tipo: 'clasificar', ...a, cat });
   const dejar = (a) => acciones.push({ tipo: 'dejar', ...a });
@@ -1241,6 +1244,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
   descartablesSueltos(raizNodo, acciones);
   juntarPartesDeUnaObra(acciones);
   await notasDeRipeo(acciones);
+  await idiomasDeLasCopias(acciones, { progreso });
   const conDuplicados = await marcarDuplicados(acciones);
   return conDuplicados;
 }
@@ -1268,6 +1272,70 @@ async function notasDeRipeo(acciones) {
     a.notas = notas;
     a.cat = { ...a.cat, indicios: [...a.cat.indicios, ...notas.map((x) => `«${x.fichero}»: ${x.tipo === 'informativa' ? `información (${x.señales.join('; ')}) → a la guía` : `${x.señales.join('; ')} → se descarta`}`)] };
   }
+}
+
+/**
+ * IDIOMAS DE LA COPIA (usuario, 6-dic: aprende inglés, francés y alemán y quiere buscar por idioma): de cada unidad
+ * audiovisual se leen las pistas de hasta 2 de sus vídeos (solo cabeceras: `pistas-video`, ~0,1-0,5 s por fichero en
+ * red) y los subtítulos sueltos que dicen su idioma en el nombre («X.en.srt», «X.French.srt»). Queda en la guía como
+ * `datos.idiomas_audio` / `datos.idiomas_subtitulos` (ISO 639-1). Las pistas sin idioma («und») no dicen nada, y el
+ * AVI no guarda idioma de pista: entonces no se pone nada, que no es lo mismo que «no tiene».
+ */
+const TIPOS_CON_IDIOMAS = new Set(['pelicula', 'documental', 'serie', 'concierto', 'tutorial', 'curso-video']);
+const RE_SUBTITULO = /\.(srt|sub|idx|ass|ssa|vtt)$/i;
+const NOMBRES_IDIOMA = {
+  english: 'en', ingles: 'en', inglés: 'en', french: 'fr', francais: 'fr', français: 'fr', frances: 'fr', francés: 'fr',
+  german: 'de', deutsch: 'de', aleman: 'de', alemán: 'de', spanish: 'es', espanol: 'es', español: 'es', castellano: 'es',
+  italian: 'it', italiano: 'it', portuguese: 'pt', dutch: 'nl', russian: 'ru', japanese: 'ja', catalan: 'ca', català: 'ca',
+};
+
+/** Idioma de un subtítulo suelto por su nombre: el último segmento antes de la extensión («.en», «.fre», «.French»). */
+function idiomaDeSubtitulo(nombre) {
+  const partes = path.parse(nombre).name.split(/[._\s-]+/);
+  const ultimo = (partes[partes.length - 1] || '').toLowerCase();
+  if (NOMBRES_IDIOMA[ultimo]) return NOMBRES_IDIOMA[ultimo];
+  // Solo códigos de 2-3 letras que de verdad sean idioma (idiomaDePista devuelve el código tal cual si no lo conoce).
+  if (/^[a-z]{2,3}$/.test(ultimo)) {
+    const c = idiomaDePista(ultimo);
+    if (c && c.length === 2 && (ultimo.length === 3 || Object.values(NOMBRES_IDIOMA).includes(c))) return c;
+  }
+  return null;
+}
+
+/** Ficheros (ruta relativa a la unidad) de una carpeta, bajando unos niveles (temporadas, CD1/CD2). */
+async function ficherosDeUnidad(dir, rel = '', nivel = 0, acc = []) {
+  let entradas;
+  try { entradas = await fs.readdir(path.join(dir, rel), { withFileTypes: true }); } catch { return acc; }
+  entradas.sort((x, y) => x.name.localeCompare(y.name, 'es', { numeric: true }));
+  for (const e of entradas) {
+    const r = rel ? path.join(rel, e.name) : e.name;
+    if (e.isFile()) acc.push(r);
+    else if (e.isDirectory() && nivel < 3 && !e.name.startsWith('.')) await ficherosDeUnidad(dir, r, nivel + 1, acc);
+    if (acc.length > 2000) break;
+  }
+  return acc;
+}
+
+async function idiomasDeLasCopias(acciones, { progreso = null } = {}) {
+  const candidatas = acciones.filter((a) => a.tipo === 'clasificar' && TIPOS_CON_IDIOMAS.has(a.cat?.tipo));
+  const p = progreso?.(candidatas.length, 'Idiomas de las copias');
+  for (const a of candidatas) {
+    p?.paso(path.basename(a.abs));
+    const nombres = a.ficheros || await ficherosDeUnidad(a.abs);
+    const videos = nombres.filter((f) => esVideo(f) && !esMuestra(path.basename(f))).map((f) => path.join(a.abs, f));
+    const idiomas = (await idiomasDeVideos(videos, { max: 2 }).catch(() => null)) || { audio: [], subtitulos: [] };
+    for (const f of nombres.filter((x) => RE_SUBTITULO.test(x))) {
+      const i = idiomaDeSubtitulo(path.basename(f));
+      if (i && !idiomas.subtitulos.includes(i)) idiomas.subtitulos.push(i);
+    }
+    if (!idiomas.audio.length && !idiomas.subtitulos.length) continue;
+    const datos = { ...a.cat.datos };
+    if (idiomas.audio.length) datos.idiomas_audio = idiomas.audio;
+    if (idiomas.subtitulos.length) datos.idiomas_subtitulos = idiomas.subtitulos;
+    const texto = [idiomas.audio.length && `audio ${idiomas.audio.join(', ')}`, idiomas.subtitulos.length && `subtítulos ${idiomas.subtitulos.join(', ')}`].filter(Boolean).join(' · ');
+    a.cat = { ...a.cat, datos, indicios: [...a.cat.indicios, `idiomas de la copia: ${texto}`] };
+  }
+  p?.fin();
 }
 
 /**

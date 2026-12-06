@@ -76,6 +76,12 @@ function abrir() {
     stmts.persona = db.prepare('SELECT nombre FROM personas WHERE id = ?');
     stmts.serie = db.prepare('SELECT titulo, anio FROM titulos WHERE id = ?');
     stmts.meta = db.prepare('SELECT v FROM meta WHERE k = ?');
+    // Idioma original (Wikidata, scripts/imdb-idiomas.js): una imdb.db anterior no tiene la tabla y funciona igual.
+    try {
+      stmts.idiomas = db.prepare('SELECT idioma FROM idiomas_originales WHERE id = ?').pluck();
+    } catch {
+      stmts.idiomas = null;
+    }
   } catch (e) {
     console.warn(`   [imdb] no se pudo abrir ${ruta}: ${e.message}`);
     db = null;
@@ -116,6 +122,12 @@ function fichaDe(fila) {
     episodios: fila.episodios || undefined,
     directores: directores.length ? directores : undefined,
     adulto: fila.adulto ? true : undefined,
+    idioma_original: (() => {
+      // Un episodio casi nunca tiene el suyo en Wikidata: vale el de su serie.
+      let l = stmts.idiomas?.all(fila.id) || [];
+      if (!l.length && fila.padre) l = stmts.idiomas?.all(fila.padre) || [];
+      return l.length ? l : undefined;
+    })(),
     // Episodio documental: la serie a la que pertenece («Secret History», 9x4).
     ...(fila.tipo === 'tvEpisode' && fila.padre ? (() => {
       const serie = stmts.serie.get(fila.padre);

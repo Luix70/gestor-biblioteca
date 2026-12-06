@@ -5400,6 +5400,8 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
     Uso (desde el PC sobre una unidad del NAS todo son renombrados: instantáneo):
       node scripts/scout-censo.js "M:\"                          (antes: qué situaciones hay, solo lectura)
       node scripts/scout.js "M:\" --fichero "U:\Fichero\fichero.db"            (seco: informe + guion)
+      (el guion del seco de SCOUT vale 48 h: un --ejecutar con los mismos parámetros lo aplica sin volver a decidir,
+       comprobando antes que cada carpeta sigue como la vio el seco; las que cambiaron se saltan)
       node scripts/scout.js "M:\" --fichero "U:\Fichero\fichero.db" --ejecutar
       node scripts/scout.js --deshacer logs/scout/movimientos-<fecha>.jsonl [--ejecutar]
     Opciones: --max-unidades N, --ia (IA gratis: lo personal → _PERSONALES, lo ajeno o dudoso → _INDEFINIDOS),
@@ -5535,6 +5537,18 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
     —«Pilot», «The Beginning»…— casarían con cualquier película); para series descargadas está
     buscador-imdb·episodioDeSerie(serie, temporada, nº). Con año, «Título» casa con «Título: subtítulo» del mismo año.
     «Título: subtítulo» da carpeta «Título - subtítulo».
+    IDIOMAS (6-dic, para buscar por idioma — inglés, francés, alemán para aprender):
+      · IDIOMA ORIGINAL de la obra → guía `datos.idioma_original` (ISO 639-1, puede haber varios). IMDb no lo trae;
+        viene de Wikidata (P364 por id de IMDb):
+            node scripts/imdb-idiomas.js [--origen U:\_DUMPEDCATALOGS\Imdb] [--sin-descarga]
+        Una consulta a QLever (2 s) → copia U:\_DUMPEDCATALOGS\Imdb\wikidata-idioma-original.tsv → tabla
+        idiomas_originales de imdb.db (8 s, sin reconstruirla; etl-imdb.js la recarga de la copia si se reconstruye).
+        354.000 títulos. Un episodio toma el de su serie. Con varios idiomas es una PISTA (Wikidata trae errores:
+        «Capitalism: A Love Story» sale es, en, ru).
+      · IDIOMAS DE LA COPIA → guía `datos.idiomas_audio` / `datos.idiomas_subtitulos`: pistas del .mkv/.mp4 leyendo
+        solo cabeceras (utils/pistas-video.js, 0,1-0,5 s por fichero en red; hasta 2 vídeos por unidad) y subtítulos
+        sueltos con el idioma en el nombre («X.en.srt», «X.French.srt»). «und» (sin idioma) y el AVI no dicen nada:
+        entonces no se pone, que no es lo mismo que «no tiene». Es el dato fiable para «¿lo puedo ver en francés?».
     CAJÓN DE SASTRE = OTRA RAÍZ (5-dic, «M:\SIN CLASIFICAR»): una carpeta llamada «Sin clasificar», «Por clasificar»,
     «Varios», «Misc», «Otros», «Descargas», «Nueva carpeta», «Unsorted», «Temp», «Escritorio»… (con «_», «#» o números
     delante también) NUNCA es una unidad: se recorre como la raíz, a cualquier profundidad — cada fichero suelto se
