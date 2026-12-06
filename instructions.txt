@@ -5524,6 +5524,18 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
         eBooks/Biblioteca/Revistas/Comics) se clasifica como siempre; cualquier otra subcarpeta va ENTERA a
         _PERSONALES; un fichero suelto va a la biblioteca solo si es una publicación reconocida (ISBN en el nombre,
         número de revista por el nombre, obra del Fichero), si no a _PERSONALES (usuario, «M:\_COPY BACKUP»).
+    - Ajustes tras el segundo seco de M: (6-dic, noche):
+      · Un DISCO con su libreto (1-3 documentos, ≥ 70 % de los bytes en audio, sin vídeo) es música: con FLAC/APE/
+        .cue basta; sin esa huella, el documento tiene que parecer un libreto (booklet/libreto/inlay en el nombre,
+        carpeta Scans/Artwork/Covers, o el nº de catálogo del sello como «HMX2908164.pdf») y el audio sonar a
+        música. Un libro con su audio («Street Talk -1.pdf» + «Lesson N.mp3») sigue siendo un libro.
+      · Discografía: «Vivaldi, Antonio (1678-1741).COLLECTION.FLAC.APE» lo es (COLLECTION + formato de audio en el
+        nombre; el artista sin fechas ni etiquetas, y por su apellido); una CAJA de discos con nombre común
+        («Harmonia Mundi…/HM-Cent-01…20») viaja entera.
+      · SEMINARIO/congreso/workshop grabado (lo dice el nombre, el vídeo pesa ≥ 70 %): entero a clases grabadas
+        con sus PDF, no repartido entre _CINE, _SERIES y _EBOOKS.
+      · OBRA DE CONSULTA EN ARTÍCULOS (≥ 50 documentos, ≥ 90 % con nombre de código como «A0002320-001-000.pdf»):
+        entera a _EBOOKS/PreProceso, sin mirar el tamaño, no 2.800 «libros» sin título al Inbox.
     Seguridad: el seco guarda un guion (24 h) que --ejecutar aplica comprobando que cada carpeta sigue igual; cada
     unidad pasa por SCOUT/.scout-<n> con una nota de su destino (un corte se termina de colocar en la siguiente
     ejecución); diario logs/scout/movimientos-<fecha>.jsonl para --deshacer; las carpetas de origen que quedan

@@ -36,7 +36,7 @@ import { NOMBRE_GUIA, leerGuia } from './guia-ingesta.js';
 import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMuestra, agruparVideosSueltos } from './nombre-audiovisual.js';
 import { identificarAudiovisual } from './buscador-imdb.js';
 import { idiomasDeVideos, idiomaDePista } from './pistas-video.js';
-import { musicaOAudiolibro } from './musica-o-audiolibro.js';
+import { musicaOAudiolibro, esLibretoDeDisco } from './musica-o-audiolibro.js';
 import { clasificarPorNombre, datosDelNombre } from './revista-por-nombre.js';
 import { primeraParte, partesDe, multiparteIncompleto, RE_DESCARGA_INCOMPLETA, leerFichaImagen } from './scout-expandir.js';
 import { leerNota, RE_NOTA } from './nota-ripeo.js';
@@ -370,6 +370,61 @@ const dominaVideo = (n) => !esRaiz(n) && n.tot.video > 0 && n.tot.vbytes >= n.to
 // con su CD (1-3 documentos) no entra: sigue siendo un libro.
 const dominaAudio = (n) => !esRaiz(n) && n.tot.audio > 0 && n.tot.abytes >= n.tot.bytes * 0.9 && libDe(n.tot) >= 10;
 
+// Un DISCO de música con su libreto (segundo seco de M:, 6-dic: «Guillaume de Machaut - Songs from Le Voir Dit [FLAC]»,
+// «Erik Satie - 3 Gymnopedies… [mp3]» y 109 discos de la colección de Vivaldi, cada uno con su booklet.pdf, iban a
+// _EBOOKS/PreProceso como «1 documento»). Con ≥ 70 % de los bytes en audio, sin vídeo y 1-3 documentos, el documento
+// acompaña si el audio es MÚSICA: pistas sin pérdida o una hoja .cue de ripeo lo dicen solas; si no, se pregunta al
+// detector música/audiolibro. Un libro con su CD de ejercicios (audio hablado) sigue siendo un libro.
+const RE_RIPEO_MUSICAL = /\.(flac|ape|wv|cue)$/i;
+function tieneRipeoMusical(n, nivel = 0) {
+  if (n.ficheros.some((f) => RE_RIPEO_MUSICAL.test(f.n))) return true;
+  return nivel < 3 && n.hijos.some((h) => tieneRipeoMusical(h, nivel + 1));
+}
+async function esDiscoConLibreto(n) {
+  const t = n.tot;
+  // Umbral del 70 %: el libreto escaneado y las fotos de la carátula pesan («Erik Satie - 3 Gymnopedies…»: 172 MB de
+  // FLAC, 13 MB de booklet.pdf y 9 MB de escaneos = 88 %). Un disco ripeado a UNA imagen + .cue tiene una sola pista.
+  if (esRaiz(n) || t.video || !t.audio || libDe(t) === 0 || libDe(t) > 3 || t.abytes < t.bytes * 0.7) return false;
+  if (tieneRipeoMusical(n)) return true;
+  if (t.audio < 3) return false;
+  // Sin huella de ripeo, el documento tiene que PARECER un libreto (nombre, carpeta de escaneos o nº de catálogo):
+  // «Street_Talk/Street Talk -1.pdf» con sus «Lesson N.mp3» es un libro con su audio, no un disco.
+  const docsDe = (x, rel = '') => [
+    ...x.ficheros.filter((f) => f.clase === 'doc').map((f) => (rel ? `${rel}/${f.n}` : f.n)),
+    ...x.hijos.flatMap((h) => docsDe(h, rel ? `${rel}/${h.nombre}` : h.nombre)),
+  ];
+  if (!docsDe(n).every(esLibretoDeDisco)) return false;
+  const ma = await musicaOAudiolibro(n.abs, { rutaRel: n.rel }).catch(() => null);
+  return (ma?.probabilidades?.musica || 0) >= 0.6;
+}
+
+// SEMINARIO o congreso GRABADO con sus materiales («Paid_For_Life_System_Seminar_2009»: 38 vídeos de las sesiones y
+// 18 PDF de transcripciones y manuales; segundo seco de M: lo repartía en 36 unidades entre _CINE, _SERIES,
+// _DOCUMENTALES y _EBOOKS). Si el nombre lo dice y el vídeo pesa ≥ 70 %, es UNA unidad: entera a clases grabadas.
+const RE_SEMINARIO = /\b(seminar|seminario|seminaire|workshop|taller|webinar|masterclass|master\s+class|bootcamp|conference|congreso|jornadas|summit|cumbre)\b/i;
+const esSeminarioGrabado = (n) => !esRaiz(n) && RE_SEMINARIO.test(n.nombre.replace(/[._]/g, ' '))
+  && n.tot.video >= 3 && n.tot.vbytes >= n.tot.bytes * 0.7;
+
+// OBRA DE CONSULTA EN ARTÍCULOS («The Cambridge Encyclopedia of Life Sciences/…/pdf/A0002320-001-000.pdf» ×2.801,
+// con su índice a.htm…z.htm): miles de PDF con nombre de CÓDIGO, sin título. Por encima del límite de una unidad se
+// repartían uno a uno al Inbox como libros sueltos sin nombre. Con ≥ 50 documentos y ≥ 90 % de nombres-código (sin
+// tres letras seguidas), es una sola obra: entera a PreProceso, sin mirar el tamaño.
+const MIN_ARTICULOS = 50;
+function obraEnArticulos(n) {
+  let total = 0;
+  let codigos = 0;
+  const recorrer = (x) => {
+    for (const f of x.ficheros) {
+      if (f.clase !== 'doc') continue;
+      total++;
+      if (!/\p{L}{3}/u.test(path.parse(f.n).name)) codigos++;
+    }
+    for (const h of x.hijos) recorrer(h);
+  };
+  recorrer(n);
+  return !esRaiz(n) && total >= MIN_ARTICULOS && codigos >= total * 0.9 ? { total, codigos } : null;
+}
+
 // Subcarpetas que son PARTES de una misma cosa: temporadas, discos, módulos o lecciones numeradas. Una carpeta cuyas
 // subcarpetas son todas así es UNA unidad (la serie, el álbum, el curso), no varias.
 const RE_PARTE = /^(season|temporada|serie|s|cd|dis[ck]o?|disc|dvd|vol(umen|ume)?|m[oó]dulo|module|secci[oó]n|section|unit|unidad|parte?|chapter|ch|cap[ií]tulo|lesson|lecci[oó]n|semana|week|day|d[ií]a)[\s._-]*\d+|^\d{1,3}([\s._-]|$)/i;
@@ -545,6 +600,9 @@ async function incompletosDe(n) {
 }
 
 const RE_DISCOGRAFIA = /\b(discograf[ií]a|discography|complete\s+works|obra\s+completa|anthology|antolog[ií]a)\b/i;
+// Etiquetas de formato de audio en el nombre de una carpeta de música («FLAC.APE», «[320]», «MP3 256 kbps»).
+const RE_FORMATO_AUDIO_NOMBRE = /\b(flac|ape|wv|mp3|ogg|aac|m4a|lossless|cue|\d{3}\s*kbps|320|256|192)\b/i;
+const RE_FORMATO_AUDIO_NOMBRE_G = new RegExp(RE_FORMATO_AUDIO_NOMBRE.source, 'gi');
 const claveLetras = (s) => String(s || '').toLowerCase().normalize('NFD').replace(RE_DIACRITICOS, '').replace(/[^a-z0-9]+/g, '');
 
 /**
@@ -555,22 +613,36 @@ const claveLetras = (s) => String(s || '').toLowerCase().normalize('NFD').replac
  */
 async function esDiscografia(n) {
   if (esRaiz(n) || n.hijos.length < 2 || n.tot.audio < 10) return null;
-  const porNombre = RE_DISCOGRAFIA.test(n.nombre);
-  const artista = n.nombre.replace(RE_DISCOGRAFIA, '').replace(/[\s._-]+$|^[\s._-]+/g, '').trim();
-  const clave = claveLetras(artista);
-  if (!porNombre && clave.length < 5) return null;
+  // «Vivaldi, Antonio (1678-1741).COLLECTION.FLAC.APE» (segundo seco de M:, 6-dic): «COLLECTION» junto a un formato
+  // de audio dice discografía, y el artista se queda sin fechas, etiquetas de formato ni separadores del ripeo.
+  const porNombre = RE_DISCOGRAFIA.test(n.nombre)
+    || (/\b(collection|colecci[oó]n|box\s*set)\b/i.test(n.nombre.replace(/[._]/g, ' ')) && RE_FORMATO_AUDIO_NOMBRE.test(n.nombre.replace(/[._]/g, ' ')));
+  const artista = n.nombre.replace(RE_DISCOGRAFIA, '')
+    .replace(/\([^)]*\)|\[[^\]]*\]|\{[^}]*\}/g, ' ')
+    .replace(/[._]+/g, ' ')
+    .replace(RE_FORMATO_AUDIO_NOMBRE_G, ' ')
+    .replace(/\b(collection|colecci[oó]n|box\s*set)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/[\s,-]+$|^[\s,-]+/g, '')
+    .trim();
+  // «Apellido, Nombre»: las subcarpetas suelen nombrar solo el apellido («Haydn • Vivaldi - Cello concertos»).
+  const clave = claveLetras(/^[^,]{5,},/.test(artista) ? artista.split(',')[0] : artista);
+  // CAJA de discos («Harmonia Mundi Music of The Century/HM-Cent-01…20»): subcarpetas con un prefijo común, todas con
+  // audio. El nombre no es de un artista, pero es UNA obra: viaja entera.
+  const caja = n.hijos.every((h) => h.tot.audio > 0) && prefijoComun(n.hijos.map((h) => h.nombre)).length >= 5;
+  if (!porNombre && !caja && clave.length < 5) return null;
   const textoDe = (h) => {
     const nombres = [h.nombre, ...h.ficheros.slice(0, 3).map((f) => f.n)];
     for (const g of h.hijos) nombres.push(g.nombre, ...g.ficheros.slice(0, 2).map((f) => f.n));
     return claveLetras(nombres.join(' '));
   };
   const casan = clave.length >= 5 ? n.hijos.filter((h) => textoDe(h).includes(clave)).length : 0;
-  if (!porNombre && casan < n.hijos.length * 0.6) return null;
+  if (!porNombre && !caja && casan < n.hijos.length * 0.6) return null;
   const muestra = n.hijos.find((h) => h.tot.audio >= 3);
   if (!muestra) return null;
   const ma = await musicaOAudiolibro(muestra.abs, { rutaRel: muestra.rel });
   if ((ma.probabilidades?.musica || 0) < 0.5) return null;
-  return { artista: artista || n.nombre, casan, por: porNombre ? 'el nombre dice discografía' : `carpeta con el nombre del artista «${artista}»`, señales: ma.señales.slice(0, 3) };
+  return { artista: artista || n.nombre, casan, por: porNombre ? 'el nombre dice discografía' : caja && casan < n.hijos.length * 0.6 ? `caja de ${n.hijos.length} discos con nombre común` : `carpeta con el nombre del artista «${artista}»`, señales: ma.señales.slice(0, 3) };
 }
 
 /** Formatos de documento de poco provecho para la biblioteca (texto de procesador, sin maquetación de libro). */
@@ -783,7 +855,17 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     const lib = libDe(t);
 
     // ── Sin documentos: audiovisual, software, o nada que hacer ────────────────────────────────────────────
-    if (lib === 0 || (av && (dominaVideo(n) || dominaAudio(n)))) {
+    // Seminario grabado con sus materiales: entero, antes de que la mezcla documentos+vídeo lo reparta.
+    if (av && esSeminarioGrabado(n)) {
+      const titulo = n.nombre.replace(/\.part0*\d+$/i, '').replace(/[._]+/g, ' ').trim();
+      clasificar({ abs: n.abs, rel: n.rel, motivo: 'seminario grabado', n: t.video, bytes: t.bytes, muestra: muestraNombres(n, 6) },
+        clasificacion({ 'curso-video': 0.85, tutorial: 0.1, documental: 0.05 }, {
+          indicios: [`el nombre dice seminario/congreso`, `${t.video} vídeo(s) que pesan el ${Math.round((t.vbytes / t.bytes) * 100)} %`, `${lib} documento(s) de acompañamiento`],
+          datos: { titulo }, conclusion: `${titulo} (seminario grabado, ${t.video} vídeos y ${lib} documentos)` }));
+      return;
+    }
+    const discoConLibreto = av && lib > 0 && await esDiscoConLibreto(n);
+    if (lib === 0 || (av && (dominaVideo(n) || dominaAudio(n) || discoConLibreto))) {
       // Un PROGRAMA con sus recursos (seco de M:, 6-dic: «Sygic 13.2.2», un navegador GPS con Res/voices/<idioma>
       // en .ogg) iba por la rama audiovisual porque traía audio, y se repartía voz a voz por _INDEFINIDOS: un
       // programa troceado no sirve. Con ejecutables, sin vídeo y una carpeta típica de programa dentro, va ENTERO.
@@ -822,6 +904,14 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     if (!esRaiz(n) && await esLibroHtml(n.abs)) {
       clasificar({ abs: n.abs, rel: n.rel, motivo: 'libro en HTML', n: lib, bytes: t.bytes, muestra: muestraNombres(n) },
         clasificacion({ ebook: 1 }, { indicios: ['página de entrada + ≥10 páginas'], conclusion: 'libro en HTML', via: 'preproceso' }));
+      return;
+    }
+    const articulos = obraEnArticulos(n);
+    if (articulos) {
+      clasificar({ abs: n.abs, rel: n.rel, motivo: 'obra de consulta en artículos', n: articulos.total, bytes: t.bytes, muestra: muestraNombres(n, 6) },
+        clasificacion({ ebook: 0.9, revista: 0.1 }, {
+          indicios: [`${articulos.codigos} de ${articulos.total} documentos con nombre de código (artículos de una misma obra)`],
+          conclusion: `una obra en ${articulos.total} artículos: entera, no libro a libro`, via: 'preproceso' }));
       return;
     }
     if (!esRaiz(n) && !subs.length) {

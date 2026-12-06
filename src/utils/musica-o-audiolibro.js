@@ -30,6 +30,16 @@ const RE_GENERO_AUDIOLIBRO = /\b(audio\s*books?|audiolibros?|speech|spoken(\s*wo
 const RE_GENERO_MUSICA = /\b(rock|pop|jazz|blues|classical|cl[aá]sica|soundtrack|banda\s*sonora|electronic|electr[oó]nica|dance|house|techno|metal|punk|folk|country|reggae|hip[\s-]?hop|rap|r&b|soul|funk|disco|flamenco|salsa|tango|bolero|latin|world|new\s*age|ambient|indie|alternative|gospel|opera|[oó]pera|chanson|canci[oó]n|copla|rumba|ska|grunge|trance|instrumental|orchestral|piano|guitar)\b/i;
 const RE_NOMBRE_MUSICA = /\b(discograf[ií]a|discography|greatest\s+hits|grandes\s+[eé]xitos|best\s+of|lo\s+mejor\s+de|ost|soundtrack|banda\s+sonora|remaster(ed)?|deluxe(\s+edition)?|flac|ape|320\s*kbps|lossless|vinyl|vinilo|single|ep|lp)\b/i;
 const RE_NOMBRE_PODCAST = new RegExp('\\b(podcasts?|episodios?|episodes?|ep\\.?\\s*\\d{1,4}|programa\\s*\\d+|radio\\s*show|feed)\\b', 'i');
+// Libreto de un disco: por su nombre o por la carpeta de escaneos/carátulas donde está.
+const RE_LIBRETO = /(^|[\\/])(scans?|escaneos?|artwork|art|covers?|car[aá]tulas?|booklets?|libretos?|inlays?)[\\/]|booklet|libreto|inlay|liner\s*notes/i;
+// …o por llamarse como el NÚMERO DE CATÁLOGO del sello («HMX2908164.pdf», «CDH55455.pdf»): unas letras y 4+ cifras.
+const RE_NUMERO_CATALOGO = /^[a-z]{1,5}[\s_-]?\d{4,}([\s_-]?[a-z0-9]{1,3})?$/i;
+
+/** ¿Es el LIBRETO de un disco (y no el libro de un audiolibro o de un curso)? `ruta` = nombre o ruta relativa. */
+export function esLibretoDeDisco(ruta) {
+  const s = String(ruta || '');
+  return RE_LIBRETO.test(s) || RE_NUMERO_CATALOGO.test(path.parse(s).name);
+}
 const RE_FECHA_PISTA = new RegExp('(?<!\\d)(19|20)\\d{2}[-_.](0[1-9]|1[0-2])[-_.](0[1-9]|[12]\\d|3[01])(?!\\d)');
 const RE_GENERO_PODCAST = new RegExp('\\bpodcasts?\\b', 'i');
 // Lo que dice el .txt/.nfo que acompaña: la ficha de un audiolibro o la de un disco.
@@ -84,8 +94,12 @@ export async function musicaOAudiolibro(dir, { rutaRel = '', leerEtiquetas = tru
   if (ficheros.some((f) => /\.(rss|opml)$/i.test(f.n) || /^feed\.xml$/i.test(f.n))) sumar('podcast', 2, 'feed RSS/OPML al lado');
   const capitulos = audios.filter((f) => RE_PISTA_CAPITULO.test(f.n.replace(/[._]/g, ' '))).length;
   if (audios.length && capitulos >= audios.length / 2) sumar('audiolibro', 2, `${capitulos} pista(s) «Capítulo/Chapter/Parte»`);
-  const libroAlLado = ficheros.some((f) => /\.(pdf|epub|mobi|azw3?)$/i.test(f.n));
-  if (libroAlLado) sumar('audiolibro', 1, 'libro en PDF/EPUB al lado');
+  // El LIBRETO de un disco («Scans/booklet.pdf», «Artwork/CDH55455.pdf», «digibooklet.pdf») no es el libro de un
+  // audiolibro: lo dicen su nombre o la carpeta de escaneos donde está (segundo seco de M:, 6-dic: Satie, Couperin).
+  const esLibreto = (f) => esLibretoDeDisco(f.rel || f.n);
+  const libros = ficheros.filter((f) => /\.(pdf|epub|mobi|azw3?)$/i.test(f.n));
+  if (libros.length && libros.every(esLibreto)) sumar('musica', 1, 'libreto del disco en PDF');
+  else if (libros.length) sumar('audiolibro', 1, 'libro en PDF/EPUB al lado');
   // ── Textos acompañantes (.txt/.nfo): la ficha de un audiolibro («Narrador: …», sinopsis, capítulos) o la de un disco
   //    (lista de pistas, «ripped with EAC», sello). Se leen los dos primeros, 8 KB de cada uno.
   for (const t of ficheros.filter((x) => /\.(txt|nfo)$/i.test(x.n)).slice(0, 2)) {
