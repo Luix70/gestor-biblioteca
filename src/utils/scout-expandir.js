@@ -132,6 +132,88 @@ async function listarFicheros(archivo, { rarMulti = false } = {}) {
   return todas.filter((e) => !e.endsWith('/') && !dirs.has(e));
 }
 
+/**
+ * LISTADO CON TAMAÑOS de un comprimido, sin extraer nada (usuario, 6-dic: «¿es necesario abrir todo un comprimido
+ * para saber si es software?» — no: su índice lo dice). Cuesta poco: un ZIP o un 7z guardan el índice al final, una
+ * ISO al principio, un RAR una cabecera por fichero (en uno por volúmenes se leen las de cada parte).
+ *   rar (cualquiera)  → PC: «UnRAR l» · NAS: «lsar -j» (JSON)
+ *   el resto          → bsdtar -tv (en Windows, System32\tar.exe)
+ * Los PARTIDOS («.7z.001») no se pueden listar sin juntar las partes (el índice del 7z está al final del todo):
+ * devuelve null y quien llama decide.
+ * @returns {Promise<{ entradas: {ruta:string, bytes:number}[], por:string } | null>}  Lanza si no se puede leer.
+ */
+export async function listarConTamanos(dir, nombre, hermanos = [nombre]) {
+  const p = primeraParte(nombre, hermanos);
+  if (!p || p.partido) return null;
+  const archivo = path.join(dir, nombre);
+  const opciones = { maxBuffer: 256 << 20, timeout: 600000 };
+  let entradas = [];
+  let por;
+  if (p.tipo === 'rar' && (await unrar())) {
+    // «UnRAR l»: las columnas salen traducidas («Tamaño», «Nombre»), así que se reconoce la FORMA de la línea:
+    // atributos (7 caracteres) · tamaño · fecha AAAA-MM-DD · hora · nombre. Una carpeta lleva «D» en los atributos.
+    const { stdout } = await execFileP(await unrar(), ['l', '-p-', archivo], opciones);
+    const re = /^\s*(\S{7,})\s+(\d+)\s+\d{4}-\d\d-\d\d\s+\d\d:\d\d\s+(.+?)\s*$/;
+    for (const linea of stdout.split(/\r?\n/)) {
+      const m = linea.match(re);
+      if (m && !m[1].includes('D')) entradas.push({ ruta: m[3], bytes: Number(m[2]) });
+    }
+    por = 'unrar';
+  } else if (p.tipo === 'rar' && process.platform !== 'win32') {
+    const { stdout } = await execFileP('lsar', ['-j', archivo], opciones);
+    for (const e of JSON.parse(stdout).lsarContents || []) {
+      if (!e.XADIsDirectory) entradas.push({ ruta: e.XADFileName, bytes: Number(e.XADFileSize) || 0 });
+    }
+    por = 'lsar';
+  } else {
+    // bsdtar -tv: «-rw-r--r--  0 0  0   12345 dic. 06 11:45 ruta/fichero» (el mes, en el idioma del sistema).
+    const { stdout } = await execFileP(TAR_LECTOR, ['-tvf', path.basename(archivo)], { ...opciones, cwd: dir });
+    const re = /^([-dlbcps])[-rwxsStT]{9}\S*\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\d+\s+\S+\s(.+)$/;
+    for (const linea of stdout.split(/\r?\n/)) {
+      const m = linea.match(re);
+      if (m && m[1] === '-') entradas.push({ ruta: m[3], bytes: Number(m[2]) });
+    }
+    por = 'bsdtar';
+  }
+  // En un RAR por volúmenes, un fichero partido entre dos volúmenes sale en los dos: una vez, con su tamaño mayor.
+  const unicas = new Map();
+  for (const e of entradas) {
+    const clave = e.ruta.replace(/\\/g, '/');
+    if (!unicas.has(clave) || unicas.get(clave).bytes < e.bytes) unicas.set(clave, { ruta: clave, bytes: e.bytes });
+  }
+  return { entradas: [...unicas.values()], por };
+}
+
+/**
+ * Extrae SOLO las `rutas` indicadas de un comprimido a `destino` (los documentos de un comprimido mixto). Devuelve
+ * cuántas están después en `destino`. El comprimido no se toca.
+ */
+export async function extraerEntradas(dir, nombre, rutas, destino) {
+  const p = primeraParte(nombre, [nombre]);
+  await fs.mkdir(destino, { recursive: true });
+  const lista = path.join(destino, `.scout-lista-${process.pid}.txt`);
+  const largo = { maxBuffer: 64 << 20, timeout: 12 * 3600 * 1000 };
+  const archivo = path.join(dir, nombre);
+  try {
+    if (p?.tipo === 'rar' && (await unrar())) {
+      // UnRAR: «@lista» con las rutas tal como las guarda el RAR (con «\» en Windows).
+      await fs.writeFile(lista, rutas.map((r) => r.replace(/\//g, '\\')).join('\r\n') + '\r\n', 'utf8');
+      await execFileP(await unrar(), ['x', '-p-', '-o-', '-inul', '-y', '-scfl', archivo, `@${lista}`, destino + path.sep], largo);
+    } else if (p?.tipo === 'rar' && process.platform !== 'win32') {
+      // unar acepta las rutas como argumentos.
+      await execFileP('unar', ['-force-overwrite', '-no-directory', '-output-directory', destino, archivo, ...rutas], largo);
+    } else {
+      await fs.writeFile(lista, rutas.join('\n') + '\n', 'utf8');
+      await execFileP(TAR_LECTOR, ['-xf', path.basename(archivo), '-C', destino, '-T', lista], { ...largo, cwd: dir });
+    }
+  } finally {
+    await fs.rm(lista, { force: true });
+  }
+  let n = 0;
+  for (const r of rutas) if (await fs.stat(path.join(destino, ...r.split('/'))).catch(() => null)) n++;
+  return n;
+}
+
 /** Extrae `archivo` dentro de `dir` (vacío). */
 async function extraerEn(archivo, dir, { rarMulti = false } = {}) {
   const largo = { maxBuffer: 64 << 20, timeout: 12 * 3600 * 1000 };

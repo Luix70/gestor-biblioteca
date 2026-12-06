@@ -115,7 +115,7 @@ const MAX_BYTES_UNIDAD = (Number(process.env.SCOUT_MAX_GB_UNIDAD) || 30) * 1024 
 // ═══ 1. RECORRIDO ═══════════════════════════════════════════════════════════════════════════════════════════
 
 /** Clase de un fichero por su nombre: doc | comprimido | video | audio | audiolibro | imagen | software | otro. */
-function claseDe(nombre) {
+export function claseDe(nombre) {
   if (EXT_AUDIOLIBRO.test(nombre)) return 'audiolibro';
   if (formatoDocumento(nombre) || EXT_DOC_EXTRA.test(nombre)) return 'doc';
   if (/\.(cbz|cbr|cb7)$/i.test(nombre)) return 'doc';
@@ -158,8 +158,17 @@ export async function detalleComprimido(ruta, { sinFicha = false, todosLosDocs =
       entradas = stdout.split(/\r?\n/).filter(Boolean);
     } catch (e2) { error = String(e2.stderr || e2.message || e1.message || 'ilegible').split('\n')[0].slice(0, 160); }
   }
+  if (!entradas) return { ...detalleDeListado([]), error };
+  return { ...detalleDeListado(entradas, { todosLosDocs }), error };
+}
+
+/**
+ * Lo que dice un LISTADO (rutas internas; las que acaban en «/» son carpetas) sin abrir el comprimido. Lo comparten
+ * `detalleComprimido` y la preparación de unidades (utils/preparar-unidad.js·decidirApertura), para que SCOUT y la
+ * avanzadilla lean igual un mismo comprimido. `dvd` e `instalador` se devuelven aparte porque mandan sobre lo demás.
+ */
+export function detalleDeListado(entradas, { todosLosDocs = false } = {}) {
   const cuenta = { doc: 0, video: 0, audio: 0, software: 0, imagen: 0, comprimido: 0, otro: 0 };
-  if (!entradas) return { clase: 'dudoso', entradas: 0, cuenta, anidados: 0, ejemplos: [], error };
   const ficheros = entradas.filter((x) => !x.endsWith('/'));
   for (const f of ficheros) {
     const c = claseDe(f);
@@ -188,7 +197,8 @@ export async function detalleComprimido(ruta, { sinFicha = false, todosLosDocs =
   // `docs` = las entradas que son documentos (hasta 500): con ellas se reconoce lo que hay dentro sin abrirlo
   // («1401.pdf … 1412.pdf» = una anualidad de revista).
   const docs = ficheros.filter((x) => /^(doc|audiolibro)$/.test(claseDe(x))).slice(0, todosLosDocs ? Infinity : 500);
-  return { clase, entradas: ficheros.length, cuenta, anidados: cuenta.comprimido, ejemplos: ficheros.slice(0, 5), docs, error };
+  return { clase, entradas: ficheros.length, cuenta, anidados: cuenta.comprimido, ejemplos: ficheros.slice(0, 5), docs,
+    dvd: esDvd, instalador: deInstalacion };
 }
 
 /**

@@ -39,6 +39,9 @@
       `scout·contrastarConImdb`). Probado con un volcado de juguete: FDR → documental 92 %, The Godfather → película.
 - [x] `imdb.db` construido en el PC (5-dic, 770 MB, 2,89 M títulos, 6,8 min): `Fichero\imdb.db`. Solo hace falta
       copiarlo al Fichero del NAS si SCOUT llega a correr allí. Rehacerlo con volcados nuevos: `--desde-cero`.
+- [ ] Comprimidos de M: con MÍNIMA ACCIÓN (6-dic, `preparar-unidad` lista y decide por peso; ficha `.scout.json`; pendientes
+      PC↔NAS con `--lista`): DESPUÉS de ejecutar la clasificación de SCOUT sin descomprimir. Seco primero (dice los GB), luego
+      en el NAS, y lo que quede en `pendientes-nas-*.txt`, desde el PC.
 - [x] Idioma original (Wikidata P364 → `imdb.db`, `scripts/imdb-idiomas.js`) e idiomas de la copia (pistas mkv/mp4 +
       .srt con idioma, `utils/pistas-video.js`) en la guía de SCOUT (6-dic). Copiar imdb.db al NAS solo si SCOUT corre allí.
 - [ ] El censo de M: en marcha se lanzó con el código v1: repetirlo con el actual para la sección de decisiones.

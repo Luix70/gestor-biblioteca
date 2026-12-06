@@ -270,7 +270,7 @@ async function expandirTodo(raiz) {
   console.log(`\n${EJECUTAR ? '⚙️  EXPANSIÓN' : '🔍 SECO de la expansión (no se abre ni se borra nada)'} · «${raiz}»\n`);
   const diario = path.join(RAIZ_APP, 'logs', 'scout', `expansiones-${sello.replace(/[: ]/g, '-')}.jsonl`);
   const { totales } = await expandirArbol(raiz, { ejecutar: EJECUTAR, diario: EJECUTAR ? diario : null });
-  console.log(`\n✅ Expandidos ${totales.expandidos} (${totales.ficheros} ficheros) · a _INCOMPLETOS ${totales.incompletos} · con error ${totales.fallidos} · no se abren ${totales.dejados}`);
+  console.log(`\n✅ Expandidos ${totales.expandidos} (${totales.ficheros} ficheros) · mixtos ${totales.documentos} (${totales.docs_extraidos} documentos sacados) · a _INCOMPLETOS ${totales.incompletos} · con error ${totales.fallidos} · se quedan cerrados ${totales.dejados}`);
   if (EJECUTAR) console.log(`   Diario: ${diario}\n   Ahora: node scripts/scout.js "${raiz}"   (seco de la clasificación)`);
 }
 

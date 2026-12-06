@@ -5,11 +5,17 @@
  * EN EL NAS, donde están los discos: sin red de por medio) y `scripts/scout.js --expandir` (desde el PC).
  *
  * Reglas (del usuario):
- *   · ZIP, RAR, 7z, tar… (también por volúmenes «.part01.rar», «X Part1.RAR», «.r00», y partidos «.7z.001»): se
- *     abren SIEMPRE, cada uno en una carpeta con su mismo nombre, recursivamente; comprobado lo extraído, el comprimido
- *     SE BORRA (no se quieren duplicados comprimido/descomprimido). Instaladores y cómics (solo imágenes) no se abren.
- *     Incompletos → _INCOMPLETOS/<base>/. Lo que no se pudo abrir se queda intacto y se lista (en el NAS no hay UnRAR:
- *     algún RAR moderno o con filtros necesitará una pasada desde el PC).
+ *   · ZIP, RAR, 7z, tar… (también por volúmenes «.part01.rar», «X Part1.RAR», «.r00»): MÍNIMA ACCIÓN (6-dic) — se
+ *     LISTA cada uno (nombres y tamaños, sin descomprimir) y se decide por el peso de lo que trae (`decidirApertura`):
+ *       de biblioteca (documentos ≥ 40 % de los bytes) → se abre en una carpeta con su nombre, recursivamente, y
+ *         comprobado lo extraído SE BORRA (no se quieren duplicados comprimido/descomprimido);
+ *       mixto (≥ 5 documentos o ≥ 20 MB de ellos, pero minoría) → se sacan SOLO los documentos a «X/» y el
+ *         comprimido se conserva con ellos;
+ *       instalador, DVD, vídeo, música, láminas, código → intacto.
+ *     La decisión queda en una ficha «X.zip.scout.json» (SCOUT la lee en vez de volver a listar; otra pasada no lo
+ *     repite). Incompletos → _INCOMPLETOS/<base>/. Lo que este equipo no pudo listar o abrir va a una lista de
+ *     PENDIENTES para el otro (`--lista`): el NAS no tiene UnRAR (RAR modernos) y al tar de Windows le faltan códecs
+ *     que el bsdtar del NAS trae. Partidos «.7z.001»: no se listan sin juntarlos → pendientes.
  *   · IMÁGENES DE DISCO (.iso .nrg .img .mdf .bin .dmg…): se CONSERVAN siempre — pueden ser unidades complejas que se
  *     usan montándolas (un programa, una copia de un DVD). Se leen para inspección:
  *       1. SIEMPRE una ficha junto a la imagen, «X.iso.scout.json»: el listado, la cuenta por tipos y lo que parece
@@ -25,8 +31,9 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { progreso } from './progreso-cli.js';
 import { buscarComprimidos, expandirComprimido, multiparteIncompleto, moverAIncompletos, primeraParte, RE_ERROR_INCOMPLETO,
-  leerFichaImagen, SUFIJO_FICHA, VERSION_FICHA } from './scout-expandir.js';
-import { detalleComprimido } from './scout.js';
+  leerFichaImagen, SUFIJO_FICHA, VERSION_FICHA, listarConTamanos, extraerEntradas } from './scout-expandir.js';
+import { detalleComprimido, detalleDeListado, claseDe } from './scout.js';
+import { destinoLibre } from './mover-arbol.js';
 
 const execFileP = promisify(execFile);
 const GB = (b) => `${(b / 1024 ** 3).toFixed(b >= 10 * 1024 ** 3 ? 0 : 1)} GB`;
@@ -41,71 +48,234 @@ export const RE_IMAGEN_DISCO = /\.(iso|nrg|img|mdf|bin|dmg|udf|cdi|b5i|isz|vcd)$
 export const MARCA_PREPARADA = '.scout-preparado.json';
 
 // ═══ 1. COMPRIMIDOS ═════════════════════════════════════════════════════════════════════════════════════════
+//
+// PRINCIPIO DE MÍNIMA ACCIÓN (usuario, 6-dic): primero se LISTA cada comprimido (su índice: nombres y tamaños, sin
+// descomprimir) y solo se abre lo que el listado dice que es de BIBLIOTECA. La primera versión abría a ciegas: de los
+// 66 primeros comprimidos de M:, unos 40 eran software (plantillas web, wordpress, cracks, actualizaciones de
+// Cinema 4D) y se descomprimían gigas por la red para nada.
+
+const MB = 1024 ** 2;
+/** Proporción de bytes en documentos a partir de la cual un comprimido es «de biblioteca» y se abre entero. */
+const UMBRAL_DOCS_ABRIR = 0.4;
+/** Un comprimido que no llega pero trae al menos esto en documentos es MIXTO: se sacan solo los documentos. */
+const MIXTO_MIN_DOCS = 5;
+const MIXTO_MIN_BYTES = 20 * MB;
 
 /**
- * Abre todos los comprimidos bajo `raiz` (hasta 8 vueltas: lo que sale de uno puede traer otros). En seco solo
- * lista. Escribe cada resultado en `diario` (JSONL). Devuelve los totales y la lista de los que fallaron.
+ * ¿Qué hacer con un comprimido, a la vista de su listado con tamaños? Pura (sin disco).
+ *   abrir       → se expande entero (y se borra tras comprobarlo): documentos ≥ 40 % de los bytes, o casi todo
+ *                 son otros comprimidos (hay que mirar dentro)
+ *   documentos  → MIXTO: se sacan solo los documentos y el comprimido se conserva a su lado
+ *   dejar       → intacto: instalador, DVD, vídeo, música, láminas (cómic), código, vacío
+ * @param {{ruta:string, bytes:number}[]} entradas
+ * @returns {{ accion:'abrir'|'documentos'|'dejar', motivo:string, docs:string[], detalle:object }}
  */
-export async function expandirArbol(raiz, { ejecutar = false, diario = null, log = console.log } = {}) {
-  // No se abren los instaladores (software intacto) ni los comprimidos de solo imágenes (cómics).
-  const quedarse = async (ruta) => {
-    const d = await detalleComprimido(ruta).catch(() => null);
-    if (d?.clase === 'software') return 'software (se conserva intacto)';
-    if (d?.clase === 'imagenes') return 'solo imágenes (cómic: lo renombra el vigilante a .cbz)';
-    return null;
-  };
-  if (diario) await fs.mkdir(path.dirname(diario), { recursive: true });
-  const totales = { expandidos: 0, ficheros: 0, incompletos: 0, fallidos: 0, dejados: 0 };
-  const fallidos = [];
-  for (let vuelta = 1; vuelta <= 8; vuelta++) {
-    const p0 = progreso(0, `Buscando comprimidos (vuelta ${vuelta})`);
-    const { aExpandir, dejados } = await buscarComprimidos(raiz, { excluir, quedarse, alPasar: (d) => p0.paso(path.relative(raiz, d)) });
-    p0.fin();
-    if (vuelta === 1) {
-      totales.dejados = dejados.length;
-      for (const d of dejados.slice(0, 20)) log(`   ✋ ${path.relative(raiz, path.join(d.dir, d.nombre))} — ${d.motivo}`);
-    }
-    // Los que ya fallaron en una vuelta anterior no se reintentan en esta.
-    const pendientes = aExpandir.filter((c) => !fallidos.some((f) => f.dir === c.dir && f.nombre === c.nombre));
-    if (!pendientes.length) break;
-    const bytes = pendientes.reduce((s, c) => s + c.bytes, 0);
-    log(`   Vuelta ${vuelta}: ${pendientes.length} comprimido(s), ${GB(bytes)}`);
-    if (!ejecutar) {
-      for (const c of pendientes.slice(0, 40)) {
-        const inc = await multiparteIncompleto(c.dir, c.partes);
-        log(`   ${inc ? '⚠️ ' : '📦'} ${path.relative(raiz, path.join(c.dir, c.nombre))}${c.partes.length > 1 ? ` (+${c.partes.length - 1} parte(s))` : ''} · ${GB(c.bytes)}${inc ? ` → _INCOMPLETOS: ${inc}` : ''}`);
-      }
-      if (pendientes.length > 40) log(`   … y ${pendientes.length - 40} más`);
-      log('   (Seco: lo que salga de estos comprimidos se verá al expandir.)');
-      break;
-    }
-    const p = progreso(pendientes.length, `Expandiendo (vuelta ${vuelta})`);
-    for (const c of pendientes) {
-      p.paso(c.nombre);
-      const base = primeraParte(c.nombre, c.partes)?.base || c.nombre;
-      const inc = await multiparteIncompleto(c.dir, c.partes);
-      let r;
-      if (inc) r = { ok: false, motivo: inc, incompleto: true };
-      else {
-        const hermanos = await fs.readdir(c.dir).catch(() => c.partes);
-        r = await expandirComprimido(c.dir, c.nombre, hermanos);
-        if (!r.ok && c.partes.length > 1 && RE_ERROR_INCOMPLETO.test(r.motivo)) r.incompleto = true;
-      }
-      if (r.ok) { totales.expandidos++; totales.ficheros += r.ficheros; }
-      else if (r.incompleto) {
-        r.destino = await moverAIncompletos(raiz, c.dir, c.partes, base, r.motivo).catch((e) => { r.motivo += ` · no se pudo apartar: ${e.message}`; return null; });
-        totales.incompletos++;
-        p.nota(`   ⚠️  incompleto: ${path.relative(raiz, path.join(c.dir, c.nombre))} — ${r.motivo}`);
-      } else {
-        totales.fallidos++;
-        fallidos.push({ dir: c.dir, nombre: c.nombre, motivo: r.motivo });
-        p.nota(`   ❌ ${path.relative(raiz, path.join(c.dir, c.nombre))} — ${r.motivo}`);
-      }
-      if (diario) await fs.appendFile(diario, JSON.stringify({ fecha: new Date(), dir: c.dir, comprimido: c.nombre, partes: c.partes, ...r }) + '\n');
-    }
-    p.fin();
+export function decidirApertura(entradas) {
+  const detalle = detalleDeListado(entradas.map((e) => e.ruta), { todosLosDocs: true });
+  const bytes = { doc: 0, comprimido: 0, total: 0 };
+  const porClase = {};
+  for (const e of entradas) {
+    const c = claseDe(e.ruta);
+    const clase = c === 'audiolibro' ? 'doc' : c;
+    porClase[clase] = (porClase[clase] || 0) + e.bytes;
+    if (clase === 'doc') bytes.doc += e.bytes;
+    if (clase === 'comprimido') bytes.comprimido += e.bytes;
+    bytes.total += e.bytes;
   }
-  return { totales, fallidos };
+  const docs = detalle.docs || [];
+  const pct = (b) => (bytes.total ? Math.round((100 * b) / bytes.total) : 0);
+  const res = (accion, motivo) => ({ accion, motivo, docs: accion === 'dejar' ? [] : docs, detalle: { ...detalle, bytes: porClase } });
+
+  if (!entradas.length) return res('dejar', 'vacío');
+  if (detalle.dvd) return res('dejar', 'DVD/BD de vídeo');
+  // Un instalador se conserva intacto salvo que sea, en realidad, un CD de libros con su visor (casi todo documentos).
+  if (detalle.instalador && bytes.doc < bytes.total * 0.8) return res('dejar', 'software (instalador)');
+  if (detalle.clase === 'imagenes' && !bytes.doc) return res('dejar', 'solo imágenes (cómic o láminas: lo resuelve el vigilante)');
+  if (bytes.doc && bytes.doc >= bytes.total * UMBRAL_DOCS_ABRIR) return res('abrir', `documentos (${pct(bytes.doc)} %)`);
+  if (bytes.comprimido >= bytes.total * 0.5) return res('abrir', `trae otros comprimidos (${pct(bytes.comprimido)} %)`);
+  if (docs.length >= MIXTO_MIN_DOCS || bytes.doc >= MIXTO_MIN_BYTES) {
+    return res('documentos', `mixto: ${docs.length} documento(s), ${pct(bytes.doc)} % de los bytes`);
+  }
+  // Lo que domina por bytes da el motivo.
+  const dominante = Object.entries(porClase).sort((a, b) => b[1] - a[1])[0]?.[0] || 'otro';
+  const nombres = { software: 'software', video: 'vídeo', audio: 'audio (música o audiolibro: lo decide SCOUT)', imagen: 'imágenes', otro: 'código/otros ficheros', doc: 'pocos documentos' };
+  return res('dejar', nombres[dominante] || dominante);
+}
+
+/** Ficha del comprimido junto a su primera parte («X.zip.scout.json»): SCOUT la lee en vez de volver a listarlo. */
+async function escribirFicha(dir, nombre, decision, extra = {}) {
+  const st = await fs.stat(path.join(dir, nombre)).catch(() => null);
+  if (!st) return;
+  const ficha = { version: VERSION_FICHA, comprimido: nombre, bytes: st.size, mtime: st.mtimeMs, fecha: new Date().toISOString(),
+    decision: decision.accion, motivo: decision.motivo, detalle: decision.detalle, ...extra };
+  await fs.writeFile(path.join(dir, nombre + SUFIJO_FICHA), JSON.stringify(ficha, null, 2), 'utf8').catch(() => {});
+}
+
+/** Ruta relativa a la raíz con «/» (sirve igual en el PC, «M:\…», y en el NAS, «/discos/…»). */
+const relativa = (raiz, abs) => path.relative(raiz, abs).split(path.sep).join('/');
+
+/**
+ * Lee una lista de comprimidos a tratar (`--lista`): una ruta RELATIVA a la raíz por línea (la de su primera parte);
+ * «#» comenta. La escriben las pasadas anteriores como «pendientes-<equipo>-*.txt».
+ */
+export async function leerLista(rutaLista) {
+  const texto = await fs.readFile(rutaLista, 'utf8');
+  return new Set(texto.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#')));
+}
+
+/**
+ * Abre bajo `raiz` lo que merece abrirse. En seco solo lista y decide (y dice cuánto habría que descomprimir).
+ *   1. Recorrido: los comprimidos (sin los que ya tienen ficha al día: decididos en otra pasada).
+ *   2. Listado + decisión de cada uno (lo barato).
+ *   3. Ejecución, de menor a mayor: abrir / sacar documentos; lo que sale se vuelve a mirar (hasta 8 vueltas, solo
+ *      dentro de lo que salió, sin recorrer otra vez todo el disco).
+ * `lista` (Set de rutas relativas) restringe la primera vuelta a esos comprimidos. Lo que no se pudo listar o abrir
+ * con las herramientas de ESTE equipo va a `pendientes` (para el otro: el NAS no tiene UnRAR; al tar de Windows le
+ * faltan códecs que el bsdtar del NAS sí trae).
+ */
+export async function expandirArbol(raiz, { ejecutar = false, diario = null, lista = null, log = console.log, alAvanzar = () => {} } = {}) {
+  raiz = path.resolve(raiz);
+  if (diario) await fs.mkdir(path.dirname(diario), { recursive: true });
+  const anotar = async (obj) => { if (diario) await fs.appendFile(diario, JSON.stringify({ fecha: new Date(), ...obj }) + '\n'); };
+  const totales = { listados: 0, abrir: 0, documentos: 0, dejados: 0, ya_decididos: 0, sin_listar: 0, partidos: 0,
+    expandidos: 0, ficheros: 0, docs_extraidos: 0, incompletos: 0, fallidos: 0, gb_a_descomprimir: 0 };
+  const motivos = {};            // motivo de «dejar» → { n, bytes }
+  const pendientes = [];         // { rel, motivo } para el otro equipo
+  const fallidos = [];
+  const ejemplosAbrir = [];
+
+  let raices = [raiz];
+  for (let vuelta = 1; vuelta <= 8 && raices.length; vuelta++) {
+    // 1. Recorrido (en la vuelta 1, todo; después, solo lo que salió en la anterior).
+    const p0 = progreso(0, `Buscando comprimidos (vuelta ${vuelta})`);
+    let candidatos = [];
+    for (const r of raices) {
+      const st = await fs.stat(r).catch(() => null);
+      if (!st) continue;
+      if (st.isDirectory()) {
+        const { aExpandir } = await buscarComprimidos(r, { excluir: r === raiz ? excluir : () => false, alPasar: (d) => p0.paso(path.relative(raiz, d)) });
+        candidatos.push(...aExpandir);
+      } else if (primeraParte(path.basename(r), [path.basename(r)])) {
+        candidatos.push({ dir: path.dirname(r), nombre: path.basename(r), partes: [path.basename(r)], bytes: st.size });
+      }
+    }
+    p0.fin();
+    if (vuelta === 1 && lista) candidatos = candidatos.filter((c) => lista.has(relativa(raiz, path.join(c.dir, c.nombre))));
+    if (!candidatos.length) break;
+
+    // 2. Listar y decidir.
+    const decididos = [];
+    const p1 = progreso(candidatos.length, `Listando y decidiendo (vuelta ${vuelta})`);
+    for (const c of candidatos) {
+      p1.paso(c.nombre);
+      const rutaPrimera = path.join(c.dir, c.nombre);
+      const rel = relativa(raiz, rutaPrimera);
+      if (await leerFichaImagen(rutaPrimera)) { totales.ya_decididos++; continue; }   // decidido en otra pasada
+      const incompleto = await multiparteIncompleto(c.dir, c.partes);
+      if (incompleto) {
+        totales.incompletos++;
+        decididos.push({ ...c, decision: { accion: 'incompleto', motivo: incompleto } });
+        continue;
+      }
+      let listado;
+      try {
+        listado = await listarConTamanos(c.dir, c.nombre, c.partes);
+      } catch (e) {
+        const motivo = `no se pudo listar: ${String(e.stderr || e.message).split('\n').find((l) => l.trim()) || 'error'}`.slice(0, 200);
+        totales.sin_listar++;
+        if (RE_ERROR_INCOMPLETO.test(motivo) && c.partes.length > 1) {
+          totales.incompletos++;
+          decididos.push({ ...c, decision: { accion: 'incompleto', motivo } });
+        } else pendientes.push({ rel, motivo });
+        await anotar({ comprimido: rel, decision: 'sin-listar', motivo });
+        continue;
+      }
+      if (!listado) {   // partido («.7z.001»): no se lista sin juntarlo
+        totales.partidos++;
+        pendientes.push({ rel, motivo: 'partido en .001/.002…: hay que juntarlo para mirarlo' });
+        continue;
+      }
+      totales.listados++;
+      const decision = decidirApertura(listado.entradas);
+      const bytesDentro = listado.entradas.reduce((s, e) => s + e.bytes, 0);
+      decididos.push({ ...c, decision, bytesDentro });
+      if (decision.accion === 'dejar') {
+        totales.dejados++;
+        const m = (motivos[decision.motivo] ||= { n: 0, bytes: 0 });
+        m.n++; m.bytes += c.bytes;
+        if (ejecutar) await escribirFicha(c.dir, c.nombre, decision);
+        await anotar({ comprimido: rel, decision: 'dejar', motivo: decision.motivo });
+      } else {
+        totales[decision.accion]++;
+        const aDescomprimir = decision.accion === 'abrir' ? bytesDentro : decision.detalle.bytes.doc || 0;
+        totales.gb_a_descomprimir += aDescomprimir / 1024 ** 3;
+        if (ejemplosAbrir.length < 40) ejemplosAbrir.push(`${decision.accion === 'abrir' ? '📦' : '📄'} ${rel} · ${GB(c.bytes)} → ${decision.motivo}`);
+      }
+      alAvanzar({ fase: `vuelta ${vuelta}: listando ${p1.hechos}/${candidatos.length}`, totales });
+    }
+    p1.fin();
+    if (!ejecutar) break;   // en seco no hay vueltas siguientes: lo de dentro no se ve sin abrir
+
+    // 3. Ejecutar: incompletos aparte; abrir / sacar documentos, de los pequeños a los grandes (lo rápido primero).
+    const aTratar = decididos.filter((d) => d.decision.accion !== 'dejar').sort((a, b) => a.bytes - b.bytes);
+    const totalMB = Math.max(1, Math.round(aTratar.reduce((s, d) => s + (d.bytesDentro || d.bytes), 0) / MB));
+    const p2 = progreso(totalMB, `Expandiendo, en MB (vuelta ${vuelta})`);
+    const salieron = [];
+    for (const d of aTratar) {
+      p2.paso(d.nombre, Math.round((d.bytesDentro || d.bytes) / MB));
+      const rel = relativa(raiz, path.join(d.dir, d.nombre));
+      const base = primeraParte(d.nombre, d.partes)?.base || d.nombre;
+      if (d.decision.accion === 'incompleto') {
+        const destino = await moverAIncompletos(raiz, d.dir, d.partes, base, d.decision.motivo).catch((e) => `no se pudo apartar: ${e.message}`);
+        p2.nota(`   ⚠️  incompleto: ${rel} — ${d.decision.motivo}`);
+        await anotar({ comprimido: rel, decision: 'incompleto', motivo: d.decision.motivo, destino });
+        continue;
+      }
+      if (d.decision.accion === 'abrir') {
+        const hermanos = await fs.readdir(d.dir).catch(() => d.partes);
+        const r = await expandirComprimido(d.dir, d.nombre, hermanos);
+        if (r.ok) {
+          totales.expandidos++; totales.ficheros += r.ficheros;
+          salieron.push(r.resultado);
+        } else if (d.partes.length > 1 && RE_ERROR_INCOMPLETO.test(r.motivo)) {
+          await moverAIncompletos(raiz, d.dir, d.partes, base, r.motivo).catch(() => null);
+          totales.incompletos++;
+        } else {
+          totales.fallidos++;
+          fallidos.push({ rel, motivo: r.motivo });
+          pendientes.push({ rel, motivo: r.motivo });
+          p2.nota(`   ❌ ${rel} — ${r.motivo}`);
+        }
+        await anotar({ comprimido: rel, decision: 'abrir', motivo: d.decision.motivo, partes: d.partes, ...r });
+      } else {
+        // MIXTO: el comprimido y sus documentos, juntos en «X/» (como las imágenes de disco); el comprimido se conserva.
+        let carpeta = path.join(d.dir, base);
+        if (await fs.stat(carpeta).catch(() => null)) carpeta = await destinoLibre(path.join(d.dir, `${base} (documentos)`));
+        try {
+          await fs.mkdir(carpeta, { recursive: true });
+          for (const parte of d.partes) await fs.rename(path.join(d.dir, parte), path.join(carpeta, parte));
+          const n = await extraerEntradas(carpeta, d.nombre, d.decision.docs, carpeta);
+          totales.docs_extraidos += n;
+          await escribirFicha(carpeta, d.nombre, d.decision, { documentos_extraidos: n });
+          salieron.push(carpeta);
+          p2.nota(`   📄 ${rel}: ${n} documento(s) sacados junto al comprimido`);
+          await anotar({ comprimido: rel, decision: 'documentos', motivo: d.decision.motivo, carpeta, documentos: n });
+        } catch (e) {
+          const motivo = String(e.stderr || e.message).split('\n')[0].slice(0, 200);
+          totales.fallidos++;
+          fallidos.push({ rel, motivo });
+          pendientes.push({ rel: relativa(raiz, path.join(carpeta, d.nombre)), motivo });
+          p2.nota(`   ❌ ${rel} (documentos) — ${motivo}`);
+          await anotar({ comprimido: rel, decision: 'documentos', motivo, error: true, carpeta });
+        }
+      }
+      alAvanzar({ fase: `vuelta ${vuelta}: expandiendo ${aTratar.indexOf(d) + 1}/${aTratar.length}`, totales });
+    }
+    p2.fin();
+    raices = salieron;
+  }
+  totales.gb_a_descomprimir = Math.round(totales.gb_a_descomprimir * 10) / 10;
+  return { totales, motivos, pendientes, fallidos, ejemplosAbrir };
 }
 
 // ═══ 2. IMÁGENES DE DISCO ═══════════════════════════════════════════════════════════════════════════════════

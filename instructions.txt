@@ -5570,8 +5570,21 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
     --ejecutar los borra (si siguen teniendo el mismo tamaño); no se deshace. Dentro de un programa, un libro o una
     película viajan con su unidad.
     PREPARAR UNA UNIDAD — la «avanzadilla» (6-dic): node scripts/preparar-unidad.js "<ruta>" [--ejecutar]
-    [--solo-comprimidos|--solo-imagenes] (seco por defecto) va por delante de SCOUT: abre todos los comprimidos (zip,
-    rar, 7z, tar, multiparte y partidos) en su carpeta homónima, recursivo, comprobado, y BORRA el comprimido; las
+    [--solo-comprimidos|--solo-imagenes] [--lista <fichero>] (seco por defecto) va por delante de SCOUT.
+    COMPRIMIDOS con MÍNIMA ACCIÓN (6-dic): primero se LISTA cada uno (nombres y tamaños, sin descomprimir: unos KB
+    de su índice) y se decide por el PESO de lo que trae:
+      · documentos ≥ 40 % de los bytes (o casi todo, otros comprimidos) → se abre en su carpeta homónima,
+        recursivo, comprobado, y se BORRA el comprimido;
+      · MIXTO (≥ 5 documentos o ≥ 20 MB de ellos, pero minoría) → se sacan SOLO los documentos a «X/» y el
+        comprimido se guarda con ellos;
+      · instalador, DVD, vídeo, música, láminas, código/web → se queda CERRADO.
+    Cada decisión deja una ficha «X.zip.scout.json» junto al comprimido: SCOUT la lee en vez de volver a listarlo y
+    otra pasada no lo repite. El SECO ya lista y decide: dice cuántos se abrirían y cuántos GB habría que
+    descomprimir, con el desglose de lo que se queda cerrado por motivo.
+    REPARTO PC / NAS: lo pesado, en el NAS (disco local, sin red). Lo que un equipo no pudo listar o abrir queda en
+    logs/scout/pendientes-<pc|nas>-<fecha>.txt (rutas relativas a la raíz: valen en «M:\» y en «/discos/…») y el
+    OTRO lo trata con --lista <ese fichero>: el PC tiene UnRAR (RAR modernos); el bsdtar del NAS trae códecs que el
+    tar de Windows no («LZMA codec is unsupported»). Los partidos «.7z.001» van a pendientes. Las
     IMÁGENES DE DISCO (.iso .nrg .img .mdf .bin .dmg…) se CONSERVAN siempre (pueden usarse montadas: programas, copias
     de DVD): ficha «X.iso.scout.json» junto a la imagen (listado, tipos, qué parece) que SCOUT lee en vez de volver a
     listarla, y si traen DOCUMENTOS se extraen solo esos y la imagen se guarda con ellos en «X/» (viajan juntos).
