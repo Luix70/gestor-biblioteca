@@ -341,7 +341,19 @@ const RE_COPIA_PERSONAL = /\b(backup|back-up|copia\s+de\s+seguridad|respaldo|mis
 const RE_MARCA_SINCRONIZACION = /^\.(copy\.cache|dropbox(\.cache)?|sync|tmp\.drivedownload|tmp\.driveupload)$/i;
 const RE_CARPETA_DE_LIBROS = /^(libros|books|e-?books|ebooks|biblioteca|library|lecturas|revistas|magazines|c[oó]mics?)$/i;
 const RE_FICHERO_DE_SISTEMA = /^(desktop\.ini|thumbs\.db|\.ds_store|icon\r?)$/i;
-const esCopiaPersonal = (n) => RE_COPIA_PERSONAL.test(n.nombre.replace(/[._]+/g, ' '))
+// El nombre solo delata una copia si, quitada la palabra «backup»/«copia de seguridad», fechas y números, quedan como
+// mucho DOS palabras («_COPY BACKUP», «Backup portátil 2015», «Mis documentos»). Un TÍTULO que la menciona no es una
+// copia (tercer seco de M:, 6-dic: el curso de Lynda «SQL Server 2014 Backup and Recovery» iba vídeo a vídeo a
+// _PERSONALES).
+function nombreDeCopiaPersonal(nombre) {
+  const limpio = nombre.replace(/[._]+/g, ' ');
+  if (!RE_COPIA_PERSONAL.test(limpio)) return false;
+  const resto = limpio.replace(new RegExp(RE_COPIA_PERSONAL.source, 'gi'), ' ')
+    .split(/[\s\-–—,;()[\]]+/)
+    .filter((w) => /\p{L}{2,}/u.test(w));
+  return resto.length <= 2;
+}
+const esCopiaPersonal = (n) => nombreDeCopiaPersonal(n.nombre)
   || n.hijos.some((h) => RE_MARCA_SINCRONIZACION.test(h.nombre));
 
 // Carpetas que delatan la instalación de un programa (sus recursos), no una colección de medios.
@@ -452,6 +464,13 @@ const hijosSonPartes = (n) => {
   const subs = subUtiles(n);
   return subs.length > 0 && subs.every((h) => RE_PARTE.test(h.nombre) || SUB_PORTADAS.test(h.nombre)
     || RE_SUB_ACOMPANANTE.test(h.nombre.trim()) || RE_ANIO_CARPETA.test(h.nombre.trim()));
+};
+
+// Subcarpetas NUMERADAS en su mayoría («Flow English Advanced/1 cloning_pets, 2 lady_gaga…, 20 …» + «commentaries»):
+// lecciones o discos de una misma cosa, no 23 unidades (tercer seco de M:, 6-dic).
+const hijosNumerados = (n) => {
+  const subs = subUtiles(n);
+  return subs.length >= 3 && subs.filter((h) => /^\(?\d{1,3}\)?[\s._-]/.test(h.nombre)).length >= subs.length * 0.7;
 };
 
 // Nombres de CAJÓN genérico: carpetas que agrupan cosas sin relación (y que sí conviene repartir).
@@ -615,7 +634,9 @@ async function esDiscografia(n) {
   if (esRaiz(n) || n.hijos.length < 2 || n.tot.audio < 10) return null;
   // «Vivaldi, Antonio (1678-1741).COLLECTION.FLAC.APE» (segundo seco de M:, 6-dic): «COLLECTION» junto a un formato
   // de audio dice discografía, y el artista se queda sin fechas, etiquetas de formato ni separadores del ripeo.
-  const porNombre = RE_DISCOGRAFIA.test(n.nombre)
+  // «MahlerCompleteWorks»: el nombre pegado en CamelCase se separa antes de buscar «complete works».
+  const nombreSeparado = n.nombre.replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2');
+  const porNombre = RE_DISCOGRAFIA.test(nombreSeparado)
     || (/\b(collection|colecci[oó]n|box\s*set)\b/i.test(n.nombre.replace(/[._]/g, ' ')) && RE_FORMATO_AUDIO_NOMBRE.test(n.nombre.replace(/[._]/g, ' ')));
   const artista = n.nombre.replace(RE_DISCOGRAFIA, '')
     .replace(/\([^)]*\)|\[[^\]]*\]|\{[^}]*\}/g, ' ')
@@ -629,7 +650,12 @@ async function esDiscografia(n) {
   const clave = claveLetras(/^[^,]{5,},/.test(artista) ? artista.split(',')[0] : artista);
   // CAJA de discos («Harmonia Mundi Music of The Century/HM-Cent-01…20»): subcarpetas con un prefijo común, todas con
   // audio. El nombre no es de un artista, pero es UNA obra: viaja entera.
-  const caja = n.hijos.every((h) => h.tot.audio > 0) && prefijoComun(n.hijos.map((h) => h.nombre)).length >= 5;
+  // También los discos NUMERADOS: «CD01…CD16», «(001) Paillard - …», «CD01 Bruch - Violin Concertos - Accardo».
+  const numerados = n.hijos.filter((h) => RE_PARTE.test(h.nombre) || /^\(?\d{1,3}\)?[\s._-]/.test(h.nombre)).length;
+  const conAudio = n.hijos.filter((h) => h.tot.audio > 0);
+  const caja = conAudio.length >= 2 && conAudio.length >= n.hijos.length - 1
+    // Prefijo de 5+ letras; de 4 («Saaz Flute Volume 2», «Saaz Sitar…», «SAAZCovers») con 3+ discos.
+    && (prefijoComun(n.hijos.map((h) => h.nombre)).length >= (n.hijos.length >= 3 ? 4 : 5) || numerados >= n.hijos.length * 0.8);
   if (!porNombre && !caja && clave.length < 5) return null;
   const textoDe = (h) => {
     const nombres = [h.nombre, ...h.ficheros.slice(0, 3).map((f) => f.n)];
@@ -638,7 +664,11 @@ async function esDiscografia(n) {
   };
   const casan = clave.length >= 5 ? n.hijos.filter((h) => textoDe(h).includes(clave)).length : 0;
   if (!porNombre && !caja && casan < n.hijos.length * 0.6) return null;
-  const muestra = n.hijos.find((h) => h.tot.audio >= 3);
+  // La muestra: la primera carpeta con 3+ pistas PROPIAS (en «CD01/CD01/<intérpretes>/pistas» están 3 niveles abajo y
+  // el detector solo mira dos).
+  const conPistas = (x, nivel = 0) => (x.ficheros.filter((f) => f.clase === 'audio').length >= 3 ? x
+    : nivel < 4 ? x.hijos.map((h) => conPistas(h, nivel + 1)).find(Boolean) || null : null);
+  const muestra = n.hijos.map((h) => conPistas(h)).find(Boolean);
   if (!muestra) return null;
   const ma = await musicaOAudiolibro(muestra.abs, { rutaRel: muestra.rel });
   if ((ma.probabilidades?.musica || 0) < 0.5) return null;
@@ -1056,7 +1086,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
         return;
       }
     }
-    const unaSerie = hijosSonPartes(n) || prefijoComun(subs.map((h) => h.nombre)).length >= 5;
+    const unaSerie = hijosSonPartes(n) || hijosNumerados(n) || prefijoComun(subs.map((h) => h.nombre)).length >= 5;
     const repartir = esRaiz(n) || RE_CAJON.test(n.nombre.trim()) || (mezclaMedios(n) && !conMaterial(n));
     if (!esRaiz(n) && lib <= MAX_DOCS_UNIDAD && t.bytes <= MAX_BYTES_UNIDAD && (unaSerie || !repartir)) {
       const motivo = conMaterial(n) ? `libro con material (${subs.length} subcarpeta(s): código, ejemplos…)`
@@ -1333,7 +1363,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     const audios = n.ficheros.filter((f) => f.clase === 'audio');
     // UNA cosa: sus subcarpetas son partes (temporadas, módulos, CD1/CD2, «Exercise Files»…) o es un envoltorio cuya
     // carpeta de dentro tiene un nombre genérico («X/contents/…»).
-    const unaSolaCosa = !esRaiz(n) && (hijosSonPartes(n) || !!n.esUnidad);
+    const unaSolaCosa = !esRaiz(n) && (hijosSonPartes(n) || hijosNumerados(n) || !!n.esUnidad);
     // El nombre sin el «.part1» de una descarga partida.
     const nombre = n.nombre.replace(/\.part0*\d+$/i, '');
     if (videos.length || (unaSolaCosa && n.tot.video)) {

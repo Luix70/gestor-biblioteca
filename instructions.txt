@@ -5536,6 +5536,19 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
         con sus PDF, no repartido entre _CINE, _SERIES y _EBOOKS.
       · OBRA DE CONSULTA EN ARTÍCULOS (≥ 50 documentos, ≥ 90 % con nombre de código como «A0002320-001-000.pdf»):
         entera a _EBOOKS/PreProceso, sin mirar el tamaño, no 2.800 «libros» sin título al Inbox.
+      · Cajas de discos NUMERADOS («CD01…CD16», «(001) Paillard - …», «CD01 Bruch - …») o con nombre pegado
+        («MahlerCompleteWorks») son una sola discografía; la muestra para decidir si es música se busca hasta donde
+        están de verdad las pistas (CD01/CD01/<intérpretes>/…).
+      · Música clásica e india: la forma musical repetida en las pistas (Symphony, Concerto, Sonata, Op., BWV…) o
+        inequívoca en la ruta («Symphony No.», nº de catálogo, raga, sitar, sarod…) suma a música; una palabra suelta
+        en un título no («A Sensual Symphony» es un audiolibro).
+      · Curso con ids de lección correlativos al final del nombre («Automating backups-479792.mp4»: Lynda) es un
+        tutorial, no 25 películas.
+      · Subcarpetas numeradas en su mayoría («1 cloning_pets», «2 …», «20 …») = lecciones/discos de una misma
+        cosa: la carpeta viaja entera.
+      · «Backup» en un TÍTULO no es una copia de seguridad personal: el nombre solo lo delata si, quitado eso,
+        fechas y números, quedan como mucho dos palabras («_COPY BACKUP» sí; «SQL Server 2014 Backup and
+        Recovery», no).
     Seguridad: el seco guarda un guion (24 h) que --ejecutar aplica comprobando que cada carpeta sigue igual; cada
     unidad pasa por SCOUT/.scout-<n> con una nota de su destino (un corte se termina de colocar en la siguiente
     ejecución); diario logs/scout/movimientos-<fecha>.jsonl para --deshacer; las carpetas de origen que quedan

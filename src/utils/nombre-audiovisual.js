@@ -183,9 +183,15 @@ export function clasificarCarpetaVideo({ nombre, rutaRel = '', videos = [], otro
   const conAño = parseados.filter((v) => v.p.anio).length;
   const pareceCurso = numerados.length >= 3 && numerados.length >= lista.length * 0.6 && conAño < lista.length / 2;
   const materialDeCurso = otros.some((o) => /\.(zip|rar|7z|pdf|pptx?|ipynb|py|js|java|c|cpp|psd|ai|blend|sketch|fig|xlsx?|c4d|max|mb|ma|aep|prproj|dwg|skp)$/i.test(o));
-  if (pistasRuta.includes('tutorial') || pistasFicheros.includes('tutorial') || pareceCurso) {
+  // Lecciones con el ID de la plataforma al final («Automating backups-479792.mp4», «Welcome-479768.mp4»: Lynda): los
+  // títulos no se parecen entre sí, pero los ids son correlativos. Tercer seco de M:, 6-dic: «SQL Server 2014 Backup
+  // and Recovery» se repartía en 25 «películas».
+  const ids = lista.map((v) => path.parse(v.n).name.match(/[-_ ](\d{5,7})$/)).filter(Boolean).map((m) => Number(m[1]));
+  const idsDeCurso = ids.length >= 3 && ids.length >= lista.length * 0.8 && Math.max(...ids) - Math.min(...ids) < 1000;
+  if (pistasRuta.includes('tutorial') || pistasFicheros.includes('tutorial') || pareceCurso || idsDeCurso) {
     if (pistasRuta.includes('tutorial') || pistasFicheros.includes('tutorial')) señales.push('nombre de curso/plataforma');
     if (pareceCurso) señales.push(`${numerados.length} vídeo(s) numerados como lecciones`);
+    if (idsDeCurso) señales.push(`${ids.length} vídeo(s) con ids de lección correlativos (${Math.min(...ids)}–${Math.max(...ids)})`);
     if (materialDeCurso) señales.push('material de ejercicios al lado');
     return { tipo: 'tutorial', titulo: nombre, anio: null, lecciones: lista.length,
       confianza: señales.length >= 2 ? 'alta' : 'media', por_confirmar: señales.length < 2, señales };

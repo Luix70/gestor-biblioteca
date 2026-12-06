@@ -32,6 +32,17 @@ const RE_NOMBRE_MUSICA = /\b(discograf[ií]a|discography|greatest\s+hits|grandes
 const RE_NOMBRE_PODCAST = new RegExp('\\b(podcasts?|episodios?|episodes?|ep\\.?\\s*\\d{1,4}|programa\\s*\\d+|radio\\s*show|feed)\\b', 'i');
 // Libreto de un disco: por su nombre o por la carpeta de escaneos/carátulas donde está.
 const RE_LIBRETO = /(^|[\\/])(scans?|escaneos?|artwork|art|covers?|car[aá]tulas?|booklets?|libretos?|inlays?)[\\/]|booklet|libreto|inlay|liner\s*notes/i;
+// Formas y catálogos de la música clásica, y la música tradicional india (no aparecen en títulos de audiolibros).
+const RE_OBRA_MUSICAL = new RegExp('\\b(symphon(y|ie|ies)|sinfon[ií]as?|sinfonie|concert(o|i|os)|klavierkonzert(e)?|violinkonzert|sonat(a|e|as|en)'
+  + '|quartet(t|te)?s?|cuarteto|quintet(t|te)?|trio\\s+(no|op)|lieder|nocturnes?|pr[eé]ludes?|preludios?|fugues?|cantat(a|as|e|en)'
+  + '|requiem|oratori(o|um)|opera\\s+(arias|omnia)|arias|ouverture|overture|suites?\\s+(no|for|pour|bwv)|variations|etudes?|walz(er|es)'
+  + '|op\\.?\\s*\\d+|opus\\s*\\d+|bwv\\s*\\d+|kv?\\.?\\s*\\d{2,3}[a-z]?\\b|hob\\.?\\s*[ivx]+|d\\.?\\s*\\d{3}\\b|rv\\s*\\d+'
+  + '|ragas?|raag|sitar|sarod|santoor|shehnai|sarangi|tabla|bansuri|carnatic|hindustani|gregorian|gregoriano|plainchant)\\b', 'i');
+// Lo inequívoco, para la ruta: catálogos (Op., BWV, KV, Hob., D, RV), una forma con número o tonalidad («Symphony No.
+// 3», «Concerto in D»), la música india y el gregoriano.
+const RE_OBRA_MUSICAL_RUTA = new RegExp('\\b(op\\.?\\s*\\d+|opus\\s*\\d+|bwv\\s*\\d+|kv\\.?\\s*\\d{2,3}|hob\\.?\\s*[ivx]+|rv\\s*\\d+'
+  + '|(symphon\\w*|sinfon\\w*|concert\\w*|sonat\\w*|quartet\\w*|cuarteto|klavierkonzert\\w*|cantat\\w*|suite)\\s+(no|nr|n[º°]|in|en|op|bwv)\\b'
+  + '|ragas?|raag|sitar|sarod|santoor|shehnai|sarangi|tabla|bansuri|carnatic|hindustani|gregorian|gregoriano|plainchant)\\b', 'i');
 // …o por llamarse como el NÚMERO DE CATÁLOGO del sello («HMX2908164.pdf», «CDH55455.pdf»): unas letras y 4+ cifras.
 const RE_NUMERO_CATALOGO = /^[a-z]{1,5}[\s_-]?\d{4,}([\s_-]?[a-z0-9]{1,3})?$/i;
 
@@ -121,6 +132,17 @@ export async function musicaOAudiolibro(dir, { rutaRel = '', leerEtiquetas = tru
     if (obra) sumar('audiolibro', fuerte ? 4 : 1, `«${obra.titulo}»${obra.autor ? ` de ${obra.autor}` : ''} es un libro conocido (${obra.enBiblioteca ? 'lo tiene la biblioteca' : 'Fichero'})${fuerte ? '' : ', pero la carpeta es un disco ripeado'}`);
     if (!fuerte) obra = null;   // los datos del disco mandan
   }
+
+  // ── Formas de la MÚSICA CLÁSICA o tradicional en la ruta o las pistas («Symphony No.3», «Op.161, D887», «BWV 4»,
+  //    «Klavierkonzerte», «Raga», «Sarod»): sus movimientos de 15-25 min y sus etiquetas pobres la hacían pasar por
+  //    audiolibro (segundo seco de M:, 6-dic: RCA Red Seal, Philips Original Jackets, Mahler, Saaz — 130 discos dudosos).
+  //    Una palabra suelta en un título no basta («Volume 4 - A Sensual Symphony» es un audiolibro): en las PISTAS la
+  //    forma tiene que repetirse (≥ 2 y ≥ 30 %); en la RUTA solo cuentan las inequívocas (nº de catálogo, «Symphony No.»,
+  //    raga e instrumentos indios, gregoriano).
+  const conForma = audios.filter((f) => RE_OBRA_MUSICAL.test(f.n.replace(/[._]/g, ' ')));
+  const enRuta = textoRuta.match(RE_OBRA_MUSICAL_RUTA);
+  if (conForma.length >= Math.max(2, audios.length * 0.3)) sumar('musica', 3, `${conForma.length} pista(s) con forma musical («${conForma[0].n.replace(/[._]/g, ' ').match(RE_OBRA_MUSICAL)[0].trim()}»)`);
+  else if (enRuta) sumar('musica', 3, `forma musical en la ruta («${enRuta[0].trim()}»)`);
 
   const mAlbum = nombre.match(/^(.+?)\s+-\s+(?:(\d{4})\s+-\s+)?(.+?)(?:\s*[\[(](\d{4})[\])])?(?:\s*[\[(][^\])]*[\])])*$/);
   if (mAlbum && (mAlbum[2] || mAlbum[4])) sumar('musica', 1, 'nombre «Artista - Álbum (Año)»');
