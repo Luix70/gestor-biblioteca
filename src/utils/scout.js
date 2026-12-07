@@ -207,8 +207,15 @@ export function detalleDeListado(entradas, { todosLosDocs = false } = {}) {
   // (preparar-unidad·decidirApertura) decide después por BYTES qué abrir.
   const docsMandan = cuenta.doc >= Math.max(1, ficheros.length * 0.4)
     || (cuenta.doc >= 5 && cuenta.doc >= ficheros.length * 0.15);
+  // DVD DE CURSO (video2brain, Anaya Multimedia…): decenas de vídeos con su REPRODUCTOR (start.exe/start.app, un
+  // Flash Player, ficheros .v2b): el ejecutable es solo el visor, no un programa. Antes, «cuenta.software» mandaba y
+  // 16 ISO de cursos de M: iban a _SOFTWARE (7-dic).
+  const conReproductor = ficheros.some((x) => /(^|[\\/])(start|autorun|play|launch|menu)\.(exe|app)([\\/]|$)|\.v2b$|flash ?player|\.swf$/i.test(x));
+  const curso = !esDvd && cuenta.video >= 5 && cuenta.video >= cuenta.software * 2 && cuenta.doc < cuenta.video
+    && (conReproductor || cuenta.software === 0);
   const clase = !ficheros.length ? 'dudoso'
     : esDvd ? 'video'
+    : curso ? 'video'
     : deInstalacion ? 'software'
     : docsMandan ? 'doc'
       : cuenta.software ? 'software'
@@ -221,7 +228,7 @@ export function detalleDeListado(entradas, { todosLosDocs = false } = {}) {
   // («1401.pdf … 1412.pdf» = una anualidad de revista).
   const docs = ficheros.filter((x) => /^(doc|audiolibro)$/.test(claseDe(x))).slice(0, todosLosDocs ? Infinity : 500);
   return { clase, entradas: ficheros.length, cuenta, anidados: cuenta.comprimido, ejemplos: ficheros.slice(0, 5), docs,
-    dvd: esDvd, instalador: deInstalacion };
+    dvd: esDvd, instalador: deInstalacion && !curso, curso };
 }
 
 /**
@@ -1744,6 +1751,18 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
       };
       if (unaSolaCosa) recoger(n);
       else { recoger({ ficheros: n.ficheros, hijos: [] }); }
+      // DVD(s) DE CURSO: todos sus «vídeos» son imágenes de disco cuyo listado es un curso (decenas de vídeos con su
+      // reproductor: detalleDeListado·curso). Es un curso entero, nunca una película por su nombre («Likeability.iso»
+      // casaba en IMDb con una de 2021).
+      const discosCurso = videos.filter((f) => f.comp?.curso);
+      if (!esRaiz(n) && discosCurso.length && discosCurso.length === videos.length) {
+        const nVideos = discosCurso.reduce((s, f) => s + (f.comp.cuenta?.video || 0), 0);
+        clasificar({ abs: n.abs, rel: n.rel, motivo: 'DVD de curso', n: discosCurso.length, bytes: n.tot.bytes, nombreDestino: nombreSeguro(nombre) },
+          clasificacion({ tutorial: 0.9, 'curso-video': 0.1 }, {
+            indicios: [`${discosCurso.length} imagen(es) de disco con ${nVideos} vídeos y su reproductor: un curso en DVD`],
+            datos: { titulo: nombre }, conclusion: nombre }));
+        return;
+      }
       const c = clasificarCarpetaVideo({ nombre, rutaRel: n.rel, videos: todosVideos, otros });
       if (c.tipo === 'coleccion-videos' || (esRaiz(n) && videos.length)) {
         // Varias obras sueltas en la misma carpeta (o vídeos en la raíz): cada una es una unidad… salvo los CAPÍTULOS
