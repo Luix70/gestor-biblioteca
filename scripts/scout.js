@@ -184,11 +184,15 @@ const quedanTrasEsta = vivas.length - aplicables.length;
 if (SOLO || TOMAR || yaHechas) console.log(`   🧺 Tanda: ${aplicables.length} unidad(es)${SOLO ? ` de ${[...SOLO].join(', ')}` : ''}${TOMAR ? ` (las de más certeza)` : ''} · ya aplicadas antes: ${yaHechas} · quedarán ${quedanTrasEsta}`);
 const p3 = progreso(aplicables.length, 'Clasificando');
 let hechas = 0, saltadas = 0, fallidas = 0;
+// Lo movido en ESTA tanda (origen → destino): una copia idéntica cuyo original ya se ha movido se compara con el
+// original en su sitio nuevo (lote 26-75, 7-dic: «Back To Basics. woodWorking» falló con ENOENT y se quedó).
+const movidas = new Map();
 for (const a of aplicables) {
   p3.paso(a.rel || path.basename(a.abs));
   try {
     if (!(await sigueComoEnSeco(a))) { saltadas++; p3.nota(`   ⏭  ha cambiado desde el seco, no se toca: ${a.rel}`); continue; }
-    const { destino, original_en, comprimido_borrado, juntados, borrado, notas_descartadas } = await aplicarAccion(a, { raiz: RAIZ });
+    const { destino, original_en, comprimido_borrado, juntados, borrado, notas_descartadas } = await aplicarAccion(a, { raiz: RAIZ, movidas });
+    if (destino && !a.ficheros) movidas.set(a.abs, destino);
     hechas++;
     await fs.appendFile(diario, JSON.stringify({ fecha: new Date(), categoria: a.cat.tipo, bandeja: a.cat.via, origen: a.abs, ficheros: a.ficheros, destino, original_en, comprimido_borrado, juntados, borrado, notas_descartadas }) + '\n');
   } catch (e) {

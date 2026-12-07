@@ -1946,7 +1946,7 @@ const sha256 = (ruta) => new Promise((ok, mal) => {
 /** Borra la carpeta `copia` SOLO si todos sus ficheros son idénticos (SHA-256) a los de `original`. */
 async function borrarSiIdentica(copia, original) {
   const a = await listarConTamanos(copia);
-  const b = await listarConTamanos(original);
+  const b = await listarConTamanos(original);   // la guía que SCOUT escribe no cuenta (listarConTamanos la ignora)
   if (a.map((x) => x.join('|')).join('\n') !== b.map((x) => x.join('|')).join('\n')) throw new Error('ya no tienen los mismos ficheros: no se borra');
   for (const [r] of a) {
     if (await sha256(path.join(copia, r)) !== await sha256(path.join(original, r))) throw new Error(`«${r}» difiere en el contenido: no se borra`);
@@ -2171,13 +2171,26 @@ export async function sigueComoEnSeco(a) {
   return true;
 }
 
+/**
+ * Dónde está ahora una carpeta que quizá se movió en esta misma tanda (`movidas`: origen → destino): ella misma o
+ * una de sus antecesoras. Si no se movió, la ruta de siempre.
+ */
+function dondeEstaAhora(ruta, movidas) {
+  if (!movidas) return ruta;
+  for (let d = ruta; ; d = path.dirname(d)) {
+    if (movidas.has(d)) return path.join(movidas.get(d), path.relative(d, ruta));
+    if (path.dirname(d) === d) return ruta;
+  }
+}
+
 /** Aplica UNA acción de clasificar: mueve la unidad a su sitio en SCOUT/ y escribe su guía. Devuelve { destino }. */
-export async function aplicarAccion(a, { raiz }) {
+export async function aplicarAccion(a, { raiz, movidas = null }) {
   if (a.tipo !== 'clasificar') return { destino: null };
   // Copia idéntica de otra carpeta: se comprueba byte a byte y se borra (nunca se borra sin esa comprobación).
   if (a.duplicadoDe) {
-    const ficheros = await borrarSiIdentica(a.abs, a.duplicadoDe);
-    return { destino: null, borrado: { duplicado_de: a.duplicadoDe, ficheros } };
+    const original = dondeEstaAhora(a.duplicadoDe, movidas);
+    const ficheros = await borrarSiIdentica(a.abs, original);
+    return { destino: null, borrado: { duplicado_de: original, ficheros } };
   }
   // Fichero suelto descartable (torrent, .srt huérfano, .html suelto…): se borra si sigue siendo el mismo (tamaño).
   if (a.descartar) {
