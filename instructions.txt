@@ -5591,6 +5591,10 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
         indefinido adopta esa clase si es candidata; lo que la contradice necesita confianza ≥ 90 % o IMDb.
       · Sin imdb.db el seco se PARA (salvo --sin-imdb).
       · --deshacer sigue ante un fallo suelto (EBUSY, ECONNRESET) y lo anota; repetirlo recoge lo que quedó.
+      · TANDAS: un solo seco y varias ejecuciones parciales sobre su guion: «--ejecutar --solo revista,musica»
+        (solo esas clases) y/o «--tomar N» (las N de más certeza: IMDb primero, luego confianza); lo ya aplicado
+        se salta y el guion no se gasta hasta que no queda nada (48 h). También «--lote 1-200» (carpetas de la raíz
+        por orden alfabético, «--listar-raiz» las numera) y «--lote sueltos».
     Seguridad: el seco guarda un guion (24 h) que --ejecutar aplica comprobando que cada carpeta sigue igual; cada
     unidad pasa por SCOUT/.scout-<n> con una nota de su destino (un corte se termina de colocar en la siguiente
     ejecución); diario logs/scout/movimientos-<fecha>.jsonl para --deshacer; las carpetas de origen que quedan

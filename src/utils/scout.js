@@ -250,7 +250,17 @@ async function textoDeEntrada(archivo, entrada, { paginas = 3 } = {}) {
  * Recorre el árbol y devuelve un nodo por carpeta con sus ficheros clasificados y los totales de su subárbol.
  * Solo lee directorios y tamaños (y la lista de los comprimidos), nunca el contenido de un documento.
  */
-export async function escanear(raiz, { profundidadMax = 14, alPasar = () => {} } = {}) {
+/** Las carpetas de la raíz que SCOUT recorre, en orden alfabético (la numeración de los LOTES). */
+export async function carpetasDeRaiz(raiz) {
+  const ents = await fs.readdir(raiz, { withFileTypes: true });
+  return ents.filter((e) => e.isDirectory() && !esAccesorio(e.name) && !EXCLUIR_RAIZ.has(e.name.toLowerCase()))
+    .map((e) => e.name)
+    .sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' }));
+}
+
+// `filtroRaiz(nombre)`: solo las carpetas de la raíz que devuelvan true (trabajo por LOTES, usuario 7-dic: «ir por
+// lotes y verificando»); con filtro, los ficheros sueltos de la raíz solo entran si `sueltosRaiz`.
+export async function escanear(raiz, { profundidadMax = 14, alPasar = () => {}, filtroRaiz = null, sueltosRaiz = true } = {}) {
   async function nodo(abs, rel, nivel) {
     alPasar(rel || path.basename(abs));
     const n = { abs, rel, nombre: path.basename(abs), ficheros: [], hijos: [], tieneGuia: false,
@@ -262,9 +272,11 @@ export async function escanear(raiz, { profundidadMax = 14, alPasar = () => {} }
       const hijoAbs = path.join(abs, e.name);
       if (e.isDirectory()) {
         if (nivel === 0 && EXCLUIR_RAIZ.has(e.name.toLowerCase())) continue;
+        if (nivel === 0 && filtroRaiz && !filtroRaiz(e.name)) continue;
         if (nivel >= profundidadMax) continue;
         n.hijos.push(await nodo(hijoAbs, rel ? `${rel}/${e.name}` : e.name, nivel + 1));
       } else if (e.isFile()) {
+        if (nivel === 0 && filtroRaiz && !sueltosRaiz) continue;
         if (e.name === NOMBRE_GUIA) { n.tieneGuia = true; continue; }
         let b = 0;
         try { b = (await fs.stat(hijoAbs)).size; } catch { /* sin tamaño */ }

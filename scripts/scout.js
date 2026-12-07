@@ -38,7 +38,7 @@ import { fileURLToPath } from 'node:url';
 import { progreso } from '../src/utils/progreso-cli.js';
 import { abrirGuion } from '../src/utils/guion-seco.js';
 import { huella, moverArbol, destinoLibre } from '../src/utils/mover-arbol.js';
-import { escanear, decidir, recuperarRestos, aplicarAccion, sigueComoEnSeco, destinoDe, CATEGORIAS, BANDEJAS, DE_BIBLIOTECA, CARPETA_SCOUT } from '../src/utils/scout.js';
+import { escanear, carpetasDeRaiz, decidir, recuperarRestos, aplicarAccion, sigueComoEnSeco, destinoDe, CATEGORIAS, BANDEJAS, DE_BIBLIOTECA, CARPETA_SCOUT } from '../src/utils/scout.js';
 import { conTexto, extraerJSON } from '../src/utils/vision.js';
 import { buscarObraConocida } from '../src/utils/obra-conocida.js';
 import { buscarEdicionesEnFichero } from '../src/utils/buscador-local.js';
@@ -50,7 +50,7 @@ const RAIZ_APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const args = process.argv.slice(2);
 const opcion = (nombre, porDefecto = null) => { const i = args.indexOf(nombre); return i >= 0 && args[i + 1] ? args[i + 1] : porDefecto; };
 const bandera = (nombre) => args.includes(nombre);
-const conValor = new Set(['--max-unidades', '--informe', '--deshacer', '--fichero']);
+const conValor = new Set(['--max-unidades', '--informe', '--deshacer', '--fichero', '--lote', '--solo', '--tomar']);
 const posicionales = args.filter((a, i) => !a.startsWith('--') && !conValor.has(args[i - 1]));
 
 const EJECUTAR = bandera('--ejecutar');
@@ -71,21 +71,52 @@ if (!RAIZ || !(await fs.stat(RAIZ).catch(() => null))?.isDirectory()) {
   process.exit(1);
 }
 
+// ── LOTES (usuario, 7-dic: «¿podemos ir por lotes y verificando?») ──────────────────────────────────────────
+// «--lote 1-200» = las carpetas de la raíz de la 1 a la 200 en orden alfabético (la lista, con --listar-raiz).
+// Cada lote tiene su guion, su informe y su diario: se revisa, se ejecuta y se verifica antes del siguiente. Los
+// ficheros sueltos de la raíz van en su propio lote: «--lote sueltos».
+const LOTE = opcion('--lote');
+let filtroRaiz = null;
+let sueltosRaiz = true;
+let etiquetaLote = '';
+if (LOTE || bandera('--listar-raiz')) {
+  const todas = await carpetasDeRaiz(RAIZ);
+  if (bandera('--listar-raiz')) {
+    todas.forEach((n, i) => console.log(`${String(i + 1).padStart(5)}  ${n}`));
+    console.log(`\n${todas.length} carpeta(s) en la raíz. Lotes: --lote 1-200, --lote 201-400… (y --lote sueltos)`);
+    process.exit(0);
+  }
+  if (LOTE === 'sueltos') {
+    filtroRaiz = () => false;
+    etiquetaLote = 'ficheros sueltos de la raíz';
+  } else {
+    const m = String(LOTE).match(/^(\d+)-(\d+)$/);
+    if (!m) { console.log('--lote espera «desde-hasta» (p. ej. 1-200) o «sueltos»'); process.exit(1); }
+    const desde = Number(m[1]);
+    const hasta = Math.min(Number(m[2]), todas.length);
+    const elegidas = new Set(todas.slice(desde - 1, hasta));
+    filtroRaiz = (nombre) => elegidas.has(nombre);
+    sueltosRaiz = false;
+    etiquetaLote = `carpetas ${desde}–${hasta} de ${todas.length} («${todas[desde - 1]}» … «${todas[hasta - 1]}»)`;
+  }
+}
+
 console.log(`\n${EJECUTAR ? '⚙️  EJECUCIÓN' : '🔍 SECO (no se mueve nada; --ejecutar para aplicar)'} · SCOUT en «${RAIZ}»`);
+if (etiquetaLote) console.log(`   📦 Lote: ${etiquetaLote}`);
 console.log(`   Clasifica dentro de ${path.join(RAIZ, CARPETA_SCOUT)}${CON_IA ? ' · con repaso de IA' : ''}${Number.isFinite(MAX_UNIDADES) ? ` · tope ${MAX_UNIDADES} unidades` : ''}\n`);
 
 // ── 0. Restos de una ejecución cortada ───────────────────────────────────────────────────────────────────────
 if (EJECUTAR) for (const r of await recuperarRestos(RAIZ)) console.log(`   ↩️  Recolocado de una ejecución cortada: ${r}`);
 
 // ── 1-2. Recorrer y decidir (o reutilizar el guion del seco) ─────────────────────────────────────────────────
-const guion = abrirGuion('scout', { parametros: { raiz: RAIZ, maxUnidades: Number.isFinite(MAX_UNIDADES) ? MAX_UNIDADES : null, ia: CON_IA, docs: DOCS, av: AV, version: 2 }, maxEdadHoras: 48 });
+const guion = abrirGuion('scout', { parametros: { raiz: RAIZ, lote: LOTE || null, maxUnidades: Number.isFinite(MAX_UNIDADES) ? MAX_UNIDADES : null, ia: CON_IA, docs: DOCS, av: AV, version: 2 }, maxEdadHoras: 48 });
 const plan = EJECUTAR ? await guion.leer() : null;
 let acciones = plan?.acciones || null;
 
 if (!acciones) {
   let carpetas = 0;
   const p1 = progreso(0, 'Recorriendo carpetas');
-  const arbol = await escanear(RAIZ, { alPasar: (rel) => { carpetas++; p1.paso(rel); } });
+  const arbol = await escanear(RAIZ, { alPasar: (rel) => { carpetas++; p1.paso(rel); }, filtroRaiz, sueltosRaiz });
   console.log(`   📂 ${carpetas} carpeta(s) recorridas en ${p1.fin()} · ${arbol.tot.ficheros} fichero(s), ${GB(arbol.tot.bytes)}`);
   console.log(`      documentos ${arbol.tot.doc} · comprimidos con documentos ${arbol.tot.compDoc} · audiolibros ${arbol.tot.audiolibro} · vídeos ${arbol.tot.video} · audio ${arbol.tot.audio} · software ${arbol.tot.software}\n`);
 
@@ -122,8 +153,27 @@ if (!EJECUTAR) {
 const diario = path.join(RAIZ_APP, 'logs', 'scout', `movimientos-${sello.replace(/[: ]/g, '-')}.jsonl`);
 // Los DUPLICADOS van al final: borrarlos exige leer las dos copias enteras (SHA-256) y por SMB eso es ~1 min por
 // carpeta; delante del resto (renombrados de segundos) la ETA salía de 250 h y parecía que no avanzaba (7-dic, M:).
-const aplicables = acciones.filter((a) => a.tipo === 'clasificar' && !a.pendiente)
+let aplicables = acciones.filter((a) => a.tipo === 'clasificar' && !a.pendiente)
   .sort((x, y) => (x.cat.tipo === 'duplicado') - (y.cat.tipo === 'duplicado'));
+// TANDAS (usuario, 7-dic: «ir por lotes y verificando… las de contenido más fácilmente identificable primero»): un
+// solo seco y varias ejecuciones parciales sobre su guion. `--solo revista,musica` = solo esas clases; `--tomar N` =
+// las N de MAYOR certeza (IMDb primero, luego por confianza). Lo ya aplicado en una tanda anterior (su origen ya no
+// está) se salta en silencio, y el guion no se gasta hasta que no queda nada.
+const SOLO = opcion('--solo') ? new Set(opcion('--solo').split(',').map((x) => x.trim())) : null;
+const TOMAR = Number(opcion('--tomar', 0)) || 0;
+const existe = async (p) => !!(await fs.stat(p).catch(() => null));
+const yaAplicada = async (a) => (a.ficheros ? !(await Promise.all(a.ficheros.map((f) => existe(path.join(a.abs, f))))).some(Boolean) : !(await existe(a.abs)));
+const vivas = [];
+for (const a of aplicables) if (!(await yaAplicada(a))) vivas.push(a);
+const yaHechas = aplicables.length - vivas.length;
+aplicables = vivas;
+if (SOLO) aplicables = aplicables.filter((a) => SOLO.has(a.cat.tipo));
+if (TOMAR) {
+  const fuerza = (a) => (a.cat.datos?.imdb ? 2 : 0) + (a.cat.confianza || 0);
+  aplicables = aplicables.sort((x, y) => fuerza(y) - fuerza(x)).slice(0, TOMAR);
+}
+const quedanTrasEsta = vivas.length - aplicables.length;
+if (SOLO || TOMAR || yaHechas) console.log(`   🧺 Tanda: ${aplicables.length} unidad(es)${SOLO ? ` de ${[...SOLO].join(', ')}` : ''}${TOMAR ? ` (las de más certeza)` : ''} · ya aplicadas antes: ${yaHechas} · quedarán ${quedanTrasEsta}`);
 const p3 = progreso(aplicables.length, 'Clasificando');
 let hechas = 0, saltadas = 0, fallidas = 0;
 for (const a of aplicables) {
@@ -150,7 +200,9 @@ for (const a of aplicables) {
   }
 }
 if (retiradas) console.log(`   🧹 ${retiradas} carpeta(s) de origen vacías retiradas`);
-await guion.archivar();
+// Con tandas pendientes el guion sigue vivo para la siguiente (hasta su caducidad de 48 h).
+if (quedanTrasEsta > 0) console.log(`   📜 El guion sigue vivo: quedan ${quedanTrasEsta} unidad(es) para próximas tandas.`);
+else await guion.archivar();
 console.log(`\n✅ ${hechas} clasificada(s) · ${saltadas} saltada(s) por cambios · ${fallidas} con error · ${dur}`);
 console.log(`   Diario (para deshacer): ${diario}`);
 console.log(`   node scripts/scout.js --deshacer "${diario}" --ejecutar`);
