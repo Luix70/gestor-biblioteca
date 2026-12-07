@@ -413,7 +413,9 @@ async function esDiscoConLibreto(n) {
 // SEMINARIO o congreso GRABADO con sus materiales («Paid_For_Life_System_Seminar_2009»: 38 vídeos de las sesiones y
 // 18 PDF de transcripciones y manuales; segundo seco de M: lo repartía en 36 unidades entre _CINE, _SERIES,
 // _DOCUMENTALES y _EBOOKS). Si el nombre lo dice y el vídeo pesa ≥ 70 %, es UNA unidad: entera a clases grabadas.
-const RE_SEMINARIO = /\b(seminar|seminario|seminaire|workshop|taller|webinar|masterclass|master\s+class|bootcamp|conference|congreso|jornadas|summit|cumbre)\b/i;
+// Sin «workshop/taller/masterclass/bootcamp»: son nombres de CURSOS técnicos («The Gnomon Workshop…», «Git and GitHub
+// LiveLessons-Workshop», «video2brain – Premiere Pro CS6 FX Workshop»; tercer seco de M:, 7-dic) que deben seguir en _TRAINING.
+const RE_SEMINARIO = /\b(seminar|seminario|seminaire|webinar|conference|congreso|jornadas|summit|cumbre)\b/i;
 const esSeminarioGrabado = (n) => !esRaiz(n) && RE_SEMINARIO.test(n.nombre.replace(/[._]/g, ' '))
   && n.tot.video >= 3 && n.tot.vbytes >= n.tot.bytes * 0.7;
 
@@ -429,7 +431,11 @@ function obraEnArticulos(n) {
     for (const f of x.ficheros) {
       if (f.clase !== 'doc') continue;
       total++;
-      if (!/\p{L}{3}/u.test(path.parse(f.n).name)) codigos++;
+      const nombre = path.parse(f.n).name;
+      // Una FECHA o un NÚMERO a secas («14-01-03.pdf», «246.pdf») es un número de revista, no el código de un
+      // artículo («A0002320-001-000»): «Science magazine 2014» (51 números) se tomó por obra en artículos.
+      if (/^\d{1,4}([-_. ]\d{1,2}){0,2}$/.test(nombre)) continue;
+      if (!/\p{L}{3}/u.test(nombre)) codigos++;
     }
     for (const h of x.hijos) recorrer(h);
   };
@@ -672,6 +678,15 @@ async function esDiscografia(n) {
   if (!muestra) return null;
   const ma = await musicaOAudiolibro(muestra.abs, { rutaRel: muestra.rel });
   if ((ma.probabilidades?.musica || 0) < 0.5) return null;
+  // Una CAJA sin más (ni el nombre dice discografía ni las subcarpetas nombran al artista) se confirma también sobre la
+  // carpeta ENTERA: «The New Meditation Handbook» (4 discos de un libro conocido, ID3) y «Joseph Campbell - World
+  // Mythology…» (Volume I/II, género «Lecture», pistas de 91 min) son audiolibros/conferencias en discos, y un disco
+  // suelto de muestra no lo ve (tercer seco de M:, 7-dic).
+  if (!porNombre && casan < n.hijos.length * 0.6) {
+    const todo = await musicaOAudiolibro(n.abs, { rutaRel: n.rel });
+    const p = todo.probabilidades || {};
+    if ((p.musica || 0) < Math.max(p.audiolibro || 0, p.podcast || 0)) return null;
+  }
   return { artista: artista || n.nombre, casan, por: porNombre ? 'el nombre dice discografía' : caja && casan < n.hijos.length * 0.6 ? `caja de ${n.hijos.length} discos con nombre común` : `carpeta con el nombre del artista «${artista}»`, señales: ma.señales.slice(0, 3) };
 }
 

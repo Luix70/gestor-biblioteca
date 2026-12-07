@@ -26,7 +26,7 @@ import { leerMetadatosAudio, esAudio } from './lector-audio.js';
 
 const RE_NOMBRE_AUDIOLIBRO = /\b(audio\s*-?\s*libros?|audio\s*-?\s*books?|livres?\s*audio|h[öo]rb[üu]ch(er)?|audiolibro|unabridged|abridged|integral|narrad[oa]|narrated|le[íi]do\s+por|read\s+by|dramatizad[oa]|radioteatro|radionovela)\b/i;
 const RE_PISTA_CAPITULO = /\b(cap[ií]tulo|chapter|chapitre|kapitel|capitolo|parte|part|track\s*\d{3})\b/i;
-const RE_GENERO_AUDIOLIBRO = /\b(audio\s*books?|audiolibros?|speech|spoken(\s*word)?|h[öo]rbuch|books?\s*&?\s*spoken|literatura|literature|lectura|narrativa|cuentos?)\b/i;
+const RE_GENERO_AUDIOLIBRO = /\b(audio\s*books?|audiolibros?|speech|spoken(\s*word)?|h[öo]rbuch|books?\s*&?\s*spoken|literatura|literature|lectura|narrativa|cuentos?|lectures?|conferencias?)\b/i;
 const RE_GENERO_MUSICA = /\b(rock|pop|jazz|blues|classical|cl[aá]sica|soundtrack|banda\s*sonora|electronic|electr[oó]nica|dance|house|techno|metal|punk|folk|country|reggae|hip[\s-]?hop|rap|r&b|soul|funk|disco|flamenco|salsa|tango|bolero|latin|world|new\s*age|ambient|indie|alternative|gospel|opera|[oó]pera|chanson|canci[oó]n|copla|rumba|ska|grunge|trance|instrumental|orchestral|piano|guitar)\b/i;
 const RE_NOMBRE_MUSICA = /\b(discograf[ií]a|discography|greatest\s+hits|grandes\s+[eé]xitos|best\s+of|lo\s+mejor\s+de|ost|soundtrack|banda\s+sonora|remaster(ed)?|deluxe(\s+edition)?|flac|ape|320\s*kbps|lossless|vinyl|vinilo|single|ep|lp)\b/i;
 const RE_NOMBRE_PODCAST = new RegExp('\\b(podcasts?|episodios?|episodes?|ep\\.?\\s*\\d{1,4}|programa\\s*\\d+|radio\\s*show|feed)\\b', 'i');

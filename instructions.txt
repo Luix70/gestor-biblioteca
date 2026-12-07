@@ -5532,7 +5532,7 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
       · Discografía: «Vivaldi, Antonio (1678-1741).COLLECTION.FLAC.APE» lo es (COLLECTION + formato de audio en el
         nombre; el artista sin fechas ni etiquetas, y por su apellido); una CAJA de discos con nombre común
         («Harmonia Mundi…/HM-Cent-01…20») viaja entera.
-      · SEMINARIO/congreso/workshop grabado (lo dice el nombre, el vídeo pesa ≥ 70 %): entero a clases grabadas
+      · SEMINARIO/congreso grabado (lo dice el nombre, el vídeo pesa ≥ 70 %): entero a clases grabadas
         con sus PDF, no repartido entre _CINE, _SERIES y _EBOOKS.
       · OBRA DE CONSULTA EN ARTÍCULOS (≥ 50 documentos, ≥ 90 % con nombre de código como «A0002320-001-000.pdf»):
         entera a _EBOOKS/PreProceso, sin mirar el tamaño, no 2.800 «libros» sin título al Inbox.
@@ -5549,6 +5549,16 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
       · «Backup» en un TÍTULO no es una copia de seguridad personal: el nombre solo lo delata si, quitado eso,
         fechas y números, quedan como mucho dos palabras («_COPY BACKUP» sí; «SQL Server 2014 Backup and
         Recovery», no).
+    - Ajustes tras el tercer seco de M: (7-dic, madrugada):
+      · «Workshop/taller/masterclass/bootcamp» ya no hacen seminario: son nombres de cursos técnicos (The Gnomon
+        Workshop, LiveLessons-Workshop, video2brain … FX Workshop) y siguen en _TRAINING. Seminario = seminar,
+        webinar, conference, congreso, jornadas, summit.
+      · Una carpeta de números de revista con nombre de FECHA o NÚMERO («14-01-03.pdf», «246.pdf») no es una obra en
+        artículos: «Science magazine 2014» vuelve a ser una anualidad de revista.
+      · Una CAJA de discos (sin «discografía» en el nombre ni el artista en las subcarpetas) se confirma también sobre
+        la carpeta entera: audiolibros y conferencias en CD1…CD4 («The New Meditation Handbook», «Joseph Campbell -
+        World Mythology…», género ID3 «Lecture», pistas de 91 min) no son discografías. El género ID3 «Lecture(s)» o
+        «Conferencia» cuenta como no-música.
     Seguridad: el seco guarda un guion (24 h) que --ejecutar aplica comprobando que cada carpeta sigue igual; cada
     unidad pasa por SCOUT/.scout-<n> con una nota de su destino (un corte se termina de colocar en la siguiente
     ejecución); diario logs/scout/movimientos-<fecha>.jsonl para --deshacer; las carpetas de origen que quedan
