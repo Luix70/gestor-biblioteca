@@ -61,6 +61,8 @@ export const RE_MARCA_FORMACION = /(?:^|[^a-z])(digital[\s._-]*tutors|lynda(?:[\
  * cuenta como un segmento ENTERO de la ruta; quien lo use debe exigir además vídeo (el código no basta).
  */
 const RE_LYNDA_ABREVIADO = /^Lc[A-Z][A-Za-z0-9]{3,}(?:\.part0*\d+)?$/;
+// Lo mismo con Pluralsight: «Pt» + mayúscula («PtWinSrv12ConfActiveDir», «PtAdvTechJavaScriptjQuery.part1»).
+const RE_PLURALSIGHT_ABREVIADO = /^Pt[A-Z][A-Za-z0-9]{3,}(?:\.part0*\d+)?$/;
 
 /**
  * La marca de formación de una ruta relativa, o null: la explícita (RE_MARCA_FORMACION) o, si `conVideo`,
@@ -71,7 +73,9 @@ export function marcaFormacion(rel, { conVideo = false } = {}) {
   if (explicita) return explicita;
   if (!conVideo) return null;
   const segmentos = String(rel || '').split(/[\\/]/);
-  return segmentos.some((s) => RE_LYNDA_ABREVIADO.test(s)) ? 'Lynda (nombre abreviado «Lc…»)' : null;
+  if (segmentos.some((s) => RE_LYNDA_ABREVIADO.test(s))) return 'Lynda (nombre abreviado «Lc…»)';
+  if (segmentos.some((s) => RE_PLURALSIGHT_ABREVIADO.test(s))) return 'Pluralsight (nombre abreviado «Pt…»)';
+  return null;
 }
 
 const RE_TUTORIAL =/\b(udemy|lynda|pluralsight|coursera|edx|masterclass|skillshare|domestika|linkedin\s*learning|video2brain|packt|infiniteskills|cbt\s*nuggets|o'?reilly|tuts\s*\+|tutorial(es|s)?|course|curso|lesson|lecci[oó]n|clase|training|workshop|taller|webinar|bootcamp|m[oó]dulo|module|modulo|learning|learn|fundamentals|beginners?|getting\s+started|infinite\s*skills|vtc|educator|formation|livelessons|digital\s*tutors|gnomon|essentials|mastering|for\s+dummies|week\s*\d+|semana\s*\d+|data\s*\/\s*movies)\b/i;

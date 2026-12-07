@@ -137,7 +137,9 @@ export function ficherosFechados(nombres) {
     const mesNumerico = new RegExp('(?<!\\d)' + año[1] + '[\\s-]+(0?[1-9]|1[0-2])(?!\\d)').test(plano);
     if (!mesNumerico && !RE_NOMBRE_MES.test(plano)) continue;
     // La cabecera = lo que hay antes del primer paréntesis, del primer nombre de mes, del año o de «N 23».
-    const corte = Math.min(...[plano.search(/[([]/), plano.search(RE_NOMBRE_MES), plano.indexOf(año[1]), plano.search(/\b(n|no|nr|num|nº)\s*\d/)]
+    // También ante el Nº suelto que precede a la fecha («Sciences_avenir_809_Juillet_2014» → «Sciences avenir»).
+    const corte = Math.min(...[plano.search(/[([]/), plano.search(RE_NOMBRE_MES), plano.indexOf(año[1]), plano.search(/\b(n|no|nr|num|nº)\s*\d/),
+      plano.search(/(?<=^|\s)\d{1,4}(?=\s)/)]
       .filter((i) => i >= 0));
     const delante = base.replace(/[._]+/g, ' ').slice(0, corte).replace(/[\s\-–,;:#]+$/, '').trim();
     const clave = palabrasDe(delante).join(' ');
