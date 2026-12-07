@@ -101,7 +101,7 @@ export async function cotejarObraEnBiblioteca(db, titulo, partes) {
 const RE_PALABRA_REVISTA = new RegExp('\\b(magazines?|revistas?|zeitschriften?|riviste|rivista|journal\\s+issues|issues|n[uú]meros|anualidad|annual\\s+collection|full\\s+year|complete\\s+year|a[ñn]o\\s+completo)\\b', 'gi');
 
 // Lo que añade quien sube la descarga: colección, parte, la web de origen, el formato.
-const RE_RUIDO_DESCARGA = new RegExp('\\b(collections?|colecci[oó]n|part\\s*\\d+|avaxhm|avaxhome|true\\s*pdf|all|hq|pdf|ebooks?)\\b', 'gi');
+const RE_RUIDO_DESCARGA = new RegExp('\\b(collections?|colecci[oó]n|part\\s*\\d+|avaxhm|avaxhome|true\\s*pdf|all|hq|pdf|ebooks?|full(?=\\s+(?:\\d{4}|collection)|\\s*$))\\b', 'gi');
 
 /** ¿Los ficheros son solo NÚMEROS de revista («246.pdf», «07.pdf», «7-8.pdf»)? La mayoría (≥ 80 %). */
 export function ficherosSonNumeros(nombres) {
