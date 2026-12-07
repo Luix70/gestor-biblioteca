@@ -31,7 +31,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { progreso } from './progreso-cli.js';
 import { buscarComprimidos, expandirComprimido, multiparteIncompleto, moverAIncompletos, primeraParte, RE_ERROR_INCOMPLETO,
-  leerFichaImagen, SUFIJO_FICHA, VERSION_FICHA, listarConTamanos, extraerEntradas } from './scout-expandir.js';
+  leerFichaImagen, SUFIJO_FICHA, VERSION_FICHA, listarConTamanos, extraerEntradas, desarrolloAlLado } from './scout-expandir.js';
 import { detalleComprimido, detalleDeListado, claseDe } from './scout.js';
 import { destinoLibre } from './mover-arbol.js';
 
@@ -133,12 +133,13 @@ export async function leerLista(rutaLista) {
  * con las herramientas de ESTE equipo va a `pendientes` (para el otro: el NAS no tiene UnRAR; al tar de Windows le
  * faltan códecs que el bsdtar del NAS sí trae).
  */
-export async function expandirArbol(raiz, { ejecutar = false, diario = null, lista = null, log = console.log, alAvanzar = () => {} } = {}) {
+export async function expandirArbol(raiz, { ejecutar = false, diario = null, lista = null, soloDesarrollados = false, log = console.log, alAvanzar = () => {} } = {}) {
   raiz = path.resolve(raiz);
   if (diario) await fs.mkdir(path.dirname(diario), { recursive: true });
   const anotar = async (obj) => { if (diario) await fs.appendFile(diario, JSON.stringify({ fecha: new Date(), ...obj }) + '\n'); };
   const totales = { listados: 0, abrir: 0, documentos: 0, dejados: 0, ya_decididos: 0, sin_listar: 0, partidos: 0,
-    expandidos: 0, ficheros: 0, docs_extraidos: 0, incompletos: 0, fallidos: 0, gb_a_descomprimir: 0 };
+    expandidos: 0, ficheros: 0, docs_extraidos: 0, incompletos: 0, fallidos: 0, gb_a_descomprimir: 0,
+    ya_desarrollados: 0, gb_liberados: 0 };
   const motivos = {};            // motivo de «dejar» → { n, bytes }
   const pendientes = [];         // { rel, motivo } para el otro equipo
   const fallidos = [];
@@ -196,6 +197,21 @@ export async function expandirArbol(raiz, { ejecutar = false, diario = null, lis
         continue;
       }
       totales.listados++;
+      // YA DESARROLLADO al lado (todo lo que lista está en el disco, mismo nombre y tamaño): el comprimido sobra y se
+      // borra con todas sus partes, sea cual sea su contenido (usuario, 7-dic, «A Secular Age»: rar de 1,2 GB junto
+      // a su carpeta). Nada se pierde: cada fichero está fuera, idéntico en tamaño.
+      const baseC = primeraParte(c.nombre, c.partes)?.base || c.nombre;
+      const desarrollo = await desarrolloAlLado(c.dir, baseC, listado.entradas).catch(() => null);
+      if (desarrollo) {
+        totales.ya_desarrollados++;
+        totales.gb_liberados += c.bytes / 1024 ** 3;
+        p1.nota(`   ♻️  ya desarrollado en «${relativa(raiz, desarrollo) || '.'}»: ${rel} (${GB(c.bytes)})${ejecutar ? ' → borrado' : ' → se borraría'}`);
+        if (ejecutar) for (const parte of c.partes) await fs.rm(path.join(c.dir, parte), { force: true });
+        await anotar({ comprimido: rel, decision: 'ya-desarrollado', desarrollo, partes: c.partes, entradas: listado.entradas.length, borrado: ejecutar });
+        continue;
+      }
+      // `--solo-desarrollados`: solo se retiran los redundantes; nada se abre ni se decide.
+      if (soloDesarrollados) continue;
       const decision = decidirApertura(listado.entradas);
       const bytesDentro = listado.entradas.reduce((s, e) => s + e.bytes, 0);
       decididos.push({ ...c, decision, bytesDentro });
@@ -275,6 +291,7 @@ export async function expandirArbol(raiz, { ejecutar = false, diario = null, lis
     raices = salieron;
   }
   totales.gb_a_descomprimir = Math.round(totales.gb_a_descomprimir * 10) / 10;
+  totales.gb_liberados = Math.round(totales.gb_liberados * 10) / 10;
   return { totales, motivos, pendientes, fallidos, ejemplosAbrir };
 }
 

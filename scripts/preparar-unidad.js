@@ -12,7 +12,11 @@
  * Seco por defecto (solo dice qué haría). Pensado para el NAS (los discos están allí: sin red de por medio), pero
  * corre igual en el PC contra una unidad de red.
  *
- *   node scripts/preparar-unidad.js "<ruta>" [--ejecutar] [--solo-comprimidos | --solo-imagenes] [--lista <fichero>]
+ *   node scripts/preparar-unidad.js "<ruta>" [--ejecutar] [--solo-comprimidos | --solo-imagenes | --solo-desarrollados] [--lista <fichero>]
+ *
+ *   Un comprimido YA DESARROLLADO al lado (todo lo que lista está fuera, mismo nombre y tamaño) se borra siempre: es
+ *   una copia redundante («A Secular Age», 7-dic). `--solo-desarrollados` hace SOLO eso (no abre ni decide nada):
+ *   sirve para limpiar lo que ya está clasificado en _SCOUT.
  *
  *   El seco ya lista y decide: dice cuántos se abrirían y cuántos GB habría que descomprimir.
  *   REPARTO PC/NAS (usuario, 6-dic: «delegando en el PC o en el NAS según convenga»): lo pesado, en el NAS (disco
@@ -42,13 +46,15 @@ const RAIZ_APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const args = process.argv.slice(2);
 const EJECUTAR = args.includes('--ejecutar');
 const SOLO_COMPRIMIDOS = args.includes('--solo-comprimidos');
+const SOLO_DESARROLLADOS = args.includes('--solo-desarrollados');
+const SOLO_COMPRIMIDOS_O_DESARROLLADOS = SOLO_COMPRIMIDOS || SOLO_DESARROLLADOS;
 const SOLO_IMAGENES = args.includes('--solo-imagenes');
 const iLista = args.indexOf('--lista');
 const RUTA_LISTA = iLista >= 0 ? args[iLista + 1] : null;
 const raiz = args.find((a, i) => !a.startsWith('--') && !(iLista >= 0 && i === iLista + 1));
 
 if (!raiz || !(await fs.stat(raiz).catch(() => null))?.isDirectory()) {
-  console.log('Uso: node scripts/preparar-unidad.js "<ruta>" [--ejecutar] [--solo-comprimidos | --solo-imagenes] [--lista <fichero>]');
+  console.log('Uso: node scripts/preparar-unidad.js "<ruta>" [--ejecutar] [--solo-comprimidos | --solo-imagenes | --solo-desarrollados] [--lista <fichero>]');
   process.exit(1);
 }
 
@@ -86,8 +92,10 @@ try {
       ultimoEstado = Date.now();
       estado(`1/2 comprimidos · ${fase}`, { comprimidos: totales });
     };
-    comprimidos = await expandirArbol(raiz, { ejecutar: EJECUTAR, diario: EJECUTAR ? diario : null, lista, alAvanzar });
+    comprimidos = await expandirArbol(raiz, { ejecutar: EJECUTAR, diario: EJECUTAR ? diario : null, lista, soloDesarrollados: SOLO_DESARROLLADOS, alAvanzar });
     const t = comprimidos.totales;
+    console.log(`
+   ♻️  Ya desarrollados al lado: ${t.ya_desarrollados} comprimido(s) · ${t.gb_liberados} GB ${EJECUTAR ? 'liberados' : 'se liberarían'}`);
     console.log(`\n   📦 Comprimidos: ${t.listados} listados · ${t.ya_decididos} ya decididos en otra pasada · ${t.sin_listar} sin poder listar · ${t.partidos} partidos`);
     console.log(`      ${EJECUTAR ? 'Abiertos' : 'Se abrirían'}: ${t.abrir} enteros + ${t.documentos} mixtos (solo sus documentos) · ${t.gb_a_descomprimir} GB a descomprimir`);
     if (EJECUTAR) console.log(`      Resultado: ${t.expandidos} expandidos (${t.ficheros} ficheros) · ${t.docs_extraidos} documentos sacados de mixtos · ${t.incompletos} a _INCOMPLETOS · ${t.fallidos} con error`);
@@ -111,12 +119,12 @@ try {
       console.log(`\n   ⏭️  ${comprimidos.pendientes.length} pendiente(s) para el ${EQUIPO === 'pc' ? 'NAS' : 'PC'}: ${rutaPendientes}`);
     }
   }
-  if (!SOLO_COMPRIMIDOS) {
+  if (!SOLO_COMPRIMIDOS_O_DESARROLLADOS) {
     await estado('2/2 imágenes de disco (ficha + documentos)', { comprimidos: comprimidos?.totales });
     imagenes = await inspeccionarImagenes(raiz, { ejecutar: EJECUTAR, diario: EJECUTAR ? diario : null });
     console.log(`\n   💿 Imágenes: ${imagenes.imagenes} · ya leídas ${imagenes.ya_leidas} · leídas ahora ${imagenes.leidas} · ilegibles ${imagenes.ilegibles} · con documentos ${imagenes.con_documentos} (${imagenes.documentos} extraídos)`);
   }
-  if (EJECUTAR) {
+  if (EJECUTAR && !SOLO_DESARROLLADOS) {
     await fs.writeFile(path.join(raiz, MARCA_PREPARADA), JSON.stringify({ fecha: new Date(), comprimidos: comprimidos?.totales, imagenes, diario: path.relative(RAIZ_APP, diario) }, null, 2), 'utf8');
   }
   await estado('TERMINADO', { comprimidos: comprimidos?.totales, fallidos: comprimidos?.fallidos?.length, pendientes: comprimidos?.pendientes?.length, imagenes });

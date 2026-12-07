@@ -185,6 +185,36 @@ export async function listarConTamanos(dir, nombre, hermanos = [nombre]) {
 }
 
 /**
+ * ¿Está YA DESARROLLADO al lado? (usuario, 7-dic: «un audiolibro en el que residía el comprimido junto con su
+ * desarrollo… una vez esté descomprimido, se deseche el rar» — «ASecularAge.part1»: 1,2 GB de rar junto a su carpeta).
+ * Cierto si CADA entrada del listado está en el disco con el mismo nombre y el mismo tamaño, bajo la carpeta del
+ * comprimido o bajo su carpeta homónima (la que deja expandirComprimido). Un solo fichero que falte o difiera → no.
+ * @param {{ruta:string, bytes:number}[]} entradas  de listarConTamanos
+ * @returns {Promise<string|null>} la carpeta donde está el desarrollo, o null
+ */
+export async function desarrolloAlLado(dir, base, entradas) {
+  if (!entradas?.length) return null;
+  const tamano = async (p) => (await fs.stat(p).catch(() => null))?.size ?? -1;
+  const casaEn = async (raizDesarrollo, quitar = '') => {
+    for (const e of entradas) {
+      const rel = quitar ? e.ruta.slice(quitar.length) : e.ruta;
+      if ((await tamano(path.join(raizDesarrollo, ...rel.split('/')))) !== e.bytes) return false;
+    }
+    return true;
+  };
+  // Tal cual (el comprimido traía su carpeta arriba, o sus ficheros sueltos) o dentro de la carpeta homónima.
+  if (await casaEn(dir)) return dir;
+  if (await casaEn(path.join(dir, base))) return path.join(dir, base);
+  // Una sola carpeta arriba que al expandir tomó el nombre del comprimido.
+  const arriba = new Set(entradas.map((e) => e.ruta.split('/')[0]));
+  if (arriba.size === 1 && entradas.every((e) => e.ruta.includes('/'))) {
+    const top = [...arriba][0] + '/';
+    if (await casaEn(path.join(dir, base), top)) return path.join(dir, base);
+  }
+  return null;
+}
+
+/**
  * Extrae SOLO las `rutas` indicadas de un comprimido a `destino` (los documentos de un comprimido mixto). Devuelve
  * cuántas están después en `destino`. El comprimido no se toca.
  */
