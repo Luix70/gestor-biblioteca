@@ -110,6 +110,51 @@ export function ficherosSonNumeros(nombres) {
   return numericos.length >= nombres.length * 0.8;
 }
 
+// Nombres de mes (en, es, fr, de, it; completos o abreviados de 3+ letras) para reconocer «(February-March 2014)».
+const RE_NOMBRE_MES = new RegExp('\\b(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sep(t(ember)?)?|oct(ober)?|nov(ember)?|dec(ember)?'
+  + '|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre'
+  + '|janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre'
+  + '|januar|februar|maerz|marz|juni|juli|oktober|dezember'
+  + '|gennaio|febbraio|aprile|maggio|giugno|luglio|settembre|ottobre|dicembre)\\b', 'i');
+
+/**
+ * ¿Los ficheros son NÚMEROS FECHADOS de una misma cabecera? («Photoshop User 2014-01.pdf»,
+ * «new-scientist-2013-01-05.pdf», «Kiplinger's Personal Finance 2014 01.pdf», «Nat'Images N 23 - Décembre
+ * 2013-Janvier 2014.pdf», «Mother.Earth.News (April - May 2014).pdf»). Cada uno: un año + (un mes numérico pegado
+ * al año o un nombre de mes), y lo que va DELANTE de la fecha —la cabecera— es el mismo en casi todos (≥ 80 %, al
+ * menos 3 ficheros). Devuelve { cabecera, periodo } o null. Un año suelto no basta: «Python 2014.pdf» no es un número.
+ */
+export function ficherosFechados(nombres) {
+  if (!nombres || nombres.length < 3) return null;
+  const años = [];
+  const cabeceras = new Map();   // clave normalizada → { texto, veces }
+  let fechados = 0;
+  for (const nombre of nombres) {
+    const base = String(nombre).replace(/\.[^.]+$/, '');
+    const plano = norm(base).replace(/[._]+/g, ' ');
+    const año = plano.match(/(?<!\d)(19[5-9]\d|20[0-4]\d)(?!\d)/);
+    if (!año) continue;
+    const mesNumerico = new RegExp('(?<!\\d)' + año[1] + '[\\s-]+(0?[1-9]|1[0-2])(?!\\d)').test(plano);
+    if (!mesNumerico && !RE_NOMBRE_MES.test(plano)) continue;
+    // La cabecera = lo que hay antes del primer paréntesis, del primer nombre de mes, del año o de «N 23».
+    const corte = Math.min(...[plano.search(/[([]/), plano.search(RE_NOMBRE_MES), plano.indexOf(año[1]), plano.search(/\b(n|no|nr|num|nº)\s*\d/)]
+      .filter((i) => i >= 0));
+    const delante = base.replace(/[._]+/g, ' ').slice(0, corte).replace(/[\s\-–,;:#]+$/, '').trim();
+    const clave = palabrasDe(delante).join(' ');
+    if (clave.length < 3) continue;
+    fechados++;
+    años.push(Number(año[1]));
+    const previa = cabeceras.get(clave);
+    cabeceras.set(clave, { texto: previa?.texto || delante, veces: (previa?.veces || 0) + 1 });
+  }
+  if (fechados < 3 || fechados < nombres.length * 0.8) return null;
+  const [mayor] = [...cabeceras.values()].sort((a, b) => b.veces - a.veces);
+  if (!mayor || mayor.veces < fechados * 0.8) return null;
+  const desde = Math.min(...años), hasta = Math.max(...años);
+  if (hasta - desde > 3) return null;   // una anualidad (o dos-tres), no un archivo de décadas mezcladas
+  return { cabecera: capitalizarCabecera(mayor.texto.replace(/-+/g, ' ').replace(/\s{2,}/g, ' ')), periodo: { desde, hasta } };
+}
+
 /**
  * Cabecera, periodo y numeración que dice el nombre de la carpeta de una tirada: «Circuit Cellar. 2011. Magazine»
  * → { cabecera:'Circuit Cellar', periodo:{desde:2011,hasta:2011}, dice_revista:true }. null si no queda nombre.
@@ -142,14 +187,26 @@ export function cabeceraDeCarpeta(nombreCarpeta) {
  * (inyectado: sin él no hay consulta de red/BD). Devuelve null si la carpeta no parece una tirada.
  */
 export async function identificarTirada(nombreCarpeta, nombres, { resolverIssn = null } = {}) {
-  const c = cabeceraDeCarpeta(nombreCarpeta);
-  if (!c) return null;
+  let c = cabeceraDeCarpeta(nombreCarpeta);
   const numeros = ficherosSonNumeros(nombres);
-  // Hace falta algo más que el nombre: la carpeta dice «revista»/«magazine», o lleva el año y los ficheros son números.
-  if (!c.dice_revista && !(c.periodo && numeros)) return null;
+  // Ficheros FECHADOS con la cabecera delante («Photoshop User 2014-01.pdf», «new-scientist-2013-01-05.pdf»,
+  // «Mother Earth News (February-March 2014).pdf»): una anualidad igual que «01.pdf…12.pdf». Antes solo se
+  // aceptaban números sueltos, y estas carpetas salían como «obra en 12 volúmenes» o «colección de 51 libros»
+  // (lotes 354-746 de M:, 7-dic). La cabecera común de los ficheros manda si la carpeta tiene un nombre críptico
+  // («MENfy2014» → «Mother Earth News»).
+  const fechados = ficherosFechados(nombres);
+  if (fechados) {
+    const propia = c && palabrasDe(fechados.cabecera).join(' ').includes(palabrasDe(c.cabecera).join(' '));
+    if (!c || !propia) c = { cabecera: fechados.cabecera, periodo: c?.periodo || fechados.periodo, dice_revista: c?.dice_revista || false };
+    if (!c.periodo) c.periodo = fechados.periodo;
+  }
+  if (!c) return null;
+  // Hace falta algo más que el nombre: la carpeta dice «revista»/«magazine», o lleva el año y los ficheros son
+  // números, o los ficheros son números FECHADOS de una misma cabecera.
+  if (!c.dice_revista && !(c.periodo && numeros) && !fechados) return null;
   const meses = nombres.filter((n) => mesesDeNombre(n) != null).length;
   // «1.pdf»…«12.pdf» en una carpeta de un año = los meses; números mayores = el nº de la revista.
-  const numeracion = !numeros ? null
+  const numeracion = fechados && !numeros ? 'fecha' : !numeros ? null
     : meses === nombres.length && nombres.length <= 12 && c.periodo && c.periodo.desde === c.periodo.hasta ? 'mes' : 'numero';
   let issn = null, fuente_issn = null;
   if (resolverIssn) {
