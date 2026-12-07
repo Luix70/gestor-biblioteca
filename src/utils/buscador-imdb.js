@@ -227,6 +227,25 @@ export function identificarAudiovisual(titulo, { anio = null } = {}) {
 }
 
 /**
+ * La obra de un IDENTIFICADOR de IMDb («tt0137523», o el enlace «imdb.com/title/tt0137523/» de una nota .nfo), con
+ * su tipo SCOUT. Es la prueba más firme que puede traer una descarga: no hay homónimos (usuario, 7-dic: a _CINE solo
+ * lo identificado por IMDb «o por la descripción adjunta»). null si no está o no hay imdb.db.
+ * @returns {{tipo:string, documental:boolean, ficha:object, candidatos:object[], seguro:true}|null}
+ */
+export function identificarPorId(id) {
+  if (!abrir()) return null;
+  const m = String(id || '').match(/tt(\d{6,9})/i);
+  if (!m) return null;
+  stmts.porId ||= db.prepare('SELECT * FROM titulos WHERE id = ?');
+  const fila = stmts.porId.get(Number(m[1]));
+  if (!fila) return null;
+  const ficha = fichaDe(fila);
+  const t = TIPO_SCOUT[ficha.tipo_imdb] || 'pelicula';
+  const tipo = t !== 'serie' && ficha.generos.includes('Documentary') ? 'documental' : t;
+  return { tipo, documental: ficha.generos.includes('Documentary'), ficha, candidatos: [ficha], seguro: true };
+}
+
+/**
  * El EPISODIO `temporada`x`episodio` de la serie `titulo` («Breaking Bad», 1, 2 → «Cat's in the Bag…»), para
  * clasificar episodios de series descargadas (usuario, 6-dic). La serie es la más votada con ese título (o la del año,
  * si se da). Devuelve { serie: <ficha>, episodio: <ficha> | null } o null si la serie no está.

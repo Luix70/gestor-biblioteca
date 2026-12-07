@@ -34,7 +34,7 @@ import { listarComprimido } from './extraer-archivo.js';
 import { moverArbol, destinoLibre, huella } from './mover-arbol.js';
 import { NOMBRE_GUIA, leerGuia } from './guia-ingesta.js';
 import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMuestra, agruparVideosSueltos } from './nombre-audiovisual.js';
-import { identificarAudiovisual } from './buscador-imdb.js';
+import { identificarAudiovisual, identificarPorId } from './buscador-imdb.js';
 import { idiomasDeVideos, idiomaDePista } from './pistas-video.js';
 import { musicaOAudiolibro, esLibretoDeDisco } from './musica-o-audiolibro.js';
 import { clasificarPorNombre, datosDelNombre } from './revista-por-nombre.js';
@@ -481,6 +481,33 @@ const hijosNumerados = (n) => {
   return subs.length >= 3 && subs.filter((h) => /^\(?\d{1,3}\)?[\s._-]/.test(h.nombre) || RE_PARTE.test(h.nombre)).length >= subs.length * 0.7;
 };
 
+// CONJUNTO DE VÍDEOS que no son obras: un curso con una subcarpeta por capítulo («HTML5, CSS3… Dreamweaver/03_Practical
+// _HTML5, 05_CSS3_Effects…» junto a «Exercise Files»), un programa de TV, las clases de una asignatura. Si de TODOS los
+// vídeos del subárbol (≥ 3) menos del 60 % parecen una obra (año, etiqueta de ripeo, ≥ 600 MB) y menos de la mitad
+// son episodios SxxEyy, la carpeta es UNA cosa: cada subcarpeta suelta no se identifica por nada (usuario, ejecución
+// en M:, 7-dic: «si dentro de una carpeta que es un curso hay subcarpetas para cada capítulo, las clasifica por
+// separado»). Un cajón genérico («Videos», «Descargas») no: ahí sí hay cosas sin relación.
+function conjuntoDeVideos(n) {
+  if (!n.hijos.length || RE_CAJON.test(n.nombre.trim())) return false;
+  const lista = [];
+  const recoger = (x) => {
+    for (const f of x.ficheros) if (f.clase === 'video' || f.clase === 'comprimido:video') lista.push(f);
+    for (const h of x.hijos) recoger(h);
+  };
+  recoger(n);
+  if (lista.length < 3) return false;
+  const p = lista.map((f) => ({ f, p: parsearNombreAudiovisual(f.n) }));
+  const obras = p.filter(({ f, p: q }) => q.anio || q.calidad || (f.b || 0) >= 600 * 1024 * 1024).length;
+  const episodios = p.filter(({ p: q }) => q.episodio != null);
+  // Episodios de UNA sola serie, cada uno en su subcarpeta («New.Detectives.Season.1/New.Detectives.Season.1.01.AH
+  // .part1/…»): también es una cosa. Varias series distintas (un cajón de series) no.
+  if (episodios.length >= lista.length * 0.5) {
+    const series = new Set(episodios.map(({ p: q }) => claveLetras(q.titulo || '')).filter(Boolean));
+    return series.size === 1;
+  }
+  return obras < lista.length * 0.6;
+}
+
 // Nombres de CAJÓN genérico: carpetas que agrupan cosas sin relación (y que sí conviene repartir).
 const RE_CAJON = new RegExp('^(libros?|books?|e-?books?|ebooks?\\s*\\w*|pdfs?|epubs?|documentos?|documents?|descargas?|downloads?|varios'
   + '|misc(elanea|ellaneous)?|otros?|others?|nueva\\s+carpeta(\\s*\\(\\d+\\))?|new\\s+folder(\\s*\\(\\d+\\))?|temp|tmp|backup|copia'
@@ -803,10 +830,11 @@ function pesosVideo(c) {
  * Devuelve { pesos, datos, indicios } (los mismos si no hay nada que añadir).
  */
 const TIPOS_CON_IMDB = new Set(['pelicula', 'documental', 'serie']);
-function contrastarConImdb(tipoNombre, pesos, datos, indicios = []) {
-  if (!TIPOS_CON_IMDB.has(tipoNombre) || !datos?.titulo) return { pesos, datos, indicios };
-  let r = null;
-  try { r = identificarAudiovisual(datos.titulo, { anio: datos.anio || null }); } catch { r = null; }
+// `rDado`: una identificación ya hecha (por el tt-id de la nota .nfo adjunta, `identificarPorId`).
+function contrastarConImdb(tipoNombre, pesos, datos, indicios = [], rDado = null) {
+  if (!TIPOS_CON_IMDB.has(tipoNombre) || (!datos?.titulo && !rDado)) return { pesos, datos, indicios };
+  let r = rDado;
+  if (!r) try { r = identificarAudiovisual(datos.titulo, { anio: datos.anio || null }); } catch { r = null; }
   if (!r) return { pesos, datos, indicios };
   const f = r.ficha;
   // corto/especial de IMDb se archivan como película (no hay categoría propia); el género Documentary ya los hizo documental.
@@ -850,6 +878,244 @@ function contrastarConImdb(tipoNombre, pesos, datos, indicios = []) {
     episodios_imdb: f.episodios,
   };
   return { pesos: nuevos, datos: datosImdb, indicios: [...indicios, resumen] };
+}
+
+// ═════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+// POLÍTICA DE CERTEZA (usuario, 7-dic, tras la ejecución en M: que repartió cursos, DVD y colecciones en miles de
+// «películas» y hubo que deshacerla): SCOUT solo MUEVE lo que sabe con certeza, y nunca rompe una unidad.
+//   1. La UNIDAD es la carpeta que cuelga de la raíz o de un cajón sin significado («Descargas», «Sin clasificar»…).
+//      Viaja ENTERA. Una carpeta dentro de una carpeta («X.part1/X») es el rastro de una descompresión: la misma.
+//   2. Una unidad que contiene SOFTWARE nunca se rompe: entera a _SOFTWARE si el software manda; si no, se queda.
+//   3. Si lo de dentro es de UNA clase (un curso por capítulos, una colección de libros, un audiolibro en volúmenes,
+//      una serie por episodios) → la unidad entera a esa clase. Si son clases DISTINTAS bien identificadas (cine y
+//      documentales mezclados, o muchas películas distintas) → CONTENEDOR: no se toca y se anota para pasarle SCOUT
+//      aparte, como a una raíz.
+//   4. UMBRALES: cine/documental/serie solo con IMDb seguro (por título y año, o por el tt-id de la nota .nfo
+//      adjunta) o con la serie probada por sus episodios; el resto, con confianza ≥ UMBRAL_MOVER. Lo que no llega
+//      SE QUEDA donde está (el informe lo lista como «sin certeza» con sus candidatos).
+//   5. El NOMBRE de la carpeta contenedora cuenta (usuario: «lo que haya bajo _TRAINING probablemente sean cursos;
+//      bajo _EBOOKS libros, revistas, audiolibros… también software, libros con código o diccionarios
+//      instalables»): lo que casa con ella se da por cierto; lo que la contradice, solo con prueba propia.
+// ═════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+
+/** Confianza mínima para mover lo que no es audiovisual (lo audiovisual pide IMDb). */
+const UMBRAL_MOVER = Number(process.env.SCOUT_UMBRAL_MOVER) || 0.8;
+
+// Lo que es «basura» o estructura (copias, descartables, descargas a medias, papeles personales, interés dudoso):
+// su decisión no depende de identificar una obra.
+const TIPOS_ESTRUCTURALES = new Set(['duplicado', 'descartable', 'incompleto', 'personal', 'dudoso']);
+const TIPOS_AV_IMDB = new Set(['pelicula', 'documental', 'serie']);
+const TIPOS_BIBLIOTECA = new Set(['ebook', 'revista', 'comic', 'audiolibro']);
+
+// Lo que el NOMBRE de una carpeta contenedora dice de lo que hay debajo (la más cercana manda).
+const PISTAS_DE_CONTENEDOR = [
+  [/\b(training|trainings|cursos?|courses?|tutorials?|tutoriales|formaci[oó]n|lessons|clases|aprendizaje|learning)\b/i,
+    ['tutorial', 'curso-video', 'curso-audio']],
+  [/\b(audiolibros?|audiobooks?|audio\s*libros?)\b/i, ['audiolibro']],
+  [/\b(revistas?|magazines?)\b/i, ['revista']],
+  [/\b(comics?|c[oó]mics|manga|bd)\b/i, ['comic']],
+  // Bajo una carpeta de libros también hay software (diccionarios instalables, el código de un libro): no se saca.
+  [/\b(e-?books?|libros?|books?|biblioteca|library|lecturas?)\b/i, ['ebook', 'revista', 'comic', 'audiolibro', 'software']],
+  [/\b(documentales?|documentar(y|ies)|docus?)\b/i, ['documental', 'serie']],
+  [/\b(series|tv\s*shows?|televisi[oó]n)\b/i, ['serie', 'documental']],
+  [/\b(cine|pel[ií]culas?|movies?|films?|filmoteca)\b/i, ['pelicula', 'documental', 'concierto']],
+  [/\b(m[uú]sica|music|discograf[ií]as?|conciertos?)\b/i, ['musica', 'concierto']],
+  [/\b(software|programas|apps|aplicaciones|utilidades|utilities|juegos|games)\b/i, ['software']],
+];
+
+/** Las clases que sugieren las carpetas que CONTIENEN a `rel` (la más cercana con pista), o null. */
+function pistaDeContenedor(rel) {
+  const dirs = String(rel || '').split('/').filter(Boolean).slice(0, -1).reverse();
+  for (const d of dirs) {
+    const nombre = nombreDeCajon(d).replace(/[._-]+/g, ' ');
+    for (const [re, tipos] of PISTAS_DE_CONTENEDOR) if (re.test(nombre)) return { carpeta: d, tipos };
+  }
+  return null;
+}
+
+/** ¿Hay un tt-id de IMDb en las notas (.nfo/.txt) adjuntas? → la identificación por id, o null. */
+function imdbDeNotas(a) {
+  for (const nota of a.notas || []) {
+    const m = String(nota.texto || '').match(/imdb\.[a-z.]+\/title\/(tt\d{6,9})|\b(tt\d{7,9})\b/i);
+    if (!m) continue;
+    const r = identificarPorId(m[1] || m[2]);
+    if (r) return r;
+  }
+  return null;
+}
+
+/**
+ * ¿Es CIERTA la clasificación de esta acción? Devuelve { ok, por } (por = el porqué, para el informe).
+ * Puede completar la acción con IMDb por la nota adjunta (si la trae y el nombre no bastó).
+ */
+function certeza(a) {
+  const c = a.cat;
+  const tipo = c.tipo;
+  const pista = pistaDeContenedor(a.rel);
+  if (TIPOS_ESTRUCTURALES.has(tipo)) return { ok: true, por: 'decisión estructural' };
+  if (tipo === 'indefinido') {
+    // Sin ganador claro: la carpeta contenedora decide si su clase es una de las candidatas con peso.
+    const elegida = pista && c.candidatos.find((x) => pista.tipos.includes(x.tipo) && x.prob >= 0.2);
+    if (elegida) return { ok: true, por: `«${pista.carpeta}» dice ${elegida.tipo}`, adoptar: elegida.tipo };
+    return { ok: false, por: 'sin ganador claro' };
+  }
+  if (pista && pista.tipos.includes(tipo)) return { ok: true, por: `bajo «${pista.carpeta}»` };
+  // Bajo una carpeta de libros, el software (diccionario instalable, el código de un libro) no se saca a _SOFTWARE.
+  if (pista && tipo === 'software' && pista.tipos.includes('ebook')) return { ok: false, por: `software bajo «${pista.carpeta}» (¿diccionario, código de un libro?)` };
+  const contradice = pista ? ` (y «${pista.carpeta}» sugiere ${pista.tipos[0]})` : '';
+  if (TIPOS_AV_IMDB.has(tipo)) {
+    if (!c.datos?.imdb) {
+      const r = imdbDeNotas(a);
+      if (r) {
+        const im = contrastarConImdb(tipo, { [tipo]: 1 }, c.datos || {}, c.indicios || [], r);
+        const nueva = clasificacion(im.pesos, { indicios: [...im.indicios, 'IMDb por el enlace de la nota adjunta'], datos: im.datos, conclusion: tituloConAnio(im.datos), via: c.via });
+        a.cat = { ...nueva, guia: c.guia };
+      }
+    }
+    if (a.cat.datos?.imdb) return { ok: true, por: `IMDb ${a.cat.datos.imdb}` };
+    // Una serie probada por su estructura (SxxEyy, capítulos numerados con el mismo nombre, el programa en cada vídeo).
+    if (tipo === 'serie' && (c.indicios || []).some((x) => /SxxEyy|capítulos numerados|es el PROGRAMA/.test(x))) return { ok: true, por: 'episodios numerados' };
+    return { ok: false, por: `sin identificar en IMDb${contradice}` };
+  }
+  if (c.confianza >= UMBRAL_MOVER && !pista) return { ok: true, por: `confianza ${Math.round(c.confianza * 100)} %` };
+  // Contra la carpeta contenedora hace falta más: confianza alta de verdad.
+  if (c.confianza >= 0.9) return { ok: true, por: `confianza ${Math.round(c.confianza * 100)} %, aunque${contradice}` };
+  return { ok: false, por: `confianza ${Math.round(c.confianza * 100)} %${contradice}` };
+}
+
+/** Una acción que se queda donde está, con el porqué y (si la había) la clasificación propuesta. */
+function quedarse(base, estado, motivo, cat = null) {
+  return { tipo: 'dejar', estado, abs: base.abs, rel: base.rel, ...(base.ficheros ? { ficheros: base.ficheros } : {}), motivo, bytes: base.bytes, ...(cat ? { cat } : {}) };
+}
+
+/**
+ * Aplica la política de certeza a las acciones de `decidir`: agrupa por UNIDAD, une lo que el análisis partió,
+ * aparta los contenedores y deja en su sitio lo incierto. Devuelve la nueva lista.
+ */
+function aplicarCerteza(acciones, raizNodo) {
+  // Las unidades: los hijos de la raíz y de los cajones (que son raíces a su vez).
+  const unidades = new Map();
+  const cajones = new Set();
+  const recorrer = (n) => {
+    cajones.add(n.abs);
+    for (const h of n.hijos) (esRaiz(h) ? recorrer(h) : unidades.set(h.abs, h));
+  };
+  recorrer(raizNodo);
+  const unidadDe = (abs) => {
+    for (let d = abs; ; d = path.dirname(d)) {
+      if (unidades.has(d)) return d;
+      if (cajones.has(d) || path.dirname(d) === d) return null;
+    }
+  };
+
+  const fuera = [];
+  const porUnidad = new Map();
+  for (const a of acciones) {
+    const u = unidadDe(a.abs);
+    // Sueltos de la raíz o de un cajón: cada uno es su propia unidad.
+    if (!u) { fuera.push(a); continue; }
+    if (!porUnidad.has(u)) porUnidad.set(u, []);
+    porUnidad.get(u).push(a);
+  }
+
+  const resultado = [];
+  const decidirSuelta = (a) => {
+    if (a.tipo !== 'clasificar') { resultado.push(a); return; }
+    const v = certeza(a);
+    if (!v.ok) { resultado.push(quedarse(a, 'sin-certeza', v.por, a.cat)); return; }
+    if (v.adoptar) {
+      const via = TIPOS_BIBLIOTECA.has(v.adoptar) ? (a.ficheros ? 'inbox' : 'preproceso') : null;
+      a.cat = { ...a.cat, tipo: v.adoptar, via, conclusion: `${a.cat.conclusion} → ${v.adoptar} (${v.por})` };
+    }
+    a.cat = { ...a.cat, indicios: [...(a.cat.indicios || []), `✔ certeza: ${v.por}`] };
+    resultado.push(a);
+  };
+  fuera.forEach(decidirSuelta);
+
+  for (const [u, grupo] of porUnidad) {
+    const n = unidades.get(u);
+    const nombre = n.nombre.replace(/\.part0*\d+$/i, '');
+    const base = { abs: n.abs, rel: n.rel, bytes: n.tot.bytes };
+    // Algo dentro que no se toca (una guía del usuario, una carpeta ilegible): la unidad entera se queda.
+    const intocable = grupo.find((a) => a.tipo === 'dejar');
+    if (intocable) { resultado.push(quedarse(base, 'sin-certeza', `dentro: ${intocable.motivo} (${intocable.rel})`)); continue; }
+    // La unidad ya es UNA acción entera: solo falta la certeza.
+    if (grupo.length === 1 && grupo[0].abs === n.abs && !grupo[0].ficheros) {
+      const a = grupo[0];
+      // Documentos con su AUDIO, y el audio es lo que pesa («Robert Irwin - The Orgasm Maestro Method/Volume 1…7»,
+      // cada volumen con su PDF y su MP3): una colección de AUDIOLIBROS, no de ebooks (usuario, 7-dic).
+      const subsConAudio = n.hijos.filter((h) => h.tot.audio > 0).length;
+      if (a.tipo === 'clasificar' && a.cat.tipo === 'ebook' && !n.tot.video && n.tot.audio >= 3 && n.tot.abytes >= n.tot.bytes * 0.6) {
+        a.cat = { ...a.cat, tipo: 'audiolibro', via: 'inbox',
+          guia: subsConAudio >= 2 ? { accion: 'coleccion-audiolibros' } : { accion: 'audiolibro' },
+          conclusion: `${nombre}: ${subsConAudio >= 2 ? `colección de audiolibros (${subsConAudio} carpetas)` : 'audiolibro'} con sus documentos`,
+          indicios: [...(a.cat.indicios || []), `el audio pesa el ${Math.round((n.tot.abytes / n.tot.bytes) * 100)} % (${n.tot.audio} pistas) junto a los documentos`] };
+      }
+      decidirSuelta(a);
+      continue;
+    }
+
+    // Varias acciones dentro: ¿de qué clase es la unidad?
+    const bytesDe = (a) => a.bytes || 0;
+    const porTipo = new Map();
+    for (const a of grupo) porTipo.set(a.cat.tipo, (porTipo.get(a.cat.tipo) || 0) + bytesDe(a));
+    const total = [...porTipo.values()].reduce((s, b) => s + b, 0) || 1;
+    const [dominante, bytesDom] = [...porTipo.entries()].sort((x, y) => y[1] - x[1])[0];
+    const reparto = [...porTipo.entries()].sort((x, y) => y[1] - x[1]).map(([t, b]) => `${t} ${Math.round((b / total) * 100)} %`).join(', ');
+    const miembros = grupo.filter((a) => a.cat.tipo === dominante);
+    const pista = pistaDeContenedor(n.rel + '/x');   // la propia unidad cuenta como contenedora de sus partes
+
+    // SOFTWARE dentro: nunca se rompe.
+    if (porTipo.has('software') && !(pista && pista.tipos.includes('ebook'))) {
+      if ((porTipo.get('software') || 0) >= total * 0.5) {
+        const m = grupo.find((a) => a.cat.tipo === 'software');
+        resultado.push({ tipo: 'clasificar', ...base, motivo: 'software (unidad entera)', n: grupo.length, nombreDestino: nombreSeguro(nombre),
+          cat: { ...m.cat, conclusion: nombre, datos: { titulo: nombre }, indicios: [`unidad entera: ${reparto}`, '✔ certeza: el software manda y no se rompe'] } });
+      } else resultado.push(quedarse(base, 'sin-certeza', `contiene software y otras cosas (${reparto}): no se rompe; decides tú`));
+      continue;
+    }
+
+    const unaClase = bytesDom >= total * 0.8 && dominante !== 'indefinido';
+    if (!unaClase) {
+      // ¿Clases distintas, cada una bien identificada? → contenedor para un SCOUT aparte. Si no, sin certeza.
+      const ciertas = new Set(grupo.filter((a) => a.cat.tipo !== 'indefinido' && certeza({ ...a, cat: { ...a.cat } }).ok).map((a) => a.cat.tipo));
+      if (ciertas.size >= 2) resultado.push(quedarse(base, 'contenedor', `contenedor variopinto (${reparto}): pásale SCOUT aparte → node scripts/scout.js "${n.abs}"`));
+      else resultado.push(quedarse(base, 'sin-certeza', `mezcla sin clase clara (${reparto})`));
+      continue;
+    }
+
+    // Una sola clase. Obras audiovisuales DISTINTAS (muchas películas) → contenedor; partes de UNA → la unidad.
+    if (TIPOS_OBRA_AV.has(dominante)) {
+      // ¿Obras distintas? Por el id de IMDb si dos o más lo traen; si no, por el título, admitiendo que uno sea el
+      // principio del otro («New Detectives Season» y «The New Detectives: Case Studies…»: la misma serie).
+      const ids = new Set(miembros.map((a) => a.cat.datos?.imdb).filter(Boolean));
+      const claves = [...new Set(miembros.map((a) => claveLetras((a.cat.datos?.titulo || '').replace(/^(the|el|la|les?|los|las)\s+/i, ''))).filter(Boolean))];
+      const mismaRaiz = claves.length > 1 && claves.every((k) => claves.some((o) => o !== k && (o.startsWith(k.slice(0, 10)) || k.startsWith(o.slice(0, 10)))));
+      const titulos = { size: ids.size >= 2 ? ids.size : mismaRaiz ? 1 : claves.length };
+      if (titulos.size > 1) {
+        resultado.push(quedarse(base, 'contenedor', `${miembros.length} obras ${dominante} distintas (${titulos.size} títulos): pásale SCOUT aparte → node scripts/scout.js "${n.abs}"`));
+        continue;
+      }
+    }
+    // La unidad ENTERA como su clase, con la mejor clasificación de sus partes como base.
+    const mejor = miembros.slice().sort((x, y) => (y.cat.confianza || 0) - (x.cat.confianza || 0))[0];
+    const variosDocs = TIPOS_BIBLIOTECA.has(dominante) && miembros.length > 1;
+    const guia = dominante === 'audiolibro' && miembros.length > 1 ? { accion: 'coleccion-audiolibros' } : mejor.cat.guia;
+    const via = TIPOS_BIBLIOTECA.has(dominante) ? (variosDocs ? 'preproceso' : mejor.cat.via) : null;
+    const unida = {
+      tipo: 'clasificar', ...base, motivo: `${dominante} (unidad entera: ${miembros.length} partes)`, n: grupo.length,
+      nombreDestino: nombreSeguro(nombre), muestra: miembros.slice(0, 4).map((a) => a.rel),
+      cat: { ...mejor.cat, via, guia, conclusion: variosDocs ? `${nombre} (${miembros.length} partes, colección de carpeta)` : nombre,
+        datos: { ...(TIPOS_AV_IMDB.has(dominante) ? mejor.cat.datos : {}), titulo: TIPOS_AV_IMDB.has(dominante) ? mejor.cat.datos?.titulo || nombre : nombre },
+        indicios: [`unidad entera, no se rompe: ${reparto}`, ...(mejor.cat.indicios || []).slice(0, 4)] },
+    };
+    // La certeza de la unidad: la de su mejor parte (o la de la serie / IMDb que traiga).
+    const v = certeza(unida);
+    if (!v.ok) { resultado.push(quedarse(base, 'sin-certeza', `${dominante}: ${v.por}`, unida.cat)); continue; }
+    unida.cat.indicios.push(`✔ certeza: ${v.por}`);
+    resultado.push(unida);
+  }
+  return resultado;
 }
 
 /**
@@ -1382,7 +1648,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     const audios = n.ficheros.filter((f) => f.clase === 'audio');
     // UNA cosa: sus subcarpetas son partes (temporadas, módulos, CD1/CD2, «Exercise Files»…) o es un envoltorio cuya
     // carpeta de dentro tiene un nombre genérico («X/contents/…»).
-    const unaSolaCosa = !esRaiz(n) && (hijosSonPartes(n) || hijosNumerados(n) || !!n.esUnidad);
+    const unaSolaCosa = !esRaiz(n) && (hijosSonPartes(n) || hijosNumerados(n) || !!n.esUnidad || conjuntoDeVideos(n));
     // El nombre sin el «.part1» de una descarga partida.
     const nombre = n.nombre.replace(/\.part0*\d+$/i, '');
     if (videos.length || (unaSolaCosa && n.tot.video)) {
@@ -1497,6 +1763,9 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
   juntarPartesDeUnaObra(acciones);
   await notasDeRipeo(acciones);
   await idiomasDeLasCopias(acciones, { progreso });
+  const conCerteza = aplicarCerteza(acciones, raizNodo);
+  acciones.length = 0;
+  acciones.push(...conCerteza);
   const conDuplicados = await marcarDuplicados(acciones);
   return conDuplicados;
 }

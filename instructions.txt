@@ -5572,6 +5572,25 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
       · imdb.db: si no está junto al Fichero indicado con --fichero, se usa la de la carpeta Fichero de la app; el
         seco dice al empezar si hay IMDb local. (El seco/ejecución del 7-dic en M: salió sin IMDb ni idioma
         original porque buscaba U:\Fichero\imdb.db.)
+    - POLÍTICA DE CERTEZA (7-dic, tras deshacer la ejecución en M:, que repartió cursos, DVD y colecciones en miles de
+      «películas»; usuario: «solo mueve lo correctamente identificado, sin fragmentar, respetando las colecciones»):
+      · La UNIDAD es la carpeta que cuelga de la raíz o de un cajón sin significado (Descargas, Sin clasificar,
+        Varios…), y viaja ENTERA. Una carpeta dentro de otra («X.part1/X») es rastro de descompresión: la misma.
+      · Una unidad con SOFTWARE nunca se rompe: entera a _SOFTWARE si el software pesa ≥ 50 %; si no, se queda.
+      · Dentro, UNA clase (≥ 80 % de los bytes): la unidad entera a esa clase (curso por capítulos, colección de
+        libros → _EBOOKS/PreProceso entera, audiolibro en volúmenes → guía «coleccion-audiolibros», serie por
+        episodios). Clases DISTINTAS bien identificadas, o muchas películas distintas → CONTENEDOR: no se toca y el
+        informe da la orden para pasarle SCOUT aparte como raíz.
+      · UMBRALES: cine/documental/serie solo con IMDb seguro (título+año, o el tt-id de la nota .nfo/.txt adjunta;
+        buscador-imdb·identificarPorId) o serie probada por sus episodios; lo demás con confianza ≥ 80 %
+        (SCOUT_UMBRAL_MOVER). Lo que no llega SE QUEDA donde está: sección «✋ SIN CERTEZA» del informe, con la
+        propuesta y sus indicios.
+      · El nombre de la carpeta CONTENEDORA cuenta (la más cercana): bajo _TRAINING/Cursos → cursos; bajo _EBOOKS/
+        Libros → libros, revistas, cómics, audiolibros y también software (diccionarios, código de un libro: no se
+        saca a _SOFTWARE); Cine, Documentales, Series, Música, Software igual. Lo que casa se da por cierto; lo
+        indefinido adopta esa clase si es candidata; lo que la contradice necesita confianza ≥ 90 % o IMDb.
+      · Sin imdb.db el seco se PARA (salvo --sin-imdb).
+      · --deshacer sigue ante un fallo suelto (EBUSY, ECONNRESET) y lo anota; repetirlo recoge lo que quedó.
     Seguridad: el seco guarda un guion (24 h) que --ejecutar aplica comprobando que cada carpeta sigue igual; cada
     unidad pasa por SCOUT/.scout-<n> con una nota de su destino (un corte se termina de colocar en la siguiente
     ejecución); diario logs/scout/movimientos-<fecha>.jsonl para --deshacer; las carpetas de origen que quedan

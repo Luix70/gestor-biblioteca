@@ -210,6 +210,12 @@ async function prepararCotejo() {
   console.log(`   📚 Cotejo de obras conocidas: Fichero ${hayFichero ? 'sí' : 'NO (usa --fichero)'} · biblioteca ${db ? 'sí' : 'no'}`);
   // Sin imdb.db el cine sale sin título oficial, tipo de IMDb ni idioma original: que se VEA (7-dic, M: salió entero así).
   console.log(`   🎬 IMDb local: ${imdbDisponible() ? `sí (${rutaImdb()})` : `NO — no está ${rutaImdb()} (scripts/etl-imdb.js o PATH_IMDB)`}`);
+  // Sin IMDb ningún vídeo llega a la certeza que pide _CINE/_DOCUMENTALES/_SERIES: se para, salvo que se pida a
+  // sabiendas (--sin-imdb), para no repetir un seco entero inútil (7-dic).
+  if (!imdbDisponible() && !bandera('--sin-imdb')) {
+    console.error('\n❌ Sin imdb.db no se puede certificar el cine. Constrúyela (scripts/etl-imdb.js), indica PATH_IMDB, o repite con --sin-imdb.');
+    process.exit(1);
+  }
   // Obra conocida (audiolibros), obras en tomos ya catalogadas y la cabecera+ISSN de una tirada de revista: todo
   // solo LECTURA (Fichero, Mongo, Wikidata).
   return {
@@ -220,7 +226,7 @@ async function prepararCotejo() {
 }
 
 /** Clave de resumen: «_EBOOKS/Inbox», «_CINE», «dejar»… */
-function claveDe(a) { return a.tipo === 'dejar' ? '✋ se dejan'
+function claveDe(a) { return a.tipo === 'dejar' ? (a.estado === 'contenedor' ? '🔁 CONTENEDORES (SCOUT aparte)' : a.estado === 'sin-certeza' ? '✋ SIN CERTEZA (se quedan)' : '✋ se dejan')
   : `${CATEGORIAS[a.cat.tipo]}${a.cat.via ? `/${BANDEJAS[a.cat.via]}` : ''}${a.pendiente ? ' (pendiente)' : ''}` }
 
 function resumenDe(lista) {
@@ -245,7 +251,13 @@ function textoInforme(lista) {
     for (const a of grupo) {
       const origen = `${a.rel || '(raíz)'}${a.ficheros ? ` [${a.ficheros.slice(0, 3).join(', ')}${a.ficheros.length > 3 ? '…' : ''}]` : ''}`;
       lineas.push(origen);
-      if (a.tipo === 'dejar') { lineas.push(`      ${a.motivo}${a.bytes ? ` · ${GB(a.bytes)}` : ''}`); continue; }
+      if (a.tipo === 'dejar') {
+        lineas.push(`      ${a.motivo}${a.bytes ? ` · ${GB(a.bytes)}` : ''}`);
+        // Lo que se queda por falta de certeza enseña lo que SE PROPONÍA, para decidir a mano.
+        if (a.cat) lineas.push(`      propuesta: ${a.cat.conclusion} · ${a.cat.candidatos.slice(0, 3).map((x) => `${x.tipo} ${Math.round(x.prob * 100)} %`).join(', ')}`);
+        if (a.cat?.indicios?.length) lineas.push(`      indicios: ${a.cat.indicios.slice(0, 5).join(' · ')}`);
+        continue;
+      }
       const c = a.cat;
       // Lo que se BORRA (copia idéntica, fichero suelto descartable) no tiene destino.
       const destino = a.descartar ? '✖ se borra' : a.duplicadoDe ? `✖ se borra (copia idéntica de ${path.relative(RAIZ, a.duplicadoDe) || '(raíz)'})` : path.relative(RAIZ, destinoDe(a, RAIZ));
@@ -285,9 +297,12 @@ async function deshacer(rutaDiario) {
   const lineas = (await fs.readFile(rutaDiario, 'utf8')).split('\n').filter(Boolean).map((l) => JSON.parse(l)).reverse();
   console.log(`\n${EJECUTAR ? '⚙️  DESHACIENDO' : '🔍 SECO del deshacer'} · ${lineas.length} movimiento(s) de ${rutaDiario}\n`);
   const p = progreso(lineas.length, 'Deshaciendo');
-  let hechas = 0, faltan = 0;
+  let hechas = 0, faltan = 0, fallidas = 0;
   for (const m of lineas) {
     p.paso(path.basename(m.destino || m.origen || ''));
+    // Un fallo suelto (EBUSY: carpeta abierta en el Explorador; ECONNRESET del recurso compartido) no corta el resto:
+    // se anota y se sigue; repetir el deshacer recoge lo que quedó (lo ya devuelto sale como «ya no está»). 7-dic.
+    try {
     // Una copia idéntica BORRADA (comprobada byte a byte) no se puede devolver: su original sigue donde se dejó.
     if (m.borrado) {
       p.nota(m.borrado.duplicado_de ? `   ℹ️  copia idéntica borrada, no se deshace: ${m.origen} (= ${m.borrado.duplicado_de})`
@@ -339,7 +354,11 @@ async function deshacer(rutaDiario) {
       await moverArbol(m.destino, await destinoLibre(m.origen));
     }
     hechas++;
+    } catch (e) {
+      fallidas++;
+      p.nota(`   ❌ ${m.destino}: ${e.code || e.message} (repite el deshacer para recogerlo)`);
+    }
   }
-  console.log(`\n${EJECUTAR ? '✅ Devueltos' : 'Se devolverían'}: ${hechas} · ya no estaban: ${faltan} · ${p.fin()}`);
+  console.log(`\n${EJECUTAR ? '✅ Devueltos' : 'Se devolverían'}: ${hechas} · ya no estaban: ${faltan} · con error: ${fallidas} · ${p.fin()}`);
   if (!EJECUTAR) console.log('(Seco: repite con --ejecutar para deshacer de verdad.)');
 }
