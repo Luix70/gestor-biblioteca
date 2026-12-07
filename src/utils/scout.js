@@ -914,6 +914,26 @@ function contrastarConImdb(tipoNombre, pesos, datos, indicios = [], rDado = null
   return { pesos: nuevos, datos: datosImdb, indicios: [...indicios, resumen] };
 }
 
+/**
+ * _SERIES es para series de FICCIÓN (usuario, 7-dic: «casi todo lo que hay bajo _SERIES son en realidad series de
+ * documentales, o programas de tv. Yo interpreto más bien _SERIES como series de ficción»). Una serie es de ficción
+ * solo si IMDb le da géneros y ninguno es de no ficción; sin géneros (nombre sin casar en IMDb) se toma por
+ * documental o programa de TV, que es lo que abunda en estas descargas. La guía conserva que es una serie
+ * (datos.es_serie) para que su ingesta la trate como tal.
+ */
+const GENEROS_NO_FICCION = new Set(['Documentary', 'Reality-TV', 'Talk-Show', 'News', 'Game-Show']);
+export function esSerieDeFiccion(datos = {}) {
+  if (datos.serie_documental || datos.documental) return false;
+  const generos = datos.generos || [];
+  return generos.length > 0 && !generos.some((g) => GENEROS_NO_FICCION.has(g));
+}
+function serieDeNoFiccionADocumental(a) {
+  if (a.tipo !== 'clasificar' || a.cat?.tipo !== 'serie' || esSerieDeFiccion(a.cat.datos)) return a;
+  const porque = a.cat.datos?.generos?.length ? `géneros IMDb ${a.cat.datos.generos.join(', ')}` : 'sin géneros de ficción en IMDb';
+  return { ...a, cat: { ...a.cat, tipo: 'documental', datos: { ...a.cat.datos, es_serie: true },
+    indicios: [...(a.cat.indicios || []), `serie de no ficción (${porque}) → _DOCUMENTALES; _SERIES es solo ficción`] } };
+}
+
 // ═════════════════════════════════════════════════════════════════════════════════════════════════════════════════
 // POLÍTICA DE CERTEZA (usuario, 7-dic, tras la ejecución en M: que repartió cursos, DVD y colecciones en miles de
 // «películas» y hubo que deshacerla): SCOUT solo MUEVE lo que sabe con certeza, y nunca rompe una unidad.
@@ -1851,7 +1871,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
   juntarPartesDeUnaObra(acciones);
   await notasDeRipeo(acciones);
   await idiomasDeLasCopias(acciones, { progreso });
-  const conCerteza = aplicarCerteza(acciones, raizNodo);
+  const conCerteza = aplicarCerteza(acciones, raizNodo).map(serieDeNoFiccionADocumental);
   acciones.length = 0;
   acciones.push(...conCerteza);
   const conDuplicados = await marcarDuplicados(acciones);
