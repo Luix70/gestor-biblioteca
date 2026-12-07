@@ -486,10 +486,17 @@ const RE_SUB_ACOMPANANTE = new RegExp('^(extras?|subs?|subt[ií]tulos|subtitles|
   + '|exercise\\s*files|working\\s*files|project\\s*files|course\\s*files|assets|ressources)$', 'i');
 // Años como nombre de carpeta («2014», «Año 2015», «1998-1999»): los números de una revista se guardan así.
 const RE_ANIO_CARPETA = /^(a[ñn]o\s*)?(19|20)\d{2}([\s._-]+(19|20)?\d{2})?$/i;
+// La marca de parte AL FINAL del nombre («Zero History cd1…cd11», «Cyrano Disc 2», «X vol 3»).
+const RE_PARTE_FINAL = /[\s._-](cd|dis[ck]o?|disc|dvd|vol(umen|ume)?|parte?)[\s._-]*\d+$/i;
 const hijosSonPartes = (n) => {
   const subs = subUtiles(n);
-  return subs.length > 0 && subs.every((h) => RE_PARTE.test(h.nombre) || SUB_PORTADAS.test(h.nombre)
-    || RE_SUB_ACOMPANANTE.test(h.nombre.trim()) || RE_ANIO_CARPETA.test(h.nombre.trim()));
+  if (subs.length > 0 && subs.every((h) => RE_PARTE.test(h.nombre) || SUB_PORTADAS.test(h.nombre)
+    || RE_SUB_ACOMPANANTE.test(h.nombre.trim()) || RE_ANIO_CARPETA.test(h.nombre.trim()))) return true;
+  // Los discos de UNA obra con su título delante: todas con la marca al final y el mismo nombre sin ella
+  // («William Gibson - Zero History/Zero History cd1…cd11», lote 972-1051 de M:, 7-dic).
+  if (subs.length < 2 || !subs.every((h) => RE_PARTE_FINAL.test(h.nombre.trim()))) return false;
+  const sinMarca = new Set(subs.map((h) => h.nombre.trim().replace(RE_PARTE_FINAL, '').trim().toLowerCase()));
+  return sinMarca.size === 1 && [...sinMarca][0].length >= 3;
 };
 
 // Subcarpetas NUMERADAS en su mayoría («Flow English Advanced/1 cloning_pets, 2 lady_gaga…, 20 …» + «commentaries»):
@@ -685,8 +692,15 @@ const claveLetras = (s) => String(s || '').toLowerCase().normalize('NFD').replac
  * sus primeras pistas) — o cuyo nombre dice «discografía». Se confirma que una de ellas es MÚSICA (log de ripeo, género,
  * forma de disco…). Devuelve { artista, casan, por, señales } o null.
  */
-async function esDiscografia(n) {
+async function esDiscografia(n, { obraConocida = null } = {}) {
   if (esRaiz(n) || n.hijos.length < 2 || n.tot.audio < 10) return null;
+  // «Autor - Título» de un LIBRO conocido (Fichero / biblioteca) no es la discografía de un músico: «William Gibson -
+  // Zero History/Zero History cd1…cd11» es la novela en 11 discos (lote 972-1051 de M:, 7-dic: salía como caja de
+  // discos con pistas cortas, de duración de canción). Lo decide después la ruta de audiolibros.
+  if (obraConocida && /\S\s+-\s+\S/.test(n.nombre) && !RE_DISCOGRAFIA.test(n.nombre)) {
+    const obra = await obraConocida(n.nombre.replace(/[._]+/g, ' ')).catch(() => null);
+    if (obra) return null;
+  }
   // «Vivaldi, Antonio (1678-1741).COLLECTION.FLAC.APE» (segundo seco de M:, 6-dic): «COLLECTION» junto a un formato
   // de audio dice discografía, y el artista se queda sin fechas, etiquetas de formato ni separadores del ripeo.
   // «MahlerCompleteWorks»: el nombre pegado en CamelCase se separa antes de buscar «complete works».
@@ -1730,7 +1744,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     // DISCOGRAFÍA de un músico («Eleni Karaindrou/ElnKrndr_1991_MscFlms_320.part1/[ECM 1429] ELENI KARAINDROU - 1991 -
     // MUSIC FOR FILMS [320]», …): entera, con sus álbumes en MP3 y FLAC y hasta su DVD (usuario, 5-dic).
     if (!n.ficheros.some((f) => /^(video|audio|comprimido:video)$/.test(f.clase))) {
-      const disco = await esDiscografia(n);
+      const disco = await esDiscografia(n, { obraConocida });
       if (disco) {
         clasificar({ abs: n.abs, rel: n.rel, motivo: 'discografía', n: n.tot.audio, bytes: n.tot.bytes, muestra: n.hijos.slice(0, 6).map((h) => h.nombre) },
           clasificacion({ musica: 0.9, podcast: 0.05, audiolibro: 0.05 }, {
