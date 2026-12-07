@@ -50,7 +50,7 @@ const RAIZ_APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const args = process.argv.slice(2);
 const opcion = (nombre, porDefecto = null) => { const i = args.indexOf(nombre); return i >= 0 && args[i + 1] ? args[i + 1] : porDefecto; };
 const bandera = (nombre) => args.includes(nombre);
-const conValor = new Set(['--max-unidades', '--informe', '--deshacer', '--fichero', '--lote', '--solo', '--tomar']);
+const conValor = new Set(['--max-unidades', '--informe', '--deshacer', '--fichero', '--lote', '--solo', '--tomar', '--excluir']);
 const posicionales = args.filter((a, i) => !a.startsWith('--') && !conValor.has(args[i - 1]));
 
 const EJECUTAR = bandera('--ejecutar');
@@ -168,6 +168,14 @@ for (const a of aplicables) if (!(await yaAplicada(a))) vivas.push(a);
 const yaHechas = aplicables.length - vivas.length;
 aplicables = vivas;
 if (SOLO) aplicables = aplicables.filter((a) => SOLO.has(a.cat.tipo));
+// `--excluir "A|B"`: unidades del seco que NO se aplican (revisadas y mal detectadas: se quedan para un seco
+// posterior, ya corregido). Casa por trozo de la ruta relativa.
+const EXCLUIR = opcion('--excluir') ? opcion('--excluir').split('|').map((x) => x.trim().toLowerCase()).filter(Boolean) : [];
+if (EXCLUIR.length) {
+  const antes = aplicables.length;
+  aplicables = aplicables.filter((a) => !EXCLUIR.some((x) => (a.rel || '').toLowerCase().includes(x)));
+  console.log(`   🚫 Excluidas a mano: ${antes - aplicables.length}`);
+}
 if (TOMAR) {
   const fuerza = (a) => (a.cat.datos?.imdb ? 2 : 0) + (a.cat.confianza || 0);
   aplicables = aplicables.sort((x, y) => fuerza(y) - fuerza(x)).slice(0, TOMAR);
