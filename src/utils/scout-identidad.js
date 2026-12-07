@@ -100,6 +100,9 @@ export async function cotejarObraEnBiblioteca(db, titulo, partes) {
 // Palabras que dicen «revista» en un nombre de carpeta (y que no forman parte del nombre de la cabecera).
 const RE_PALABRA_REVISTA = new RegExp('\\b(magazines?|revistas?|zeitschriften?|riviste|rivista|journal\\s+issues|issues|n[uú]meros|anualidad|annual\\s+collection|full\\s+year|complete\\s+year|a[ñn]o\\s+completo)\\b', 'gi');
 
+// Lo que añade quien sube la descarga: colección, parte, la web de origen, el formato.
+const RE_RUIDO_DESCARGA = new RegExp('\\b(collections?|colecci[oó]n|part\\s*\\d+|avaxhm|avaxhome|true\\s*pdf|all|hq|pdf|ebooks?)\\b', 'gi');
+
 /** ¿Los ficheros son solo NÚMEROS de revista («246.pdf», «07.pdf», «7-8.pdf»)? La mayoría (≥ 80 %). */
 export function ficherosSonNumeros(nombres) {
   if (nombres.length < 2) return false;
@@ -115,8 +118,14 @@ export function cabeceraDeCarpeta(nombreCarpeta) {
   const original = String(nombreCarpeta || '');
   const periodo = periodoDeTexto(original);
   const dice_revista = new RegExp(RE_PALABRA_REVISTA.source, 'i').test(original);
-  let c = original.replace(/[._]+/g, ' ')
+  // Los guiones como separadores de palabras («Discovery-Channel-India---2014-Full-Year-Issues-Collection») son
+  // espacios cuando hay muchos; uno solo («art-ltd») se respeta.
+  const separada = (original.match(/-/g) || []).length >= 3 ? original.replace(/-+/g, ' ') : original;
+  let c = separada.replace(/[._]+/g, ' ')
     .replace(RE_PALABRA_REVISTA, ' ')
+    // Morralla de la descarga, no del nombre (lote 26-75 y 142-341 de M:, 7-dic: «art-ltd ---Full-Year- -Collection»,
+    // «Avaxhm Ispectrum Collection», «Desktop Engineering Collection part1»).
+    .replace(RE_RUIDO_DESCARGA, ' ')
     .replace(/(?<!\d)(1[89]\d{2}|20\d{2})(\s*[-–]\s*(1[89]\d{2}|20\d{2}|\d{2}))?(?!\d)/g, ' ')
     .replace(/[()[\]{}]/g, ' ')
     .replace(/\s+[-–,;:]+\s*$/, '')
