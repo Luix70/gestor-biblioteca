@@ -137,11 +137,14 @@ export function ficherosFechados(nombres) {
     const año = plano.match(/(?<!\d)(19[5-9]\d|20[0-4]\d)(?!\d)/) || pegado;
     if (!año) continue;
     const mesNumerico = !!pegado || new RegExp('(?<!\\d)' + año[1] + '[\\s-]+(0?[1-9]|1[0-2])(?!\\d)').test(plano);
-    if (!mesNumerico && !RE_NOMBRE_MES.test(plano)) continue;
+    // O el Nº de la revista pegado al año («European_Oil_and_Gas_105_2014»): fecha suficiente para una anualidad
+    // (la cabecera común de ≥ 80 % de los ficheros filtra los libros con un número suelto).
+    const numeroConAño = new RegExp('(?<!\\d)#?\\d{2,4}[\\s-]+' + año[1] + '(?!\\d)|(?<!\\d)' + año[1] + '[\\s-]+#?\\d{2,4}(?!\\d)').test(plano);
+    if (!mesNumerico && !numeroConAño && !RE_NOMBRE_MES.test(plano)) continue;
     // La cabecera = lo que hay antes del primer paréntesis, del primer nombre de mes, del año o de «N 23».
     // También ante el Nº suelto que precede a la fecha («Sciences_avenir_809_Juillet_2014» → «Sciences avenir»).
     const corte = Math.min(...[plano.search(/[([]/), plano.search(RE_NOMBRE_MES), plano.indexOf(año[1]), plano.search(/\b(n|no|nr|num|nº)\s*\d/),
-      plano.search(/(?<=^|\s)\d{1,4}(?=\s)/)]
+      plano.search(/(?<=^|\s)#?\d{1,4}(?=\s)/)]
       .filter((i) => i >= 0));
     const delante = base.replace(/[._]+/g, ' ').slice(0, corte).replace(/[\s\-–,;:#]+$/, '').trim();
     const clave = palabrasDe(delante).join(' ');
