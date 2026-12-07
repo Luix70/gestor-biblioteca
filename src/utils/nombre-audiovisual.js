@@ -55,6 +55,25 @@ const RE_DOCUMENTAL = /\b(documentar(y|ies)|documental(es)?|docu|national\s*geog
  */
 export const RE_MARCA_FORMACION = /(?:^|[^a-z])(digital[\s._-]*tutors|lynda(?:[\s._-]*com)?|pluralsight|udemy|coursera|skillshare|domestika|video2brain|infinite[\s._-]*skills|cbt[\s._-]*nuggets|linkedin[\s._-]*learning|livelessons|total[\s._-]*training|train[\s._-]*simple|gnomon(?:[\s._-]*workshop)?|cgworkshops?|fxphd|the[\s._-]*great[\s._-]*courses|teaching[\s._-]*company|vtc(?:[\s._-]*com)?|kelbyone|kelby[\s._-]*training|creativelive|masterclass|3dmotive|cmivfx|eat3d|digital[\s._-]*classroom|learnable|treehouse|egghead|frontend[\s._-]*masters|packt[\s._-]*video|oreilly[\s._-]*video|tuts[\s._-]*\+|tutsplus)/i;
 
+/**
+ * Nombre ABREVIADO de Lynda: «Lc» + mayúscula pegada («LcHTML5GiD», «LcCodeClinicCSharp201411»,
+ * «LcCompTIANwP2PhysclNetwork.part1»). Distingue mayúsculas a propósito («Lcd…», «lcars» no lo son) y solo
+ * cuenta como un segmento ENTERO de la ruta; quien lo use debe exigir además vídeo (el código no basta).
+ */
+const RE_LYNDA_ABREVIADO = /^Lc[A-Z][A-Za-z0-9]{3,}(?:\.part0*\d+)?$/;
+
+/**
+ * La marca de formación de una ruta relativa, o null: la explícita (RE_MARCA_FORMACION) o, si `conVideo`,
+ * el nombre abreviado de Lynda en alguno de sus segmentos.
+ */
+export function marcaFormacion(rel, { conVideo = false } = {}) {
+  const explicita = (String(rel || '').match(RE_MARCA_FORMACION) || [])[1];
+  if (explicita) return explicita;
+  if (!conVideo) return null;
+  const segmentos = String(rel || '').split(/[\\/]/);
+  return segmentos.some((s) => RE_LYNDA_ABREVIADO.test(s)) ? 'Lynda (nombre abreviado «Lc…»)' : null;
+}
+
 const RE_TUTORIAL =/\b(udemy|lynda|pluralsight|coursera|edx|masterclass|skillshare|domestika|linkedin\s*learning|video2brain|packt|infiniteskills|cbt\s*nuggets|o'?reilly|tuts\s*\+|tutorial(es|s)?|course|curso|lesson|lecci[oó]n|clase|training|workshop|taller|webinar|bootcamp|m[oó]dulo|module|modulo|learning|learn|fundamentals|beginners?|getting\s+started|infinite\s*skills|vtc|educator|formation|livelessons|digital\s*tutors|gnomon|essentials|mastering|for\s+dummies|week\s*\d+|semana\s*\d+|data\s*\/\s*movies)\b/i;
 // Clases UNIVERSITARIAS grabadas (no técnicas): The Great Courses / The Teaching Company, «Lecture 12 - …», conferencias,
 // cursos de universidad. Van a _APRENDIZAJE (usuario, 5-dic), no a _TRAINING (cursos técnicos de software).
