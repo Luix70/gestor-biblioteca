@@ -237,8 +237,18 @@ const RUIDO_MATERIA = new Set(['books', 'book', 'ebooks', 'ebook', 'libros', 'li
   'in', 'la', 'el', 'los', 'las', 'del', 'on', 'sobre', 'general', 'generales', 'theoretical', 'teorica', 'teoricas', 'sciences', 'ciencias',
   'science', 'ciencia', 'other', 'otras', 'otros']);
 /** Raíz corta de una palabra (plural y terminaciones: «biology»/«biological»/«biología» → «biolog»). */
-const raiz = (w) => w.slice(0, 6);
-const palabrasMateria = (s) => palabrasDe(s).filter((w) => !RUIDO_MATERIA.has(w) && !/^\d+$/.test(w)).map(raiz);
+const palabrasMateria = (s) => palabrasDe(s).filter((w) => !RUIDO_MATERIA.has(w) && !/^\d+$/.test(w));
+/**
+ * ¿Dos palabras son la misma materia? Un prefijo común que solo deja fuera la terminación Y longitudes parecidas (≤ 3 letras de diferencia:
+ * «biology»/«biological»/«biología»). Solo la raíz casaba «AsterixObCollection» con «Astéridas» (CDU 561.9) y
+ * «electrici1ty» con «Electrochemistry» (544.6) — re-pasada de M:, 7-dic.
+ */
+const mismaMateria = (a, b) => {
+  // Prefijo común que cubre la palabra salvo una terminación de ≤ 3 letras (y al menos 6).
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  return i >= Math.max(6, Math.min(a.length, b.length) - 3) && Math.abs(a.length - b.length) <= 3;
+};
 let resumenUdc = null;   // caché: [{ codigo, frases: [[raíces]] }]
 
 /**
@@ -271,7 +281,7 @@ export async function materiaDeCarpeta(db, nombreCarpeta) {
       }));
     } catch { return null; }
   }
-  const iguales = (a, b) => a.length === b.length && a.every((w) => b.includes(w));
+  const iguales = (a, b) => a.length === b.length && a.every((w) => b.some((x) => mismaMateria(w, x)));
   const casan = resumenUdc.filter((u) => u.frases.some((fr) => iguales(fr, buscadas)));
   if (!casan.length) return null;
   // Primero la entrada cuyo título ENTERO es esa materia («51 Mathematics» antes que «5 Mathematics. Natural
