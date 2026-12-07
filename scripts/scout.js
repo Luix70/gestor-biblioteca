@@ -169,11 +169,13 @@ const yaHechas = aplicables.length - vivas.length;
 aplicables = vivas;
 if (SOLO) aplicables = aplicables.filter((a) => SOLO.has(a.cat.tipo));
 // `--excluir "A|B"`: unidades del seco que NO se aplican (revisadas y mal detectadas: se quedan para un seco
-// posterior, ya corregido). Casa por trozo de la ruta relativa.
+// posterior, ya corregido). Casa por trozo de la ruta relativa o del nombre de un fichero suelto.
 const EXCLUIR = opcion('--excluir') ? opcion('--excluir').split('|').map((x) => x.trim().toLowerCase()).filter(Boolean) : [];
 if (EXCLUIR.length) {
   const antes = aplicables.length;
-  aplicables = aplicables.filter((a) => !EXCLUIR.some((x) => (a.rel || '').toLowerCase().includes(x)));
+  // Casa con la ruta de la unidad o con el nombre de alguno de sus ficheros (los sueltos de la raíz tienen rel vacío).
+  const textoDe = (a) => [a.rel || '', ...(a.ficheros || [])].join('|').toLowerCase();
+  aplicables = aplicables.filter((a) => !EXCLUIR.some((x) => textoDe(a).includes(x)));
   console.log(`   🚫 Excluidas a mano: ${antes - aplicables.length}`);
 }
 if (TOMAR) {
