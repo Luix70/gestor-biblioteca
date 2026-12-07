@@ -5615,6 +5615,10 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
         - Vídeos sueltos de la RAÍZ se deciden uno a uno aunque en la raíz haya también documentos.
         - IMDb: si el título no casa exacto, vale una VARIANTE que solo cambia artículos/preposiciones («Al filo de la
           mañana» = Edge of Tomorrow).
+        - _SERIES es solo FICCIÓN: una serie documental o un programa de TV (géneros IMDb Documentary, Reality-TV,
+          Talk-Show, News, Game-Show, o sin géneros) va a _DOCUMENTALES con «es_serie» en la guía. Lo ya clasificado
+          se recoloca con node scripts/scout-series-no-ficcion.js "M:/" [--dejar "a|b"] [--ejecutar] (seco por
+          defecto; --dejar = series de ficción que IMDb no reconoció; diario para --deshacer).
         - Un DUPLICADO se borra solo tras compararlo byte a byte con el original (aunque este se haya movido en la
           misma tanda); si difiere en algo, no se borra (2 casos en M:).
     PREPARAR-UNIDAD --solo-desarrollados (7-dic): borra solo los comprimidos que YA están desarrollados al lado (cada
