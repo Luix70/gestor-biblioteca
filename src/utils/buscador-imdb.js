@@ -43,6 +43,10 @@ const ARTICULOS = new Set(['the', 'a', 'an', 'el', 'la', 'los', 'las', 'le', 'le
  * Clave de comparación de un título: minúsculas, sin tildes, «&» = «and», solo letras y cifras separadas por un
  * espacio, sin artículo inicial. «FDR: A Presidency Revealed» y «FDR.A.Presidency.Revealed» dan la misma.
  */
+/** Artículos y preposiciones que un ripeo cambia sin cambiar el título («de la» / «del», «the»…). */
+const VACIAS = new Set(['a', 'al', 'an', 'and', 'de', 'del', 'des', 'di', 'du', 'e', 'el', 'en', 'et', 'i', 'il', 'la', 'las',
+  'le', 'les', 'lo', 'los', 'of', 'the', 'un', 'una', 'une', 'y']);
+
 export function claveTitulo(texto) {
   const palabras = String(texto || '')
     .toLowerCase()
@@ -140,6 +144,7 @@ function fichaDe(fila) {
     })() : {}),
     nombre_casado: fila.nombre_casado,
     por_prefijo: fila.por_prefijo ? true : undefined,   // casó «Título» con «Título: subtítulo» (mismo año)
+    por_variante: fila.por_variante ? true : undefined, // casó cambiando solo artículos/preposiciones («de la» → «del»)
     url: `https://www.imdb.com/title/tt${String(fila.id).padStart(7, '0')}/`,
   };
 }
@@ -179,6 +184,21 @@ export function buscarEnImdb(titulo, { anio = null, tipos = null, limite = 10, e
   const conAnio = () => [...vistos.values()].some((f) => f.anio && distancia(f) <= 1);
   if (anio && !conAnio() && clave.split(' ').length >= 2) {
     recoger(stmts.porPrefijo.all(`${clave} `, `${clave}!`).filter((f) => f.anio === anio).map((f) => ({ ...f, por_prefijo: 1 })));
+  }
+  // VARIANTE del título en artículos/preposiciones: el ripeo escribe «Al filo de LA mañana» y el aka de IMDb es
+  // «Al filo DEL mañana» (Edge of Tomorrow, 2014; usuario, 7-dic). Solo si no casó nada exacto y quedan ≥ 3 palabras
+  // con contenido (o 2 en un título de ≥ 4 palabras): se miran los títulos que empiezan por la primera palabra con contenido y se comparan sin esas
+  // palabras vacías. Todas las demás palabras tienen que ser las mismas y en el mismo orden.
+  if (!vistos.size) {
+    const esqueleto = (k) => k.split(' ').filter((w) => !VACIAS.has(w)).join(' ');
+    const mio = esqueleto(clave);
+    const palabras = clave.split(' ');
+    const nContenido = mio.split(' ').length;
+    if (nContenido >= 3 || (nContenido === 2 && palabras.length >= 4)) {
+      const inicio = palabras.slice(0, palabras.indexOf(mio.split(' ')[0]) + 1).join(' ');
+      const filas = stmts.porPrefijo.all(`${inicio} `, `${inicio}!`).filter((f) => esqueleto(claveTitulo(f.nombre_casado || '')) === mio);
+      recoger(filas.map((f) => ({ ...f, por_variante: 1 })));
+    }
   }
   // Un candidato SIN año no compite con los que casan por año (la serie «Hearts of Darkness» sin fecha frente al
   // documental de 1991).
