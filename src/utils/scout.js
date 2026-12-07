@@ -33,7 +33,7 @@ import { esLibroHtml } from './libro-html.js';
 import { listarComprimido } from './extraer-archivo.js';
 import { moverArbol, destinoLibre, huella } from './mover-arbol.js';
 import { NOMBRE_GUIA, leerGuia } from './guia-ingesta.js';
-import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMuestra, agruparVideosSueltos } from './nombre-audiovisual.js';
+import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMuestra, agruparVideosSueltos, RE_MARCA_FORMACION } from './nombre-audiovisual.js';
 import { identificarAudiovisual, identificarPorId } from './buscador-imdb.js';
 import { idiomasDeVideos, idiomaDePista } from './pistas-video.js';
 import { musicaOAudiolibro, esLibretoDeDisco } from './musica-o-audiolibro.js';
@@ -973,6 +973,9 @@ function certeza(a) {
     return { ok: false, por: 'sin ganador claro' };
   }
   if (pista && pista.tipos.includes(tipo)) return { ok: true, por: `bajo «${pista.carpeta}»` };
+  // Una marca de formación en su ruta (vídeo suelto «Lynda.com - …mp4») certifica el curso.
+  const marca = ['tutorial', 'curso-video', 'curso-audio'].includes(tipo) && (a.rel.match(RE_MARCA_FORMACION) || [])[1];
+  if (marca) return { ok: true, por: `marca de formación «${marca}»` };
   // Bajo una carpeta de libros, el software (diccionario instalable, el código de un libro) no se saca a _SOFTWARE.
   if (pista && tipo === 'software' && pista.tipos.includes('ebook')) return { ok: false, por: `software bajo «${pista.carpeta}» (¿diccionario, código de un libro?)` };
   const contradice = pista ? ` (y «${pista.carpeta}» sugiere ${pista.tipos[0]})` : '';
@@ -1061,6 +1064,16 @@ function aplicarCerteza(acciones, raizNodo) {
     // Algo dentro que no se toca (una guía del usuario, una carpeta ilegible): la unidad entera se queda.
     const intocable = grupo.find((a) => a.tipo === 'dejar');
     if (intocable) { resultado.push(quedarse(base, 'sin-certeza', `dentro: ${intocable.motivo} (${intocable.rel})`)); continue; }
+    // Una MARCA de formación en el nombre de la unidad o de su carpeta contenedora (DigitalTutors, Lynda,
+    // Pluralsight…) es un curso con certeza, entero, aunque traiga autorun/instaladores (usuario, 7-dic).
+    const marca = (n.rel.match(RE_MARCA_FORMACION) || [])[1];
+    if (marca) {
+      const claseCurso = !n.tot.video && n.tot.audio > 0 ? 'curso-audio' : 'tutorial';
+      resultado.push({ tipo: 'clasificar', ...base, motivo: 'curso (marca de formación)', n: grupo.length, nombreDestino: nombreSeguro(nombre),
+        cat: { ...clasificacion({ [claseCurso]: 1 }, { conclusion: nombre, datos: { titulo: nombre } }),
+          indicios: [`marca de formación «${marca}» en el nombre`, `✔ certeza: «${marca}» solo publica cursos`] } });
+      continue;
+    }
     // La unidad ya es UNA acción entera: solo falta la certeza.
     if (grupo.length === 1 && grupo[0].abs === n.abs && !grupo[0].ficheros) {
       const a = grupo[0];
