@@ -331,7 +331,7 @@ export const RE_ERROR_INCOMPLETO = /volume|volumen|unexpected end|truncated|eof|
  * subcarpeta: nunca se mezclan dos incompletos), con una nota del motivo. Devuelve la carpeta.
  */
 export async function moverAIncompletos(raiz, dir, nombres, base, motivo) {
-  const destino = await destinoLibre(path.join(raiz, 'SCOUT', '_INCOMPLETOS', String(base || nombres[0]).replace(/[<>:"/\\|?*]/g, '_').trim() || 'incompleto'));
+  const destino = await destinoLibre(path.join(raiz, '_SCOUT', '_INCOMPLETOS', String(base || nombres[0]).replace(/[<>:"/\\|?*]/g, '_').trim() || 'incompleto'));
   await fs.mkdir(destino, { recursive: true });
   for (const n of nombres) await fs.rename(path.join(dir, n), path.join(destino, n));
   await fs.writeFile(path.join(destino, '_INCOMPLETO.txt'),

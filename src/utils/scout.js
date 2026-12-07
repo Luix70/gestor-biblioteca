@@ -48,7 +48,8 @@ import { tituloComunDeTomos, cotejarObraEnBiblioteca, identificarTirada, perfilD
 const execFileP = promisify(execFile);
 
 /** Carpeta de la raíz explorada donde SCOUT ordena todo. */
-export const CARPETA_SCOUT = 'SCOUT';
+// «_SCOUT» (usuario, 7-dic: «para que aparezca al principio»). La antigua «SCOUT» también se excluye del recorrido.
+export const CARPETA_SCOUT = '_SCOUT';
 /** Categoría → su carpeta dentro de SCOUT/. */
 export const CATEGORIAS = {
   ebook: '_EBOOKS',
@@ -86,7 +87,7 @@ const UMBRAL = Number(process.env.SCOUT_UMBRAL) || 0.7;
 
 // Carpetas de la raíz que SCOUT no recorre: las de la propia aplicación y la suya.
 const EXCLUIR_RAIZ = new Set(['cdu', 'inbox', 'preproceso', 'cuarentena', 'recycling', 'reintentos', 'fichero',
-  '_dumpedcatalogs', 'papelera', CARPETA_SCOUT.toLowerCase()]);
+  '_dumpedcatalogs', 'papelera', 'scout', CARPETA_SCOUT.toLowerCase()]);
 
 const esAccesorio = (n) => n.startsWith('.') || n.startsWith('@') || n.startsWith('#') || n.startsWith('$')
   || /^(thumbs\.db|desktop\.ini|system volume information|recycler)$/i.test(n);
@@ -985,9 +986,18 @@ function certeza(a) {
       }
     }
     if (a.cat.datos?.imdb) return { ok: true, por: `IMDb ${a.cat.datos.imdb}` };
-    // Una serie probada por su estructura (SxxEyy, capítulos numerados con el mismo nombre, el programa en cada vídeo).
-    if (tipo === 'serie' && (c.indicios || []).some((x) => /SxxEyy|capítulos numerados|es el PROGRAMA/.test(x))) return { ok: true, por: 'episodios numerados' };
+    // Una serie probada por su estructura (SxxEyy, capítulos numerados con el mismo nombre). «El nombre de la carpeta
+    // se repite en los vídeos» NO basta: «2001.A.Space.Odyssey.Bonus» son los extras de una película (lote 1, 7-dic).
+    if (tipo === 'serie' && (c.indicios || []).some((x) => /SxxEyy|capítulos numerados/.test(x))) return { ok: true, por: 'episodios numerados' };
     return { ok: false, por: `sin identificar en IMDb${contradice}` };
+  }
+  // AUDIOLIBRO con prueba propia: sus etiquetas ID3 casan con un libro del Fichero, el género ID3 lo dice, o la ruta
+  // lo dice y las pistas son largas («2312 (Audiobook) By Kim Stanley Robinson», «50 Popular Beliefs…»: 74-78 %,
+  // se quedaban por debajo del 80 %; lote 1, 7-dic). Un libro conocido solo por el NOMBRE no basta (casa mal).
+  if (tipo === 'audiolibro') {
+    const prueba = (c.indicios || []).find((x) => /\(etiquetas ID3\) es un libro conocido|género ID3 «(Audio ?book|Speech|Spoken|Hörbuch)/i.test(x)
+      || (/la ruta dice audiolibro/.test(x) && (c.indicios || []).some((y) => /pistas largas/.test(y))));
+    if (prueba && c.confianza >= 0.7) return { ok: true, por: `audiolibro: ${prueba.replace(/^📖\s*/, '').slice(0, 80)}` };
   }
   if (c.confianza >= UMBRAL_MOVER && !pista) return { ok: true, por: `confianza ${Math.round(c.confianza * 100)} %` };
   // Contra la carpeta contenedora hace falta más: confianza alta de verdad.
