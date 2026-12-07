@@ -47,7 +47,7 @@ const TRES_D = new Set(['3d', 'sbs', 'hsbs', 'half-sbs', 'ou', 'hou', 'h-ou', 't
 const RE_DOCUMENTAL = /\b(documentar(y|ies)|documental(es)?|docu|national\s*geographic|nat\s*geo|bbc\s*(earth|four|two|horizon)?|discovery(\s*channel)?|history\s*channel|pbs|nova|frontline|arte\s*tv|redes|cosmos|planet\s*earth|blue\s*planet|france\s*[2-5]|fr[2-5]|france\s*culture|arte|la\s*2|tve|rtve|canal\s*historia|odisea|tntrip|tvrip|dvbrip|satrip|emission|[ée]mission|reportaje|reportage|\d{1,2}\s?of\s?\d{1,2})\b/i;   // «1of2»: partes de un documental de TV (FDR.A.Presidency.Revealed.2005.1of2)
 // (Un ripeo de la TELEVISIÓN — «TNTrip», «TVRip», «Fr5» = France 5, Arte, La 2 — es casi siempre un documental o un
 // reportaje: «Empreintes - Claude Chabrol (TNTrip.Fr5.25-11-2007).avi». Las películas se ripean de DVD/BD/web.)
-const RE_TUTORIAL = /\b(udemy|lynda|pluralsight|coursera|edx|masterclass|skillshare|domestika|linkedin\s*learning|video2brain|packt|infiniteskills|cbt\s*nuggets|o'?reilly|tuts\s*\+|tutorial(es|s)?|course|curso|lesson|lecci[oó]n|clase|training|workshop|taller|webinar|bootcamp|m[oó]dulo|module|modulo)\b/i;
+const RE_TUTORIAL = /\b(udemy|lynda|pluralsight|coursera|edx|masterclass|skillshare|domestika|linkedin\s*learning|video2brain|packt|infiniteskills|cbt\s*nuggets|o'?reilly|tuts\s*\+|tutorial(es|s)?|course|curso|lesson|lecci[oó]n|clase|training|workshop|taller|webinar|bootcamp|m[oó]dulo|module|modulo|learning|learn|fundamentals|beginners?|getting\s+started|infinite\s*skills|vtc|educator|formation|livelessons|digital\s*tutors|gnomon|essentials|mastering|for\s+dummies|week\s*\d+|semana\s*\d+|data\s*\/\s*movies)\b/i;
 // Clases UNIVERSITARIAS grabadas (no técnicas): The Great Courses / The Teaching Company, «Lecture 12 - …», conferencias,
 // cursos de universidad. Van a _APRENDIZAJE (usuario, 5-dic), no a _TRAINING (cursos técnicos de software).
 export const RE_APRENDIZAJE = /\b(great\s*courses|teaching\s*company|modern\s*scholar|recorded\s*books\s*university|lectures?|conferencias?|lecci[oó]n\s+magistral|universit(y|ad|at)|professor|profesor|prof|catedr[aá]tico|open\s*course\s*ware|ocw|yale|harvard|stanford|berkeley|oxford|cambridge|princeton|sorbonne|uned|seminario|seminar)\b/i;
@@ -207,7 +207,10 @@ export function clasificarCarpetaVideo({ nombre, rutaRel = '', videos = [], otro
   }
 
   // 4) UNA obra (un vídeo, o varias partes «CD1/CD2» del mismo título): película o documental.
-  const titulos = [...new Set(parseados.map((v) => v.p.titulo.toLowerCase().replace(/\b(cd|disc|disco|part|parte)\s*\d+\b/g, '').trim()))];
+  // Un nombre TÉCNICO (VTS_01_1.VOB, 00001.m2ts…) no es un título: un DVD entero tiene un solo título, el de la
+  // carpeta (ejecución en M:, 7-dic: «samsara», «SOLARIS_D2/VIDEO_TS», «JEAN_VIGO_DISC01» se repartieron VOB a VOB).
+  const titulos = [...new Set(parseados.map((v) => (RE_NOMBRE_TECNICO.test(path.parse(v.n).name) ? ''
+    : v.p.titulo.toLowerCase().replace(/\b(cd|disc|disco|part|parte)\s*\d+\b/g, '').trim())))];
   const esDoc = pistasRuta.includes('documental') || pistasFicheros.includes('documental');
   if (titulos.length <= 1) {
     // El nombre del vídeo suele ser el release; si no dice nada (vacío o «VIDEO_TS»), el de la carpeta.
@@ -230,7 +233,22 @@ export function clasificarCarpetaVideo({ nombre, rutaRel = '', videos = [], otro
       confianza: esDoc ? 'media' : 'baja', por_confirmar: true, señales };
   }
 
-  // 5) VARIAS obras distintas en la misma carpeta: una entrada por fichero.
+  // 5) ¿VARIAS obras distintas, o UNA cosa con vídeos de nombre propio? Solo se reparte uno a uno si la mayoría
+  //    PARECEN obras (año de estreno, etiqueta de ripeo 1080p/DVDRip…, o tamaño de largometraje ≥ 600 MB). Si no, son
+  //    lecciones de un curso («becoming-an-oauth-consumer.mp4»), episodios de un programa («Dias de Cine/
+  //    1318552076328.mp4») o las piezas de un DVD: la carpeta viaja ENTERA y conserva su nombre, que es lo único que
+  //    los identifica (usuario, ejecución en M:, 7-dic: 3.213 vídeos de 249 carpetas repartidos como «películas»).
+  const pareceObra = (v) => v.p.anio || v.p.calidad || (v.b || 0) >= 600 * 1024 * 1024;
+  const obras = parseados.filter(pareceObra).length;
+  if (obras < parseados.length * 0.6) {
+    if (materialDeCurso || numerados.length >= 3) {
+      señales.push(`${lista.length} vídeos sin título de obra${materialDeCurso ? ' + material de ejercicios' : ''}: lecciones de un curso`);
+      return { tipo: 'tutorial', titulo: nombre, anio: null, lecciones: lista.length, confianza: 'media', por_confirmar: true, señales };
+    }
+    señales.push(`${lista.length} vídeos sin título de obra (${obras} con año/ripeo/tamaño de película): un conjunto, no ${lista.length} películas`);
+    if (esDoc) señales.push('pista de documental en el nombre');
+    return { tipo: 'serie', titulo: nombre, anio: null, programa: true, confianza: 'baja', por_confirmar: true, señales };
+  }
   const ficheros = {};
   for (const v of parseados) {
     const pf = pistasDeClase(v.n);

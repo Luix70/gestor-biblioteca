@@ -5559,6 +5559,19 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
         la carpeta entera: audiolibros y conferencias en CD1…CD4 («The New Meditation Handbook», «Joseph Campbell -
         World Mythology…», género ID3 «Lecture», pistas de 91 min) no son discografías. El género ID3 «Lecture(s)» o
         «Conferencia» cuenta como no-música.
+    - Ajustes tras la ejecución en M: (7-dic, mañana):
+      · Vídeos sueltos de una carpeta: solo se reparten uno a uno si la MAYORÍA parecen obras (año, etiqueta de
+        ripeo 1080p/DVDRip…, o ≥ 600 MB). Si no, son lecciones de un curso, episodios de un programa («Dias de Cine/
+        1318552076328.mp4») o piezas de un DVD: la carpeta viaja ENTERA con su nombre (tutorial si hay material de
+        ejercicios o numeración; si no, «serie» de confianza baja → _INDEFINIDOS entero). La ejecución repartió así
+        3.213 vídeos de 249 carpetas en _CINE.
+      · Los nombres TÉCNICOS (VTS_01_1.VOB, 00001.m2ts) no son títulos: un VIDEO_TS es una sola película.
+      · Más pistas de curso: Learning, Fundamentals, Beginner, Getting Started, Infinite Skills, VTC, Educator,
+        formation, LiveLessons, Digital Tutors, Gnomon, Essentials, Mastering, «Week N», «…/data/movies».
+      · Subcarpetas «Week 1 - …», «Module 2 - …» junto a un «Overview» cuentan como lecciones de una misma cosa.
+      · imdb.db: si no está junto al Fichero indicado con --fichero, se usa la de la carpeta Fichero de la app; el
+        seco dice al empezar si hay IMDb local. (El seco/ejecución del 7-dic en M: salió sin IMDb ni idioma
+        original porque buscaba U:\Fichero\imdb.db.)
     Seguridad: el seco guarda un guion (24 h) que --ejecutar aplica comprobando que cada carpeta sigue igual; cada
     unidad pasa por SCOUT/.scout-<n> con una nota de su destino (un corte se termina de colocar en la siguiente
     ejecución); diario logs/scout/movimientos-<fecha>.jsonl para --deshacer; las carpetas de origen que quedan

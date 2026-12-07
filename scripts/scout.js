@@ -44,6 +44,7 @@ import { buscarObraConocida } from '../src/utils/obra-conocida.js';
 import { buscarEdicionesEnFichero } from '../src/utils/buscador-local.js';
 import { conectarDB } from '../src/database.js';
 import { resolverIssnCabecera } from '../src/utils/afinar-guias.js';
+import { disponible as imdbDisponible, rutaImdb } from '../src/utils/buscador-imdb.js';
 
 const RAIZ_APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -207,6 +208,8 @@ async function prepararCotejo() {
   let db = null;
   try { db = await conectarDB(); } catch { db = null; }
   console.log(`   📚 Cotejo de obras conocidas: Fichero ${hayFichero ? 'sí' : 'NO (usa --fichero)'} · biblioteca ${db ? 'sí' : 'no'}`);
+  // Sin imdb.db el cine sale sin título oficial, tipo de IMDb ni idioma original: que se VEA (7-dic, M: salió entero así).
+  console.log(`   🎬 IMDb local: ${imdbDisponible() ? `sí (${rutaImdb()})` : `NO — no está ${rutaImdb()} (scripts/etl-imdb.js o PATH_IMDB)`}`);
   // Obra conocida (audiolibros), obras en tomos ya catalogadas y la cabecera+ISSN de una tirada de revista: todo
   // solo LECTURA (Fichero, Mongo, Wikidata).
   return {

@@ -27,7 +27,12 @@ export function rutaImdb() {
   if (v && v.trim()) return path.isAbsolute(v) ? v : path.resolve(RAIZ, v);
   const f = process.env.PATH_FICHERO;
   const base = f && path.isAbsolute(f) ? f : path.resolve(RAIZ, f || 'Fichero');
-  return path.join(/\.db$/i.test(base) ? path.dirname(base) : base, 'imdb.db');
+  const junto = path.join(/\.db$/i.test(base) ? path.dirname(base) : base, 'imdb.db');
+  // Si junto al Fichero indicado no está, la de la carpeta Fichero de la app: «scout --fichero U:\Fichero\fichero.db»
+  // buscaba U:\Fichero\imdb.db, que no existe (se construyó en D:\gestor-biblioteca\Fichero), y el seco de M: salió
+  // ENTERO sin IMDb ni idioma original, sin un solo aviso (7-dic).
+  const deLaApp = path.join(RAIZ, 'Fichero', 'imdb.db');
+  return fs.existsSync(junto) || !fs.existsSync(deLaApp) ? junto : deLaApp;
 }
 
 // Artículos iniciales que no distinguen («The Matrix» = «Matrix»), en los idiomas habituales de los ripeos.

@@ -476,7 +476,9 @@ const hijosSonPartes = (n) => {
 // lecciones o discos de una misma cosa, no 23 unidades (tercer seco de M:, 6-dic).
 const hijosNumerados = (n) => {
   const subs = subUtiles(n);
-  return subs.length >= 3 && subs.filter((h) => /^\(?\d{1,3}\)?[\s._-]/.test(h.nombre)).length >= subs.length * 0.7;
+  // También «Week 1 - …», «Module 2 - …» (RE_PARTE) junto a un «Overview - …» que no lo es: «Developing.Android
+  // .Applications.with.Java.Part2» se repartía lección a lección en _CINE (ejecución en M:, 7-dic).
+  return subs.length >= 3 && subs.filter((h) => /^\(?\d{1,3}\)?[\s._-]/.test(h.nombre) || RE_PARTE.test(h.nombre)).length >= subs.length * 0.7;
 };
 
 // Nombres de CAJÓN genérico: carpetas que agrupan cosas sin relación (y que sí conviene repartir).
@@ -777,7 +779,9 @@ function pesosDocumentales(n) {
 function pesosVideo(c) {
   const alta = c.confianza === 'alta';
   switch (c.tipo) {
-    case 'serie': return { serie: 0.9, documental: 0.1 };
+    // Un conjunto de vídeos sin títulos de obra ni pistas (clasificarCarpetaVideo paso 5b): probablemente un programa
+    // de TV o un curso; por debajo del umbral → _INDEFINIDOS, pero ENTERO y con el nombre de su carpeta.
+    case 'serie': return c.confianza === 'baja' ? { serie: 0.55, tutorial: 0.25, documental: 0.2 } : { serie: 0.9, documental: 0.1 };
     case 'tutorial': return alta ? { tutorial: 0.9, documental: 0.1 } : { tutorial: 0.72, documental: 0.18, pelicula: 0.1 };
     case 'concierto': return { concierto: 0.7, documental: 0.15, pelicula: 0.15 };
     case 'documental': return { documental: 0.85, pelicula: 0.15 };
