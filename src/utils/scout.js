@@ -1281,6 +1281,15 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
         return;
       }
       const nombresDocs = docsPropios(n).map((f) => f.n);
+      // UN LIBRO EN VARIOS FORMATOS («Think Smart… - Richard Restak.azw3/.epub/.lrf/.mobi» + cover.jpg): mismo nombre,
+      // distinta extensión. Era «colección «Richard Restak», 3 libro(s)» por la coletilla común (lote 780-1070 de
+      // M:, 7-dic: cinco carpetas «(A&C5)», «(RC5)», «(PS5)», «(SH5)»…). Es UN documento.
+      const raices = new Set(nombresDocs.filter((x) => !/\.(zip|rar|7z)$/i.test(x)).map((x) => x.replace(/\.[^.]+$/, '').trim().toLowerCase()));
+      if (nombresDocs.length >= 2 && raices.size === 1 && !soloComprimidos) {
+        clasificar({ abs: n.abs, rel: n.rel, motivo: 'un documento', n: 1, bytes: t.bytes, muestra: muestraNombres(n, 4) },
+          clasificacion(docum.pesos, { indicios: [`un solo libro en ${nombresDocs.length} formatos`, ...docum.indicios], conclusion: 'un documento', via: 'inbox' }));
+        return;
+      }
       // ANUALIDAD DE REVISTA DENTRO DE UN COMPRIMIDO (usuario, 5-dic: «d1fe0siga4h/d1fe0siga4h.zip» → carpetas de nombre
       // críptico → «1401.pdf … 1412.pdf», Scientific American 2014). Nada en los nombres dice qué revista es: se lee la
       // PORTADA de un número (sacado a un temporal, sin descomprimir el resto) y se busca la cabecera ya catalogada.
