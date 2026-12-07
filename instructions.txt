@@ -5595,6 +5595,31 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
         (solo esas clases) y/o «--tomar N» (las N de más certeza: IMDb primero, luego confianza); lo ya aplicado
         se salta y el guion no se gasta hasta que no queda nada (48 h). También «--lote 1-200» (carpetas de la raíz
         por orden alfabético, «--listar-raiz» las numera) y «--lote sueltos».
+      · «--excluir "a|b|c"» (con --ejecutar): deja SIN TOCAR las unidades cuyo nombre (o el de sus ficheros sueltos)
+        contiene alguno de esos textos — para lo que el seco detectó mal; se quedan para otra pasada.
+      · Aprendido en la pasada de M: (7-dic):
+        - MARCAS DE FORMACIÓN (DigitalTutors, Lynda, Pluralsight, Udemy, Infinite Skills, Coursera, video2brain,
+          Gnomon, VTC, LiveLessons, Tutsplus…) en el nombre = curso con certeza, entero, aunque traiga autorun o
+          instaladores. También los nombres abreviados de Lynda «LcHTML5GiD» y Pluralsight «PtWinSrv12ConfActiveDir»
+          si la unidad trae vídeo.
+        - Una imagen de disco con decenas de vídeos y su reproductor (start.exe, Flash, .v2b) es un DVD de CURSO →
+          _TRAINING, no software ni una película por su nombre.
+        - ANUALIDAD DE REVISTA con ficheros FECHADOS («Photoshop User 2014-01.pdf», «new-scientist-2013-01-05.pdf»,
+          «Mother Earth News (February-March 2014).pdf», «SkyAtNight201301.pdf»): revista con su cabecera en la guía,
+          nunca «obra en tomos» ni «colección». Si la carpeta tiene nombre críptico («MENfy2014»), manda la cabecera
+          común de los ficheros. La morralla de la descarga (Collection, partN, Avaxhm, truePDF, Full…) sale del
+          nombre de la cabecera.
+        - UN LIBRO EN VARIOS FORMATOS (mismo nombre, .epub/.mobi/.azw3/.lrf) es UN documento, no una colección.
+        - «Autor - Título» de un libro conocido (Fichero) no es una discografía: «William Gibson - Zero History/Zero
+          History cd1…cd11» es un audiolibro en discos; «Título cdN» son partes de una obra.
+        - Vídeos sueltos de la RAÍZ se deciden uno a uno aunque en la raíz haya también documentos.
+        - IMDb: si el título no casa exacto, vale una VARIANTE que solo cambia artículos/preposiciones («Al filo de la
+          mañana» = Edge of Tomorrow).
+        - Un DUPLICADO se borra solo tras compararlo byte a byte con el original (aunque este se haya movido en la
+          misma tanda); si difiere en algo, no se borra (2 casos en M:).
+    PREPARAR-UNIDAD --solo-desarrollados (7-dic): borra solo los comprimidos que YA están desarrollados al lado (cada
+    entrada del listado existe con su tamaño en la carpeta, en «X/» o en «X/<única carpeta>»): el comprimido sobraba
+    (usuario: «una vez descomprimido, se deseche el rar»). Ni abre ni toca nada más.
     Seguridad: el seco guarda un guion (24 h) que --ejecutar aplica comprobando que cada carpeta sigue igual; cada
     unidad pasa por SCOUT/.scout-<n> con una nota de su destino (un corte se termina de colocar en la siguiente
     ejecución); diario logs/scout/movimientos-<fecha>.jsonl para --deshacer; las carpetas de origen que quedan
