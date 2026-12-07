@@ -346,7 +346,10 @@ const subUtiles = (n) => n.hijos.filter((h) => !SUB_PORTADAS.test(h.nombre) && h
 // Documentos propios de la carpeta que merecen ir a la biblioteca. Fuera, uno a uno (el censo lo destapó, 5-dic):
 // los de 0 bytes (nada que catalogar) y los de nombre PERSONAL (una «factura 2023.pdf» suelta entre libros
 // viajaba con ellos; la comprobación de «personal» solo miraba la carpeta entera).
+// Un comprimido de contenido incierto junto a VÍDEOS es de los vídeos (los «X-Sub.rar» de subtítulos .idx/.sub de
+// «The private life of a masterpiece»: 21 de ellos hacían una «colección de 21 libros», re-pasada de M:, 8-dic).
 const docsPropios = (n) => n.ficheros.filter((f) => ['doc', 'audiolibro', 'comprimido:doc', 'comprimido:imagenes', 'comprimido:dudoso', 'parte'].includes(f.clase)
+  && !(f.clase === 'comprimido:dudoso' && n.tot?.video > 0)
   && f.b > 0 && !esNombrePersonal(f.n));
 const muestraNombres = (n, max = 12) => {
   const out = [];
@@ -1135,7 +1138,12 @@ function aplicarCerteza(acciones, raizNodo) {
     const bytesDe = (a) => a.bytes || 0;
     const porTipo = new Map();
     for (const a of grupo) porTipo.set(a.cat.tipo, (porTipo.get(a.cat.tipo) || 0) + bytesDe(a));
-    const total = [...porTipo.values()].reduce((s, b) => s + b, 0) || 1;
+    // Contra el TAMAÑO REAL de la unidad, no solo lo que recibió decisión: en «The private life of a masterpiece»
+    // solo un PDF despistado tenía acción y sus 50 vídeos ninguna → «ebook 100 %» y la serie entera iba a _EBOOKS
+    // (re-pasada de M:, 8-dic). Lo que nadie decidió cuenta como indefinido.
+    const decididos = [...porTipo.values()].reduce((s, b) => s + b, 0);
+    const total = Math.max(decididos, n.tot?.bytes || 0) || 1;
+    if (total > decididos * 1.25) porTipo.set('indefinido', (porTipo.get('indefinido') || 0) + (total - decididos));
     const [dominante, bytesDom] = [...porTipo.entries()].sort((x, y) => y[1] - x[1])[0];
     const reparto = [...porTipo.entries()].sort((x, y) => y[1] - x[1]).map(([t, b]) => `${t} ${Math.round((b / total) * 100)} %`).join(', ');
     const miembros = grupo.filter((a) => a.cat.tipo === dominante);
@@ -1318,8 +1326,12 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
       // UN LIBRO EN VARIOS FORMATOS («Think Smart… - Richard Restak.azw3/.epub/.lrf/.mobi» + cover.jpg): mismo nombre,
       // distinta extensión. Era «colección «Richard Restak», 3 libro(s)» por la coletilla común (lote 780-1070 de
       // M:, 7-dic: cinco carpetas «(A&C5)», «(RC5)», «(PS5)», «(SH5)»…). Es UN documento.
-      const raices = new Set(nombresDocs.filter((x) => !/\.(zip|rar|7z)$/i.test(x)).map((x) => x.replace(/\.[^.]+$/, '').trim().toLowerCase()));
-      if (nombresDocs.length >= 2 && raices.size === 1 && !soloComprimidos) {
+      // TODOS los documentos (sin comprimidos entre ellos: «X-Sub.rar» de una serie de vídeos no es un formato del
+      // libro) con el mismo nombre, al menos dos, y sin vídeo en la unidad («The private life of a masterpiece»: 50
+      // vídeos, sus .rar de subtítulos y un PDF despistado salía «un documento», re-pasada de M:, 8-dic).
+      const raices = new Set(nombresDocs.map((x) => x.replace(/\.[^.]+$/, '').trim().toLowerCase()));
+      if (nombresDocs.length >= 2 && raices.size === 1 && !soloComprimidos && !t.video
+        && nombresDocs.every((x) => !/\.(zip|rar|7z|r\d\d|\d{3})$/i.test(x))) {
         clasificar({ abs: n.abs, rel: n.rel, motivo: 'un documento', n: 1, bytes: t.bytes, muestra: muestraNombres(n, 4) },
           clasificacion(docum.pesos, { indicios: [`un solo libro en ${nombresDocs.length} formatos`, ...docum.indicios], conclusion: 'un documento', via: 'inbox' }));
         return;
