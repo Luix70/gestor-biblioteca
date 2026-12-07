@@ -1453,8 +1453,55 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
         clasificacion({ personal: 1 }, { indicios: ['nombre de documento personal'], conclusion: 'documento personal' }));
     }
     if (n.ficheros.some((f) => /^(software|comprimido:software)$/.test(f.clase))) await decidirSoftware(n, { soloFicheros: true });
+    if (esRaiz(n)) await videosSueltos(n, n.ficheros.filter((f) => f.clase === 'video' || f.clase === 'comprimido:video'));
     await audiosSueltosDeLaRaiz(n);
     for (const h of n.hijos) await visitar(h);
+  }
+
+  /**
+   * VÍDEOS SUELTOS de una carpeta contenedora o de la raíz: cada obra es una unidad, salvo los capítulos de una serie
+   * o las partes de una obra, que viajan juntos. Compartido por la rama de vídeo y por la de documentos (una raíz
+   * con documentos Y vídeos sueltos no miraba los vídeos: 38 de M:\ desaparecían del seco, 7-dic).
+   */
+  async function videosSueltos(n, videos) {
+    const esVideoF = (f) => f.clase === 'video' || f.clase === 'comprimido:video';
+    const { grupos, solos } = agruparVideosSueltos(videos.filter((v) => !esMuestra(v.n)));
+    for (const g of grupos) {
+      const nombres = g.miembros.map((v) => v.n);
+      // Acompañantes (subtítulos .srt, .nfo…) que empiezan como alguno de los vídeos del grupo.
+      const bases = g.miembros.map((v) => path.parse(v.n).name.toLowerCase());
+      const acomp = n.ficheros.filter((f) => !nombres.includes(f.n) && !esVideoF(f)
+        && bases.some((b) => path.parse(f.n).name.toLowerCase().startsWith(b))).map((f) => f.n);
+      const p = parsearNombreAudiovisual(g.miembros[0].n.replace(RE_PRIMERA_PARTIDA, ''));
+      // «Capitalism A Love Story DOCU»: la etiqueta de género del ripeo no es parte del título.
+      const titulo = (parsearNombreAudiovisual(g.titulo).titulo || p.titulo || g.titulo).replace(/\s+(docu|documental|documentary|doc)$/i, '').trim();
+      const pistas = pistasDeClase(`${n.rel} ${nombres.join(' ')}`);
+      const tipo = g.partes ? (pistas.includes('documental') ? 'documental' : 'pelicula') : 'serie';
+      const pesos = g.partes ? pesosVideo({ tipo, calidad: p.calidad }) : { serie: 0.9, documental: 0.1 };
+      const rango = `${g.numeros[0]}–${g.numeros[g.numeros.length - 1]}`;
+      const indicios = [g.partes ? `${nombres.length} partes de una misma obra (${rango})` : `${nombres.length} capítulos numerados (${rango}) con el mismo nombre`,
+        ...pistas.map((x) => `pista «${x}» en el nombre`)];
+      const datosNombre = { titulo, anio: p.anio, calidad: p.calidad, idiomas: p.idiomas, [g.partes ? 'partes' : 'capitulos']: g.numeros };
+      const im = contrastarConImdb(tipo, pesos, datosNombre, indicios);
+      clasificar({ abs: n.abs, rel: n.rel, ficheros: [...nombres, ...acomp], motivo: g.partes ? 'obra en partes (sueltas)' : 'capítulos sueltos de una serie',
+        n: nombres.length, bytes: g.miembros.reduce((s, v) => s + (v.b || 0), 0), muestra: nombres.slice(0, 4),
+        nombreDestino: g.partes ? undefined : nombreSeguro(im.datos.titulo) },
+      clasificacion(im.pesos, { indicios: im.indicios, datos: im.datos, conclusion: g.partes ? tituloConAnio(im.datos) : `${im.datos.titulo} (${nombres.length} capítulos)` }));
+    }
+    for (const v of solos) {
+      const nombreVideo = v.n.replace(RE_PRIMERA_PARTIDA, '');
+      const p = parsearNombreAudiovisual(nombreVideo);
+      const pistas = pistasDeClase(`${n.rel} ${nombreVideo}`);
+      const tipo = pistas.includes('serie') && p.episodio != null ? 'serie'
+        : pistas.includes('documental') ? 'documental' : pistas.includes('tutorial') ? 'tutorial' : 'pelicula';
+      const base = path.parse(v.n).name.toLowerCase();
+      const acomp = n.ficheros.filter((f) => f.n !== v.n && path.parse(f.n).name.toLowerCase().startsWith(base)).map((f) => f.n);
+      const datosNombre = { titulo: p.titulo || v.n, anio: p.anio, tres_d: p.tres_d || undefined, calidad: p.calidad, idiomas: p.idiomas };
+      const im = contrastarConImdb(tipo, pesosVideo({ tipo, calidad: p.calidad, confianza: pistas.length ? 'media' : 'baja' }), datosNombre,
+        pistas.length ? pistas.map((x) => `pista «${x}» en el nombre`) : ['sin pistas en el nombre']);
+      clasificar({ abs: n.abs, rel: n.rel, ficheros: [v.n, ...acomp], motivo: 'vídeo suelto', n: 1, bytes: v.b },
+        clasificacion(im.pesos, { indicios: im.indicios, datos: im.datos, conclusion: tituloConAnio(im.datos) }));
+    }
   }
 
   /**
@@ -1703,43 +1750,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
         // de una serie («Stanley_Kubricks_Boxes1…5.avi») o las PARTES de una obra («God.Made.the.English.1of3/2of3»,
         // «…cd1/cd2»), que viajan juntos en una unidad propia (usuario, 5-dic: «el primero por un lado y los 5 de
         // Stanley_Kubricks_BoxesX por otro»).
-        const { grupos, solos } = agruparVideosSueltos(videos.filter((v) => !esMuestra(v.n)));
-        for (const g of grupos) {
-          const nombres = g.miembros.map((v) => v.n);
-          // Acompañantes (subtítulos .srt, .nfo…) que empiezan como alguno de los vídeos del grupo.
-          const bases = g.miembros.map((v) => path.parse(v.n).name.toLowerCase());
-          const acomp = n.ficheros.filter((f) => !nombres.includes(f.n) && !esVideoF(f)
-            && bases.some((b) => path.parse(f.n).name.toLowerCase().startsWith(b))).map((f) => f.n);
-          const p = parsearNombreAudiovisual(g.miembros[0].n.replace(RE_PRIMERA_PARTIDA, ''));
-          // «Capitalism A Love Story DOCU»: la etiqueta de género del ripeo no es parte del título.
-          const titulo = (parsearNombreAudiovisual(g.titulo).titulo || p.titulo || g.titulo).replace(/\s+(docu|documental|documentary|doc)$/i, '').trim();
-          const pistas = pistasDeClase(`${n.rel} ${nombres.join(' ')}`);
-          const tipo = g.partes ? (pistas.includes('documental') ? 'documental' : 'pelicula') : 'serie';
-          const pesos = g.partes ? pesosVideo({ tipo, calidad: p.calidad }) : { serie: 0.9, documental: 0.1 };
-          const rango = `${g.numeros[0]}–${g.numeros[g.numeros.length - 1]}`;
-          const indicios = [g.partes ? `${nombres.length} partes de una misma obra (${rango})` : `${nombres.length} capítulos numerados (${rango}) con el mismo nombre`,
-            ...pistas.map((x) => `pista «${x}» en el nombre`)];
-          const datosNombre = { titulo, anio: p.anio, calidad: p.calidad, idiomas: p.idiomas, [g.partes ? 'partes' : 'capitulos']: g.numeros };
-          const im = contrastarConImdb(tipo, pesos, datosNombre, indicios);
-          clasificar({ abs: n.abs, rel: n.rel, ficheros: [...nombres, ...acomp], motivo: g.partes ? 'obra en partes (sueltas)' : 'capítulos sueltos de una serie',
-            n: nombres.length, bytes: g.miembros.reduce((s, v) => s + (v.b || 0), 0), muestra: nombres.slice(0, 4),
-            nombreDestino: g.partes ? undefined : nombreSeguro(im.datos.titulo) },
-          clasificacion(im.pesos, { indicios: im.indicios, datos: im.datos, conclusion: g.partes ? tituloConAnio(im.datos) : `${im.datos.titulo} (${nombres.length} capítulos)` }));
-        }
-        for (const v of solos) {
-          const nombreVideo = v.n.replace(RE_PRIMERA_PARTIDA, '');
-          const p = parsearNombreAudiovisual(nombreVideo);
-          const pistas = pistasDeClase(`${n.rel} ${nombreVideo}`);
-          const tipo = pistas.includes('serie') && p.episodio != null ? 'serie'
-            : pistas.includes('documental') ? 'documental' : pistas.includes('tutorial') ? 'tutorial' : 'pelicula';
-          const base = path.parse(v.n).name.toLowerCase();
-          const acomp = n.ficheros.filter((f) => f.n !== v.n && path.parse(f.n).name.toLowerCase().startsWith(base)).map((f) => f.n);
-          const datosNombre = { titulo: p.titulo || v.n, anio: p.anio, tres_d: p.tres_d || undefined, calidad: p.calidad, idiomas: p.idiomas };
-          const im = contrastarConImdb(tipo, pesosVideo({ tipo, calidad: p.calidad, confianza: pistas.length ? 'media' : 'baja' }), datosNombre,
-            pistas.length ? pistas.map((x) => `pista «${x}» en el nombre`) : ['sin pistas en el nombre']);
-          clasificar({ abs: n.abs, rel: n.rel, ficheros: [v.n, ...acomp], motivo: 'vídeo suelto', n: 1, bytes: v.b },
-            clasificacion(im.pesos, { indicios: im.indicios, datos: im.datos, conclusion: tituloConAnio(im.datos) }));
-        }
+        await videosSueltos(n, videos);
         await audiosSueltosDeLaRaiz(n);
         for (const h of n.hijos) await visitar(h);
         return;
