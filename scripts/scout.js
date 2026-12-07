@@ -119,7 +119,10 @@ if (!EJECUTAR) {
 
 // ── 3. Ejecutar ──────────────────────────────────────────────────────────────────────────────────────────────
 const diario = path.join(RAIZ_APP, 'logs', 'scout', `movimientos-${sello.replace(/[: ]/g, '-')}.jsonl`);
-const aplicables = acciones.filter((a) => a.tipo === 'clasificar' && !a.pendiente);
+// Los DUPLICADOS van al final: borrarlos exige leer las dos copias enteras (SHA-256) y por SMB eso es ~1 min por
+// carpeta; delante del resto (renombrados de segundos) la ETA salía de 250 h y parecía que no avanzaba (7-dic, M:).
+const aplicables = acciones.filter((a) => a.tipo === 'clasificar' && !a.pendiente)
+  .sort((x, y) => (x.cat.tipo === 'duplicado') - (y.cat.tipo === 'duplicado'));
 const p3 = progreso(aplicables.length, 'Clasificando');
 let hechas = 0, saltadas = 0, fallidas = 0;
 for (const a of aplicables) {
