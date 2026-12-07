@@ -132,9 +132,11 @@ export function ficherosFechados(nombres) {
   for (const nombre of nombres) {
     const base = String(nombre).replace(/\.[^.]+$/, '');
     const plano = norm(base).replace(/[._]+/g, ' ');
-    const año = plano.match(/(?<!\d)(19[5-9]\d|20[0-4]\d)(?!\d)/);
+    // El año suelto, o AAAAMM pegado («SkyAtNight201301.pdf»), que ya trae el mes.
+    const pegado = plano.match(/(?<!\d)(19[5-9]\d|20[0-4]\d)(0[1-9]|1[0-2])(?!\d)/);
+    const año = plano.match(/(?<!\d)(19[5-9]\d|20[0-4]\d)(?!\d)/) || pegado;
     if (!año) continue;
-    const mesNumerico = new RegExp('(?<!\\d)' + año[1] + '[\\s-]+(0?[1-9]|1[0-2])(?!\\d)').test(plano);
+    const mesNumerico = !!pegado || new RegExp('(?<!\\d)' + año[1] + '[\\s-]+(0?[1-9]|1[0-2])(?!\\d)').test(plano);
     if (!mesNumerico && !RE_NOMBRE_MES.test(plano)) continue;
     // La cabecera = lo que hay antes del primer paréntesis, del primer nombre de mes, del año o de «N 23».
     // También ante el Nº suelto que precede a la fecha («Sciences_avenir_809_Juillet_2014» → «Sciences avenir»).
