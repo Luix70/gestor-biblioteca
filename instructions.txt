@@ -1702,6 +1702,35 @@ de ficheros clasificado por CDU.
         solaire» → «Wonders of the Solar System» (BBC 2010, miniserie documental). Lo que fallaba era el nombre.
       - SATIE: el «libro conocido» por el nombre (la partitura «3 Gymnopédies» está en el Fichero) se re-pesa
         después de leer las etiquetas ID3 y las pistas: si son de un disco, pesa poco y gana la música.
+    · SCOUT, segundo repaso de M: (8-dic, de 854 unidades sin certeza a 246) y lo que se afinó después:
+      - IMDb DESEMPATADO POR LA DURACIÓN: con homónimos (identificación dudosa) se lee la duración de la copia y, si
+        solo UN candidato de IMDb dura eso (±10 %, mínimo 6 min), la identificación pasa a segura: «Life Itself»
+        2014 (120 min) frente a «5 Flights Up» (92); «Lucky» 2010 película frente al corto; «The Unforeseen»,
+        «Crazy Horse», «I, Curmudgeon». Un largometraje cuyo título tiene un documental en IMDb ya no se da por
+        película solo por durar más de 75 min («Picasso», «Samsara»): se queda.
+      - UNA SOLA OBRA sin ganador claro (película 63 % / documental 37 %) se decide igual que la que sí lo tenía:
+        por sus pistas y su duración, solo con una razón de verdad.
+      - IMDb SEGURO GANA A «UNIVERSIDAD»: «Monsters University (2013)» iba a clases grabadas por la palabra.
+      - CURSOS TÉCNICOS: un curso (lecciones numeradas, material, «tutorial»…) cuyo nombre es una materia técnica
+        (`nombre-audiovisual·materiaTecnica`: Cinema 4D, After Effects, Dreamweaver, SQL Server, jQuery, Android,
+        Lightroom, marketing, cálculo, «A Level Physics»…) es cierto; también un conjunto de vídeos sin títulos de
+        obra con ese nombre («Developing Android Applications with Java», 34 vídeos) pasa de «serie» a curso. Las
+        marcas de formación se buscan también en el nombre de los ficheros sueltos («SIN CLASIFICAR/Gnomon … .avi»);
+        nuevas: helloluxx, Greyscalegorilla, Educator.com, Math Tutor DVD, ELEARNiNG.
+      - CONJUNTO CON PISTA DE DOCUMENTAL («Horizon-Einsteins.Universe»; «Horizon» suelto ya es pista) → documental.
+      - PROGRAMAS YA DESCOMPRIMIDOS con su ayuda (`scout·programaConDocumentacion`): «eclipse», «nopCommerce
+        _Source», «Windows Server 2012», «Quicken», «…-XFORCE», «wordpress-3.8.1» (~25) iban a _EBOOKS/PreProceso
+        por un readme en PDF o su ayuda en HTML. Ahora: ≥ 3 binarios (exe/dll/jar/msi/ISO…) con ≤ 3 documentos, o 2
+        con nombre de versión (v2.6, x64, keygen…), o ≥ 50 ficheros de código y 10 por documento → _SOFTWARE
+        entero. Un libro con su CD (un PDF de varios MB) sigue siendo libro. También: nombre de descarga de software
+        («Incl.Keygen», «-XFORCE», «-MAGNiTUDE», «….cracked»; «Serial Killers» o «Cracked Magazine» no cuentan),
+        arquitectura + versión («EX 6.1 (64bit)», «RTM … (64Bit)») con un binario o un comprimido dentro, ≥ 100
+        binarios aunque traiga muchos .txt (ALPHACAM), un ejecutable con solo su ayuda (.chm/.txt/.html:
+        «mozillacacheview») y los KITS de recursos de diseño (≥ 10 .c4d/.lib4d/.hdr/.psd/.blend…: «CityPack»).
+      - CLIPS: una obra única de menos de 20 min no se decide como película ni documental («stargaze», 8 min).
+      - AUDIOLIBRO por el nombre: «(Unabridged)», «Audiobook», «read by…», «Hörbuch»… lo certifican desde el 60 %.
+      - REVISTA CON EL MES PEGADO AL AÑO: «Sauce Magazine-April2014.pdf» ×12 iba como obra de 12 volúmenes; ahora
+        `scout-identidad·ficherosFechados` separa el año de las letras y lo ve como anualidad de 2014.
     · Un año PEGADO a otras cifras ya no es una fecha: «0961193810.pdf» (un ISBN mal escrito) se leía como octubre
       de 1938 y el libro entraba como revista.
       · EDITORIAL LEÍDA POR LA VISIÓN EN LA CUBIERTA DE UN MAQUETADOR: en los ficheros de ePubLibre la cubierta lleva

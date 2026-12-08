@@ -221,6 +221,15 @@ const TIPO_SCOUT = {
 };
 
 /**
+ * El tipo SCOUT de una ficha de IMDb. Una serie de documentales sigue siendo una SERIE (va unida; usuario, 5-dic,
+ * «faith_01…06»): el género solo convierte en documental lo que es una obra suelta (película, tvMovie, especial, corto).
+ */
+export function tipoScoutDe(ficha) {
+  const t = TIPO_SCOUT[ficha.tipo_imdb] || 'pelicula';
+  return t !== 'serie' && (ficha.generos || []).includes('Documentary') ? 'documental' : t;
+}
+
+/**
  * ¿Qué es esta obra audiovisual según IMDb? Devuelve
  *   { tipo:'documental'|'pelicula'|'serie'|'corto'|'especial', ficha, candidatos, seguro }
  * o null si IMDb no la conoce. `seguro` = un solo candidato, o el primero con el año exacto y muchos más votos que
@@ -231,12 +240,7 @@ export function identificarAudiovisual(titulo, { anio = null } = {}) {
   const candidatos = buscarEnImdb(titulo, { anio, limite: 5 });
   if (!candidatos.length) return null;
   const [primero, segundo] = candidatos;
-  // Una serie de documentales sigue siendo una SERIE (va unida a _SERIES; usuario, 5-dic, «faith_01…06»): el género
-  // solo convierte en documental lo que es una obra suelta (película, tvMovie, especial, corto).
-  const tipoDe = (c) => {
-    const t = TIPO_SCOUT[c.tipo_imdb] || 'pelicula';
-    return t !== 'serie' && c.generos.includes('Documentary') ? 'documental' : t;
-  };
+  const tipoDe = tipoScoutDe;
   // Pedido con año y el primero no lo tiene: nada que lo confirme.
   if (anio && !primero.anio) return { tipo: tipoDe(primero), documental: primero.generos.includes('Documentary'), ficha: primero, candidatos, seguro: false };
   let seguro = candidatos.length === 1;

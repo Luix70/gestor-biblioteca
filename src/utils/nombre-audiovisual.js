@@ -44,7 +44,7 @@ const IDIOMAS = {
 const TRES_D = new Set(['3d', 'sbs', 'hsbs', 'half-sbs', 'ou', 'hou', 'h-ou', 'tab']);
 
 // Pistas de CLASE (en el nombre del fichero, de la carpeta o de cualquier carpeta de la ruta).
-const RE_DOCUMENTAL = /\b(documentar(y|ies)|documental(es)?|docu|national\s*geographic|nat\s*geo|bbc\s*(earth|four|two|horizon)?|discovery(\s*channel)?|history\s*channel|pbs|nova|frontline|arte\s*tv|redes|cosmos|planet\s*earth|blue\s*planet|france\s*[2-5]|fr[2-5]|france\s*culture|arte|la\s*2|tve|rtve|canal\s*historia|odisea|tntrip|tvrip|dvbrip|satrip|emission|[ée]mission|reportaje|reportage|\d{1,2}\s?of\s?\d{1,2}|\d{1,2}l\d{1,2})\b/i;   // «1of2»: partes de un documental de TV (FDR.A.Presidency.Revealed.2005.1of2)
+const RE_DOCUMENTAL = /\b(documentar(y|ies)|documental(es)?|docu|national\s*geographic|nat\s*geo|bbc\s*(earth|four|two|horizon)?|horizon|discovery(\s*channel)?|history\s*channel|pbs|nova|frontline|arte\s*tv|redes|cosmos|planet\s*earth|blue\s*planet|france\s*[2-5]|fr[2-5]|france\s*culture|arte|la\s*2|tve|rtve|canal\s*historia|odisea|tntrip|tvrip|dvbrip|satrip|emission|[ée]mission|reportaje|reportage|\d{1,2}\s?of\s?\d{1,2}|\d{1,2}l\d{1,2})\b/i;   // «1of2»: partes de un documental de TV (FDR.A.Presidency.Revealed.2005.1of2)
 // (Un ripeo de la TELEVISIÓN — «TNTrip», «TVRip», «Fr5» = France 5, Arte, La 2 — es casi siempre un documental o un
 // reportaje: «Empreintes - Claude Chabrol (TNTrip.Fr5.25-11-2007).avi». Las películas se ripean de DVD/BD/web.)
 /**
@@ -53,7 +53,7 @@ const RE_DOCUMENTAL = /\b(documentar(y|ies)|documental(es)?|docu|national\s*geog
  * el curso traiga un autorun, un start_here.exe o el instalador de QuickTime (DigitalTutors fue a _SOFTWARE).
  * Sin \b al final para casar pegadas al título («DigitalTutors-Stereoscopic…», «Lynda.com», «lynda_com_»).
  */
-export const RE_MARCA_FORMACION = /(?:^|[^a-z])(digital[\s._-]*tutors|lynda(?:[\s._-]*com)?|pluralsight|udemy|coursera|skillshare|domestika|video2brain|infinite[\s._-]*skills|cbt[\s._-]*nuggets|linkedin[\s._-]*learning|livelessons|total[\s._-]*training|train[\s._-]*simple|gnomon(?:[\s._-]*workshop)?|cgworkshops?|fxphd|the[\s._-]*great[\s._-]*courses|teaching[\s._-]*company|vtc(?:[\s._-]*com)?|kelbyone|kelby[\s._-]*training|creativelive|masterclass|3dmotive|cmivfx|eat3d|digital[\s._-]*classroom|learnable|treehouse|egghead|frontend[\s._-]*masters|packt[\s._-]*video|oreilly[\s._-]*video|tuts[\s._-]*\+|tutsplus)/i;
+export const RE_MARCA_FORMACION = /(?:^|[^a-z])(digital[\s._-]*tutors|lynda(?:[\s._-]*com)?|pluralsight|udemy|coursera|skillshare|domestika|video2brain|infinite[\s._-]*skills|cbt[\s._-]*nuggets|linkedin[\s._-]*learning|livelessons|total[\s._-]*training|train[\s._-]*simple|gnomon(?:[\s._-]*workshop)?|cgworkshops?|fxphd|the[\s._-]*great[\s._-]*courses|teaching[\s._-]*company|vtc(?:[\s._-]*com)?|kelbyone|kelby[\s._-]*training|creativelive|masterclass|3dmotive|cmivfx|eat3d|digital[\s._-]*classroom|learnable|treehouse|egghead|frontend[\s._-]*masters|packt[\s._-]*video|oreilly[\s._-]*video|tuts[\s._-]*\+|tutsplus|helloluxx|greyscalegorilla|educator[\s._-]*com|math[\s._-]*tutor[\s._-]*dvd|elearning)/i;
 
 /**
  * Nombre ABREVIADO de Lynda: «Lc» + mayúscula pegada («LcHTML5GiD», «LcCodeClinicCSharp201411»,
@@ -76,6 +76,32 @@ export function marcaFormacion(rel, { conVideo = false } = {}) {
   if (segmentos.some((s) => RE_LYNDA_ABREVIADO.test(s))) return 'Lynda (nombre abreviado «Lc…»)';
   if (segmentos.some((s) => RE_PLURALSIGHT_ABREVIADO.test(s))) return 'Pluralsight (nombre abreviado «Pt…»)';
   return null;
+}
+
+/**
+ * MATERIA TÉCNICA de un nombre: un programa, un lenguaje, una plataforma o una asignatura de academia. Con estructura
+ * de curso (lecciones numeradas, material de ejercicios, «tutorial»…) certifica un curso de _TRAINING (8-dic: 75
+ * cursos se quedaban al 72 % — «The Indispensable Cinema 4D», 235 lecciones; «SQL Server 2014 Backup and Recovery»).
+ * Los documentales no se llaman así; la materia sola, sin estructura de curso, no decide nada.
+ */
+const RE_MATERIA_TECNICA = new RegExp('(?:^|[^a-z0-9])(' + [
+  'cinema ?4d', 'c4d', 'after ?effects', 'v-?ray', 'dreamweaver', 'photoshop', 'illustrator', 'indesign', 'lightroom',
+  'premiere pro', 'final cut', 'davinci resolve', 'maya', '3ds ?max', 'blender', 'zbrush', 'houdini', 'nuke', 'realflow',
+  'mograph', 'motion graphics', 'compositing', 'rigging', 'green ?screen', 'autocad', 'solidworks', 'revit', 'sketchup',
+  'labview', 'matlab', 'arduino', 'raspberry pi', 'sql ?server', 'mysql', 'postgresql', 'mongodb', 'jquery', 'javascript',
+  'java', 'python', 'php', 'html5?', 'css3?', 'c#', 'c[+][+]','asp ?net', 'android', 'xcode', 'linux', 'windows server',
+  'active directory', 'sharepoint', 'cisco', 'ccna', 'comptia', 'vmware', 'azure', 'cloud computing', 'excel', 'powerpoint',
+  'wordpress', 'joomla', 'drupal', 'unity 3d', 'unreal engine', 'seo', 'google analytics', 'e-?commerce', 'marketing',
+  'sales reps?', 'social media', 'statistics with r', 'math tutor', 'calculus', 'differential equations', 'algebra',
+  'trigonometry', 'a level physics', 'a level maths?', 'servlets?', 'jsps?', 'responsive web ?sites?', 'web design',
+].join('|') + ')(?:$|[^a-z0-9])', 'i');
+
+/** La materia técnica que nombra `texto` («Cinema 4D», «SQL Server»…), o null. */
+export function materiaTecnica(texto) {
+  // Tal cual («LabVIEW») y con el camelCase separado («LayoutsWithCSSInDreamweaver» → «… In Dreamweaver»).
+  const s = String(texto || '').replace(/[._]+/g, ' ');
+  const m = s.match(RE_MATERIA_TECNICA) || s.replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').match(RE_MATERIA_TECNICA);
+  return m ? m[1] : null;
 }
 
 const RE_TUTORIAL =/\b(udemy|lynda|pluralsight|coursera|edx|masterclass|skillshare|domestika|linkedin\s*learning|video2brain|packt|infiniteskills|cbt\s*nuggets|o'?reilly|tuts\s*\+|tutorial(es|s)?|course|curso|lesson|lecci[oó]n|clase|training|workshop|taller|webinar|bootcamp|m[oó]dulo|module|modulo|learning|learn|fundamentals|beginners?|getting\s+started|infinite\s*skills|vtc|educator|formation|livelessons|digital\s*tutors|gnomon|essentials|mastering|for\s+dummies|week\s*\d+|semana\s*\d+|data\s*\/\s*movies)\b/i;

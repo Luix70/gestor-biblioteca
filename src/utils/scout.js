@@ -33,8 +33,8 @@ import { esLibroHtml } from './libro-html.js';
 import { listarComprimido } from './extraer-archivo.js';
 import { moverArbol, destinoLibre, huella } from './mover-arbol.js';
 import { NOMBRE_GUIA, leerGuia } from './guia-ingesta.js';
-import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMuestra, agruparVideosSueltos, marcaFormacion } from './nombre-audiovisual.js';
-import { identificarAudiovisual, identificarPorId, claveTitulo } from './buscador-imdb.js';
+import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMuestra, agruparVideosSueltos, marcaFormacion, materiaTecnica } from './nombre-audiovisual.js';
+import { identificarAudiovisual, identificarPorId, claveTitulo, tipoScoutDe } from './buscador-imdb.js';
 import { idiomasDeVideos, idiomaDePista, duracionDeVideo } from './pistas-video.js';
 import { musicaOAudiolibro, esLibretoDeDisco } from './musica-o-audiolibro.js';
 import { clasificarPorNombre, datosDelNombre } from './revista-por-nombre.js';
@@ -385,6 +385,69 @@ const RE_CARPETA_DE_PROGRAMA = /^(res|resources|bin|lib|libs|plugins|voices|soun
 function tieneEstructuraDePrograma(n, nivel = 0) {
   if (nivel > 3) return false;
   return n.hijos.some((h) => RE_CARPETA_DE_PROGRAMA.test(h.nombre) || tieneEstructuraDePrograma(h, nivel + 1));
+}
+
+/**
+ * PROGRAMA YA DESCOMPRIMIDO con su documentación (seco de M:, 8-dic: «eclipse-java-helios…/eclipse», «nopCommerce_3.20
+ * _Source», «Windows Server 2012», «Quicken», «AUTODESK_VRED…-XFORCE», «wordpress-3.8.1»: ~25 programas iban a
+ * _EBOOKS/PreProceso por traer un readme en PDF o su ayuda en HTML). La regla de software solo miraba carpetas SIN
+ * documentos. Es un programa si, frente a pocos documentos:
+ *   · trae binarios (exe/dll/jar/msi…): 3 o más, o 2 con un nombre de «release» de software (versión, x64, keygen…);
+ *   · o es CÓDIGO FUENTE: ≥ 50 ficheros de código y al menos 10 por cada documento, sin un documento grande (un libro
+ *     de programación con su código trae el libro: un PDF de varios MB).
+ * Devuelve el porqué, o null.
+ */
+const RE_BINARIO = /\.(exe|dll|msi|cab|sys|ocx|jar|so|dylib|pyd|apk|bpl|com)$/i;
+const RE_CODIGO_FUENTE = /\.(cs|cshtml|aspx|ascx|vb|java|php|js|ts|py|c|cc|cpp|h|hpp|rb|go|rs|pl|lua|sql|xsd|resx|csproj|sln|ini|config|properties|tpl|twig)$/i;
+const RE_RELEASE_SOFTWARE = new RegExp('(^|[^a-z0-9])(keygen|crack(ed)?|cr4cked|patch(ed)?|serial|activat(or|ion)|x[-_ ]?force|skidrow|magnitude|core|retail|rtm|x64|x86|win32|win64|winall|aio|portable|setup|install(er)?|sr\d|sp\d|v?\d+\.\d+(\.\d+){1,3})([^a-z0-9]|$)', 'i');
+// Nombre de DESCARGA DE SOFTWARE pirateado: el grupo de «release» al final («-XFORCE», «-MAGNiTUDE», «Keygen-CORE»)
+// o la palabra del crack. Ningún libro se llama así; su contenido suele estar en zips partidos que no se abren.
+// («Serial Killers…», «Cracked Magazine» no: «serial» no cuenta y «cracked» solo al final, tras una versión o un punto.)
+const RE_WAREZ = new RegExp('(^|[^a-z0-9])(keygen|cr4cked|activator|incl[ ._-]+(keygen|crack|patch))([^a-z0-9]|$)|[._-]cracked$'
+  + '|[-_.](xforce|x-force|magnitude|skidrow|ssq|tbe|laxity|zwt|dvt|chingliu|lz0)$', 'i');
+// Arquitectura + versión en el nombre («Elysium CADdoctor EX 6.1 (64bit)», «… RTM Volume English (64Bit)»).
+const RE_ARQUITECTURA = /(^|[^a-z0-9])(x64|x86|win32|win64|64[ ._-]?bit|32[ ._-]?bit)([^a-z0-9]|$)/i;
+const RE_VERSION_O_RTM = /(^|[^a-z0-9])(v?\d+\.\d+|v20\d\d|rtm|sr\d|sp\d)([^a-z0-9]|$)/i;
+// Formatos de AYUDA de un programa: «mozillacacheview» = el .exe, su .chm y un readme.txt.
+const RE_AYUDA = /\.(chm|hlp|txt|nfo|diz|html?|rtf)$/i;
+// RECURSOS de diseño (escenas, bibliotecas, texturas HDR, pinceles, proyectos): un kit de Cinema 4D («CityPack»:
+// 21 .c4d, texturas y 2 .rtf; «Cinema 4d R13 All modules + GSG Kits») va con los programas, no con los libros.
+const RE_RECURSO_DISENO = /\.(c4d|lib4d|l4d|max|blend|fbx|obj|3ds|ma|mb|hdr|exr|psd|abr|atn|aep|prproj|skp|dwg|zpr|ztl)$/i;
+const MB = 1024 * 1024;
+function programaConDocumentacion(n) {
+  let binarios = 0, codigo = 0, docs = 0, docGrande = false, docsAyuda = 0, comprimidos = 0, recursos = 0;
+  const contar = (x, nivel) => {
+    for (const f of x.ficheros) {
+      // (Instaladores e imágenes de disco cuentan como binarios: «Windows Server 2012 …» = su ISO y un PDF.)
+      if (RE_BINARIO.test(f.n) || /^(software|comprimido:software)$/.test(f.clase)) binarios++;
+      else if (/^(comprimido|parte)/.test(f.clase)) comprimidos++;
+      else if (RE_CODIGO_FUENTE.test(f.n)) codigo++;
+      else if (RE_RECURSO_DISENO.test(f.n)) recursos++;
+      else if (/^(doc|comprimido:doc)$/.test(f.clase)) {
+        docs++;
+        // Un comprimido «de documentos» grande (el .rar de «Windows Server 2012») no es el libro de un libro con CD.
+        if (f.clase === 'doc' && f.b >= 3 * MB) docGrande = true;
+        if (f.clase !== 'doc') comprimidos++;
+        if (RE_AYUDA.test(f.n) && f.b < 3 * MB) docsAyuda++;
+      }
+    }
+    if (nivel < 8) for (const h of x.hijos) contar(h, nivel + 1);
+  };
+  contar(n, 0);
+  const nombre = n.nombre.replace(/\.part0*\d+$/i, '');
+  if (docs <= 10 && RE_WAREZ.test(nombre)) return `nombre de descarga de software («${nombre.match(RE_WAREZ)[0].replace(/^[^a-z0-9]+/i, '')}»)`;
+  // (Con un binario o un comprimido dentro: «Python 3.6 for x86 Assembly» es un libro.)
+  if (docs <= 10 && (binarios || comprimidos) && !docGrande && RE_ARQUITECTURA.test(nombre) && RE_VERSION_O_RTM.test(nombre)) return 'nombre de programa (arquitectura y versión)';
+  // Cientos de ejecutables y bibliotecas: una instalación, traiga los .txt que traiga (ALPHACAM: 155 exe, 409 dll).
+  if (binarios >= 100 || (binarios >= 30 && binarios >= docs)) return `${binarios} binario(s) (exe/dll/jar…) y ${docs} documento(s)`;
+  if (binarios >= 1 && docs <= 2 && docs === docsAyuda) return `un programa con su ayuda (${binarios} binario(s), ${docs} fichero(s) de ayuda)`;
+  // Un libro con su CD (el PDF del libro, de varios MB, y un par de utilidades) sigue siendo un libro.
+  const pocosDocs = docs <= 3 && (!docGrande || binarios >= 20);
+  if (pocosDocs && binarios >= 3) return `${binarios} binario(s) (exe/dll/jar…) y ${docs} documento(s)`;
+  if (pocosDocs && binarios >= 2 && RE_RELEASE_SOFTWARE.test(n.nombre)) return `${binarios} binario(s) y nombre de versión de programa`;
+  if (recursos >= 10 && docs <= 5 && !docGrande) return `recursos de diseño: ${recursos} escena(s)/biblioteca(s)/textura(s) y ${docs} documento(s)`;
+  if (codigo >= 50 && codigo >= docs * 10 && !docGrande) return `código fuente: ${codigo} fichero(s) de código y ${docs} documento(s)`;
+  return null;
 }
 
 /** ¿Parece un lote de documentos PERSONALES? (la mitad o más de sus nombres, o el nombre de la carpeta) */
@@ -947,7 +1010,11 @@ function contrastarConImdb(tipoNombre, pesos, datos, indicios = [], rDado = null
   if (!r.seguro) {
     const otros = r.candidatos.slice(1, 4).map((c) => `${c.titulo}${c.anio ? ` (${c.anio})` : ''} ${c.tipo_imdb}`).join('; ');
     const empujado = { ...pesos, [tipo]: (pesos[tipo] || 0) + 0.15 };
-    return { pesos: empujado, datos, indicios: [...indicios, `${resumen} — DUDOSO, otros: ${otros}`] };
+    // Los candidatos viajan en los datos: la DURACIÓN de la copia, leída después de su cabecera, puede desempatar
+    // (`desempatarPorDuracion`) — «Life Itself» (2014) dura 120 min; su homónimo «5 Flights Up», 92.
+    const imdbCandidatos = r.candidatos.slice(0, 5).map((c) => ({ imdb: c.imdb, titulo: c.titulo, anio: c.anio, tipo_imdb: c.tipo_imdb, minutos: c.minutos,
+      documental: tipoScoutDe(c) === 'documental' || undefined }));
+    return { pesos: empujado, datos: { ...datos, imdb_candidatos: imdbCandidatos }, indicios: [...indicios, `${resumen} — DUDOSO, otros: ${otros}`] };
   }
   const nuevos = tipo === 'documental' ? { documental: 0.92, pelicula: 0.08 }
     : tipo === 'serie' ? { serie: 0.92, documental: 0.08 }
@@ -1050,6 +1117,11 @@ function pistaDeContenedor(rel) {
   return null;
 }
 
+/** El nombre de una acción para buscarle pistas: su ruta relativa y, si es de sueltos, los nombres de sus ficheros. */
+function nombreDeAccion(a) {
+  return [a.rel, ...(a.ficheros || [])].filter(Boolean).join('/');
+}
+
 /** ¿Hay un tt-id de IMDb en las notas (.nfo/.txt) adjuntas? → la identificación por id, o null. */
 function imdbDeNotas(a) {
   for (const nota of a.notas || []) {
@@ -1074,12 +1146,34 @@ function certeza(a) {
     // Sin ganador claro: la carpeta contenedora decide si su clase es una de las candidatas con peso.
     const elegida = pista && c.candidatos.find((x) => pista.tipos.includes(x.tipo) && x.prob >= 0.2);
     if (elegida) return { ok: true, por: `«${pista.carpeta}» dice ${elegida.tipo}`, adoptar: elegida.tipo };
+    // Un conjunto de vídeos sin títulos de obra cuyo nombre es una materia técnica («Developing Android Applications
+    // with Java», 34 vídeos; «Lightroom vs bridge», 101) es un curso, no una serie.
+    const materia = c.candidatos.some((x) => x.tipo === 'tutorial' && x.prob >= 0.2) && materiaTecnica(nombreDeAccion(a));
+    if (materia) return { ok: true, por: `curso de «${materia}»`, adoptar: 'tutorial' };
+    // Un conjunto de vídeos con una pista de documental en el nombre (cadena o programa: «Horizon-Einsteins.Universe»)
+    // es una serie documental — y las series de no ficción van a _DOCUMENTALES (usuario, 7-dic).
+    const conjuntoDocumental = (c.indicios || []).some((x) => /pista.{0,4}documental/.test(x))
+      && c.candidatos.some((x) => x.tipo === 'documental' && x.prob >= 0.2)
+      && c.candidatos.every((x) => ['serie', 'documental', 'tutorial', 'pelicula'].includes(x.tipo));
+    if (conjuntoDocumental) return { ok: true, por: 'pista de documental en el nombre', adoptar: 'documental' };
+    // UNA sola obra entre película y documental (homónimos dudosos en IMDb): lo deciden sus pistas y su duración,
+    // pero solo con una razón de verdad (no el «sin pistas»).
+    const [x1, x2] = c.candidatos;
+    if (c.datos?.obra_unica && ['pelicula', 'documental'].includes(x1?.tipo) && (!x2 || ['pelicula', 'documental', 'serie'].includes(x2.tipo))) {
+      const d = peliculaODocumental(a, pista);
+      if (d.seguro) return { ok: true, por: `una sola obra, IMDb dudoso: ${d.por}`, adoptar: d.tipo };
+    }
     return { ok: false, por: 'sin ganador claro' };
   }
   if (pista && pista.tipos.includes(tipo)) return { ok: true, por: `bajo «${pista.carpeta}»` };
   // Una marca de formación en su ruta (vídeo suelto «Lynda.com - …mp4») certifica el curso.
-  const marca = ['tutorial', 'curso-video', 'curso-audio'].includes(tipo) && marcaFormacion(a.rel, { conVideo: tipo !== 'curso-audio' });
+  // (Los sueltos de un cajón traen el nombre en sus ficheros, no en la ruta: «SIN CLASIFICAR/Gnomon (Syd Mead) 1….avi».)
+  const marca = ['tutorial', 'curso-video', 'curso-audio'].includes(tipo) && marcaFormacion(nombreDeAccion(a), { conVideo: tipo !== 'curso-audio' });
   if (marca) return { ok: true, por: `marca de formación «${marca}»` };
+  // Un curso (ya lo es por su estructura: lecciones numeradas, material de ejercicios, «tutorial»…) sobre una materia
+  // técnica: «The Indispensable Cinema 4D», «SQL Server 2014 Backup and Recovery».
+  const materia = tipo === 'tutorial' && materiaTecnica(nombreDeAccion(a));
+  if (materia) return { ok: true, por: `curso de «${materia}»` };
   // Bajo una carpeta de libros, el software (diccionario instalable, el código de un libro) no se saca a _SOFTWARE.
   if (pista && tipo === 'software' && pista.tipos.includes('ebook')) return { ok: false, por: `software bajo «${pista.carpeta}» (¿diccionario, código de un libro?)` };
   const contradice = pista ? ` (y «${pista.carpeta}» sugiere ${pista.tipos[0]})` : '';
@@ -1100,6 +1194,7 @@ function certeza(a) {
     // conozca (usuario, 8-dic: «determinar entre ambos no debe ser tan difícil»): lo deciden las pistas y la duración.
     if ((tipo === 'pelicula' || tipo === 'documental') && c.datos?.obra_unica) {
       const d = peliculaODocumental(a, pista);
+      if (!d.tipo) return { ok: false, por: `sin identificar en IMDb: ${d.por}` };
       return { ok: true, por: `una sola obra, sin casar en IMDb: ${d.por}`, ...(d.tipo !== tipo ? { adoptar: d.tipo } : {}) };
     }
     return { ok: false, por: `sin identificar en IMDb${contradice}` };
@@ -1111,6 +1206,10 @@ function certeza(a) {
     const prueba = (c.indicios || []).find((x) => /\(etiquetas ID3\) es un libro conocido|género ID3 «(Audio ?book|Speech|Spoken|Hörbuch)/i.test(x)
       || (/la ruta dice audiolibro/.test(x) && (c.indicios || []).some((y) => /pistas largas/.test(y))));
     if (prueba && c.confianza >= 0.7) return { ok: true, por: `audiolibro: ${prueba.replace(/^📖\s*/, '').slice(0, 80)}` };
+    // «(Unabridged)», «Audiobook», «read by…» en el nombre: así solo se llaman los audiolibros («Gerald J. Davis -
+    // Gilgamesh The New Translation (Unabridged)», 72 %; 8-dic).
+    const marcaLibro = nombreDeAccion(a).match(/(^|[^a-z])(unabridged|abridged|audio ?books?|audiolibros?|h[oö]rbuch|livre audio|read by|narrated by|le[ií]do por)([^a-z]|$)/i);
+    if (marcaLibro && c.confianza >= 0.6) return { ok: true, por: `audiolibro: «${marcaLibro[2]}» en el nombre` };
   }
   // MÚSICA con prueba de disco: género ID3 de música, log de ripeo o .cue, junto a otra señal de disco (forma de las
   // pistas, libreto, forma musical). «Erik Satie - 3 Gymnopedies… [mp3]» (17 pistas de ~4 min, género Classical,
@@ -1130,6 +1229,7 @@ function certeza(a) {
 const RE_RIPEO_TV = /(^|[^a-z0-9])(pdtv|hdtv|dsr|tvrip|satrip|dvbrip|tntrip|hdtvrip)([^a-z0-9]|$)/i;
 // Un largometraje dura 75 min o más; un documental de televisión, 45-60 (los de 2 h se emiten en 2 partes).
 const MIN_LARGOMETRAJE = 75;
+const MIN_OBRA = 20;
 /**
  * ¿Película o documental? Para una obra única que IMDb no identificó: la carpeta contenedora, las pistas del nombre
  * (cadena, «documentary», «1of2»), el ripeo de TV y la duración leída de la cabecera del vídeo.
@@ -1138,15 +1238,22 @@ function peliculaODocumental(a, pista) {
   const c = a.cat;
   const d = c.datos || {};
   const texto = `${a.rel || ''} ${(a.ficheros || []).join(' ')}`;
-  if (pista?.tipos.includes('documental') && !pista.tipos.includes('pelicula')) return { tipo: 'documental', por: `bajo «${pista.carpeta}»` };
-  if (pista?.tipos.includes('pelicula') && !pista.tipos.includes('documental')) return { tipo: 'pelicula', por: `bajo «${pista.carpeta}»` };
-  if ((c.indicios || []).some((x) => /pista.{0,4}documental/.test(x))) return { tipo: 'documental', por: 'pista de documental en el nombre' };
-  if (d.cadena) return { tipo: 'documental', por: `emitido por ${d.cadena}` };
-  if (d.partes >= 2) return { tipo: 'documental', por: `emisión en ${d.partes} partes` };
+  // `seguro`: la razón es una pista de verdad (no el «sin pistas», que solo vale si la clase ya era película/documental).
+  const es = (tipo, por) => ({ tipo, por, seguro: true });
+  if (pista?.tipos.includes('documental') && !pista.tipos.includes('pelicula')) return es('documental', `bajo «${pista.carpeta}»`);
+  if (pista?.tipos.includes('pelicula') && !pista.tipos.includes('documental')) return es('pelicula', `bajo «${pista.carpeta}»`);
+  if ((c.indicios || []).some((x) => /pista.{0,4}documental/.test(x))) return es('documental', 'pista de documental en el nombre');
+  if (d.cadena) return es('documental', `emitido por ${d.cadena}`);
+  if (d.partes >= 2) return es('documental', `emisión en ${d.partes} partes`);
   const min = d.minutos_copia;
-  if (min && min < MIN_LARGOMETRAJE) return { tipo: 'documental', por: `dura ${min} min (formato de televisión)` };
-  if (min) return { tipo: 'pelicula', por: `dura ${min} min (largometraje)` };
-  if (RE_RIPEO_TV.test(texto)) return { tipo: 'documental', por: 'grabado de la televisión' };
+  // Un vídeo de pocos minutos («stargaze», 8 min) es un clip: ni película ni documental de televisión.
+  if (min && min < MIN_OBRA) return { tipo: null, por: `dura ${min} min: un clip, no una obra` };
+  if (min && min < MIN_LARGOMETRAJE) return es('documental', `dura ${min} min (formato de televisión)`);
+  // Un largometraje puede ser un documental de cine («Samsara», 102 min): si IMDb tiene un documental con ese
+  // título, la duración no basta para decir película.
+  if (min && (d.imdb_candidatos || []).some((x) => x.documental)) return { tipo: null, por: `dura ${min} min, pero IMDb tiene un documental con ese título` };
+  if (min) return es('pelicula', `dura ${min} min (largometraje)`);
+  if (RE_RIPEO_TV.test(texto)) return es('documental', 'grabado de la televisión');
   return { tipo: c.tipo, por: 'sin pistas de documental ni duración legible' };
 }
 
@@ -1393,6 +1500,12 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
     if (!esRaiz(n) && await esCarpetaCdDePrograma(n.abs)) {
       clasificar({ abs: n.abs, rel: n.rel, motivo: 'CD de programa', n: t.ficheros, bytes: t.bytes },
         clasificacion({ software: 1 }, { indicios: ['AUTORUN.INF y pocos documentos'], conclusion: 'CD de programa' }));
+      return;
+    }
+    const programa = !esRaiz(n) && programaConDocumentacion(n);
+    if (programa) {
+      clasificar({ abs: n.abs, rel: n.rel, motivo: 'programa con su documentación', n: t.ficheros, bytes: t.bytes, muestra: muestraNombres(n, 6) },
+        clasificacion({ software: 1 }, { indicios: [programa], conclusion: 'programa (sus documentos son su ayuda)' }));
       return;
     }
     if (!esRaiz(n) && pareceePersonal(n)) {
@@ -1957,13 +2070,15 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
       // ¿Clases universitarias en vídeo (The Great Courses, «Lecture 12», universidad…)? → _APRENDIZAJE/_VIDEO, no
       // _TRAINING (que es para cursos técnicos: software, programación, diseño).
       const academico = pistasDeClase(`${n.rel} ${todosVideos.map((v) => v.n).join(' ')}`).includes('aprendizaje');
-      if (academico && c.tipo !== 'serie') {
+      // …salvo que IMDb conozca la obra con seguridad: «Monsters University (2013)» es una película de Pixar, no
+      // clases de una universidad (8-dic).
+      const im = contrastarConImdb(c.tipo, pesosVideo(c), datos, señales || []);
+      if (academico && c.tipo !== 'serie' && !im.datos?.imdb) {
         clasificar({ abs: n.abs, rel: n.rel, motivo: 'clases grabadas (vídeo)', n: todosVideos.length, bytes: n.tot.bytes },
           clasificacion({ 'curso-video': 0.8, tutorial: 0.1, documental: 0.1 },
             { indicios: [...(señales || []), 'clases universitarias/conferencias (nombre o ruta)'], datos, conclusion: tituloConAnio(datos) }));
         return;
       }
-      const im = contrastarConImdb(c.tipo, pesosVideo(c), datos, señales || []);
       clasificar({ abs: n.abs, rel: n.rel, motivo: c.tipo, n: todosVideos.length, bytes: n.tot.bytes },
         clasificacion(im.pesos, { indicios: im.indicios, datos: im.datos, conclusion: tituloConAnio(im.datos) }));
       return;
@@ -2109,11 +2224,15 @@ async function idiomasDeLasCopias(acciones, { progreso = null } = {}) {
  * Se lee solo la cabecera del vídeo más grande (MKV, MP4, AVI): unos KB por unidad, también a través de la red.
  */
 async function duracionDeLasObras(acciones, { progreso = null } = {}) {
-  const candidatas = acciones.filter((a) => a.tipo === 'clasificar' && ['pelicula', 'documental'].includes(a.cat?.tipo)
-    && a.cat.datos?.obra_unica && !a.cat.datos?.imdb
+  const sinImdb = (a) => ['pelicula', 'documental', 'indefinido'].includes(a.cat?.tipo) && a.cat.datos?.obra_unica
     // Si el nombre ya lo decide (pista de documental, cadena, partes), no hace falta abrir el vídeo.
-    && !(a.cat.indicios || []).some((x) => /pista.{0,4}documental/.test(x)) && !a.cat.datos?.cadena && !(a.cat.datos?.partes >= 2));
-  const p = progreso?.(candidatas.length, 'Duración de las obras sin IMDb');
+    && !(a.cat.indicios || []).some((x) => /pista.{0,4}documental/.test(x)) && !a.cat.datos?.cadena;
+  // Con IMDb DUDOSO (homónimos) la duración puede desempatar; una obra en partes no (cada fichero es un trozo).
+  // Solo para UNA obra (un vídeo y sus satélites): en un conjunto, el vídeo más grande es un capítulo.
+  const dudosa = (a) => a.cat?.datos?.imdb_candidatos?.length > 1 && a.cat.datos.obra_unica;
+  const candidatas = acciones.filter((a) => a.tipo === 'clasificar' && !a.cat?.datos?.imdb && !(a.cat?.datos?.partes >= 2)
+    && (sinImdb(a) || dudosa(a)));
+  const p = progreso?.(candidatas.length, 'Duración de las obras sin IMDb seguro');
   for (const a of candidatas) {
     p?.paso(path.basename(a.abs));
     const nombres = (a.ficheros || await ficherosDeUnidad(a.abs)).filter((f) => esVideo(f) && !esMuestra(path.basename(f)));
@@ -2127,8 +2246,44 @@ async function duracionDeLasObras(acciones, { progreso = null } = {}) {
     if (!seg) continue;
     const minutos = Math.round(seg / 60);
     a.cat = { ...a.cat, datos: { ...a.cat.datos, minutos_copia: minutos }, indicios: [...a.cat.indicios, `duración de la copia: ${minutos} min`] };
+    if (dudosa(a)) desempatarPorDuracion(a, minutos);
   }
   p?.fin();
+}
+
+// Tolerancia entre la duración de la copia y la de IMDb: los cortes de emisión, los créditos y el PAL (4 % más
+// rápido) mueven unos minutos; nunca la diferencia entre una película y un homónimo de otra longitud.
+const toleranciaMinutos = (min) => Math.max(6, Math.round(min * 0.1));
+
+/**
+ * IMDb DUDOSO + duración de la copia: si de los homónimos solo UNO dura lo que la copia, es ese (8-dic: «Life Itself»
+ * 2014, 120 min, frente a «5 Flights Up», 92; «Lucky» 2010 película frente al corto del mismo año). Un candidato
+ * sin duración en IMDb no descarta nada: solo se acepta si su tipo es el mismo del elegido (la categoría no cambia).
+ * Acierto → la identificación pasa a SEGURA y la clase la pone IMDb, como en `contrastarConImdb`.
+ */
+function desempatarPorDuracion(a, minutos) {
+  const candidatos = a.cat.datos.imdb_candidatos;
+  const tol = toleranciaMinutos(minutos);
+  const casan = candidatos.filter((c) => c.minutos && Math.abs(c.minutos - minutos) <= tol);
+  if (casan.length !== 1) return;
+  const elegido = casan[0];
+  const sinDuracion = candidatos.filter((c) => !c.minutos);
+  let ficha;
+  try { ficha = identificarPorId(elegido.imdb)?.ficha; } catch { ficha = null; }
+  if (!ficha) return;
+  const tipo = tipoScoutDe(ficha);
+  // Episodios, cortos y especiales con duración que no es la de la copia ya quedaron fuera; los que no la tienen
+  // solo estorban si cambiarían la clase.
+  if (sinDuracion.some((c) => tipoScoutDe({ ...c, generos: [] }) !== tipoScoutDe({ ...ficha, generos: [] }))) return;
+  const { imdb_candidatos: _fuera, ...datos } = a.cat.datos;
+  // Una obra suelta: aunque el nombre sugiriese serie, IMDb dice qué obra es (la clase base es película).
+  const tipoBase = tipo === 'serie' ? 'serie' : 'pelicula';
+  const r = { tipo: tipo === 'corto' || tipo === 'especial' || tipo === 'episodio' ? 'pelicula' : tipo,
+    documental: (ficha.generos || []).includes('Documentary'), ficha, candidatos: [ficha], seguro: true };
+  const im = contrastarConImdb(tipoBase, { [tipoBase]: 1 }, datos, [...(a.cat.indicios || []),
+    `IMDb desempatado por la duración: la copia dura ${minutos} min, «${elegido.titulo}»${elegido.anio ? ` (${elegido.anio})` : ''} ${elegido.minutos} min; los demás candidatos, no`], r);
+  const nueva = clasificacion(im.pesos, { indicios: im.indicios, datos: im.datos, conclusion: tituloConAnio(im.datos), via: a.cat.via });
+  a.cat = { ...nueva, guia: a.cat.guia };
 }
 
 /**

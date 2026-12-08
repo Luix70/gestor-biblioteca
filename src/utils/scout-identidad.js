@@ -130,7 +130,9 @@ export function ficherosFechados(nombres) {
   const cabeceras = new Map();   // clave normalizada → { texto, veces }
   let fechados = 0;
   for (const nombre of nombres) {
-    const base = String(nombre).replace(/\.[^.]+$/, '');
+    // El año pegado a letras se separa: «Sauce Magazine-April2014.pdf», «…-August2014lr.pdf» (8-dic).
+    const base = String(nombre).replace(/\.[^.]+$/, '')
+      .replace(/(\p{L})(?=(19|20)\d\d(?!\d))/gu, '$1 ').replace(/(?<!\d)((?:19|20)\d\d)(?=\p{L})/gu, '$1 ');
     const plano = norm(base).replace(/[._]+/g, ' ');
     // El año suelto, o AAAAMM pegado («SkyAtNight201301.pdf»), que ya trae el mes.
     const pegado = plano.match(/(?<!\d)(19[5-9]\d|20[0-4]\d)(0[1-9]|1[0-2])(?!\d)/);
