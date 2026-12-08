@@ -135,7 +135,9 @@ export function claseDe(nombre) {
   if (EXT_AUDIOLIBRO.test(nombre)) return 'audiolibro';
   if (formatoDocumento(nombre) || EXT_DOC_EXTRA.test(nombre)) return 'doc';
   if (/\.(cbz|cbr|cb7)$/i.test(nombre)) return 'doc';
-  if (EXT_COMPRIMIDO.test(nombre) || /\.iso$/i.test(nombre) || RE_PRIMERA_PARTIDA.test(nombre)) return 'comprimido';   // una ISO se LISTA (bsdtar lee ISO 9660)
+  // Una ISO o un .IMG se LISTAN (bsdtar lee ISO 9660/UDF): «The Shock Doctrine.img» es un DVD de vídeo, y por la
+  // extensión se tomaba por software sin mirarlo (seco de M:, 8-dic). Si no se deja listar, `nodo` lo deja en software.
+  if (EXT_COMPRIMIDO.test(nombre) || /\.(iso|img)$/i.test(nombre) || RE_PRIMERA_PARTIDA.test(nombre)) return 'comprimido';
   if (esVideo(nombre)) return 'video';
   if (esAudio(nombre)) return 'audio';
   if (esImagenArchivo(nombre)) return 'imagen';
@@ -186,8 +188,14 @@ export async function detalleComprimido(ruta, { sinFicha = false, todosLosDocs =
 export function detalleDeListado(entradas, { todosLosDocs = false } = {}) {
   const cuenta = { doc: 0, video: 0, audio: 0, software: 0, imagen: 0, comprimido: 0, otro: 0 };
   const ficheros = entradas.filter((x) => !x.endsWith('/'));
+  // Un CD de MÚSICA ripeado en una sola pista («X.ape» + «X.cue», o «X.flac» + «X.cue»): el .cue/.bin/.img con el
+  // nombre de un audio es su hoja de pistas, no un programa. Contaba como software y «Mozart Clarinet Concerto….rar»
+  // (un .ape, su .cue y las carátulas) iba a _SOFTWARE (seco de M:, 8-dic).
+  const raizSinExt = (x) => x.replace(/\.[a-z0-9]{2,4}$/i, '').toLowerCase();
+  const raicesAudio = new Set(ficheros.filter((x) => claseDe(x) === 'audio').map(raizSinExt));
   for (const f of ficheros) {
-    const c = claseDe(f);
+    let c = claseDe(f);
+    if (/\.(cue|bin|img)$/i.test(f) && raicesAudio.has(raizSinExt(f))) c = 'audio';
     if (c === 'doc' || c === 'audiolibro') cuenta.doc++;
     else if (c in cuenta) cuenta[c]++;
     else cuenta.otro++;
@@ -397,7 +405,8 @@ function tieneEstructuraDePrograma(n, nivel = 0) {
  *     de programación con su código trae el libro: un PDF de varios MB).
  * Devuelve el porqué, o null.
  */
-const RE_BINARIO = /\.(exe|dll|msi|cab|sys|ocx|jar|so|dylib|pyd|apk|bpl|com)$/i;
+// (Con los módulos y paquetes de actualización de Cinema 4D: .cdl/.cdl64/.xdl64 y .c4dupdate.)
+const RE_BINARIO = /\.(exe|dll|msi|cab|sys|ocx|jar|so|dylib|pyd|apk|bpl|com|cdl|cdl64|xdl|xdl64|c4dupdate)$/i;
 const RE_CODIGO_FUENTE = /\.(cs|cshtml|aspx|ascx|vb|java|php|js|ts|py|c|cc|cpp|h|hpp|rb|go|rs|pl|lua|sql|xsd|resx|csproj|sln|ini|config|properties|tpl|twig)$/i;
 const RE_RELEASE_SOFTWARE = new RegExp('(^|[^a-z0-9])(keygen|crack(ed)?|cr4cked|patch(ed)?|serial|activat(or|ion)|x[-_ ]?force|skidrow|magnitude|core|retail|rtm|x64|x86|win32|win64|winall|aio|portable|setup|install(er)?|sr\d|sp\d|v?\d+\.\d+(\.\d+){1,3})([^a-z0-9]|$)', 'i');
 // Nombre de DESCARGA DE SOFTWARE pirateado: el grupo de «release» al final («-XFORCE», «-MAGNiTUDE», «Keygen-CORE»)
@@ -408,6 +417,10 @@ const RE_WAREZ = new RegExp('(^|[^a-z0-9])(keygen|cr4cked|activator|incl[ ._-]+(
 // Arquitectura + versión en el nombre («Elysium CADdoctor EX 6.1 (64bit)», «… RTM Volume English (64Bit)»).
 const RE_ARQUITECTURA = /(^|[^a-z0-9])(x64|x86|win32|win64|64[ ._-]?bit|32[ ._-]?bit)([^a-z0-9]|$)/i;
 const RE_VERSION_O_RTM = /(^|[^a-z0-9])(v?\d+\.\d+|v20\d\d|rtm|sr\d|sp\d)([^a-z0-9]|$)/i;
+// Un SISTEMA OPERATIVO o una suite ofimática por su nombre («MICROSOFT.WINDOWS.SERVER.2012.DATACENTER»: un zip con
+// la imagen del DVD y un README; «windows 8 enterprise x64 Final Retail»: un rar con la ISO y el activador). Solo
+// cuenta SIN ningún documento: un «Windows 8 For Dummies» comprimido trae su PDF.
+const RE_SISTEMA_OPERATIVO = new RegExp('(^|[^a-z0-9])(windows[ ._-]*(xp|vista|7|8(\\.1)?|10|11|server|me|98|2000)|microsoft[ ._-]*office|office[ ._-]*20\\d\\d|mac[ ._-]*os[ ._-]*x?[ ._-]*\\d+|ubuntu|debian|fedora)([^a-z0-9]|$)', 'i');
 // Formatos de AYUDA de un programa: «mozillacacheview» = el .exe, su .chm y un readme.txt.
 const RE_AYUDA = /\.(chm|hlp|txt|nfo|diz|html?|rtf)$/i;
 // RECURSOS de diseño (escenas, bibliotecas, texturas HDR, pinceles, proyectos): un kit de Cinema 4D («CityPack»:
@@ -415,11 +428,18 @@ const RE_AYUDA = /\.(chm|hlp|txt|nfo|diz|html?|rtf)$/i;
 const RE_RECURSO_DISENO = /\.(c4d|lib4d|l4d|max|blend|fbx|obj|3ds|ma|mb|hdr|exr|psd|abr|atn|aep|prproj|skp|dwg|zpr|ztl)$/i;
 const MB = 1024 * 1024;
 function programaConDocumentacion(n) {
-  let binarios = 0, codigo = 0, docs = 0, docGrande = false, docsAyuda = 0, comprimidos = 0, recursos = 0;
+  // Un CURSO EN VÍDEO con sus ficheros de ejercicios no es un programa: «Learn CSS Basics (2011)», 2,4 GB con
+  // miles de .css/.html de ejemplo, iba a _SOFTWARE por «código fuente» (seco de M:, 8-dic). Si el vídeo pesa la
+  // mitad o más, decide la rama audiovisual.
+  if (n.tot?.vbytes && n.tot.vbytes >= n.tot.bytes * 0.5) return null;
+  // Ni la carpeta de cursos de una plataforma de formación con vídeos («WindowsPhone7/PLURALSIGHT.NET.CORE.WINDOWS.
+  // PHONE.7.DEVELOPMENT-JGTiSO», sus vídeos repartidos en .rar partidos): el nombre de la marca lo dice.
+  if (n.tot?.video && [n.nombre, ...n.hijos.map((h) => h.nombre)].some((x) => marcaFormacion(x, { conVideo: true }))) return null;
+  let binarios = 0, codigo = 0, docs = 0, docGrande = false, docsAyuda = 0, comprimidos = 0, recursos = 0, bytesBinarios = 0;
   const contar = (x, nivel) => {
     for (const f of x.ficheros) {
       // (Instaladores e imágenes de disco cuentan como binarios: «Windows Server 2012 …» = su ISO y un PDF.)
-      if (RE_BINARIO.test(f.n) || /^(software|comprimido:software)$/.test(f.clase)) binarios++;
+      if (RE_BINARIO.test(f.n) || /^(software|comprimido:software)$/.test(f.clase)) { binarios++; bytesBinarios += f.b || 0; }
       else if (/^(comprimido|parte)/.test(f.clase)) comprimidos++;
       else if (RE_CODIGO_FUENTE.test(f.n)) codigo++;
       else if (RE_RECURSO_DISENO.test(f.n)) recursos++;
@@ -438,12 +458,24 @@ function programaConDocumentacion(n) {
   if (docs <= 10 && RE_WAREZ.test(nombre)) return `nombre de descarga de software («${nombre.match(RE_WAREZ)[0].replace(/^[^a-z0-9]+/i, '')}»)`;
   // (Con un binario o un comprimido dentro: «Python 3.6 for x86 Assembly» es un libro.)
   if (docs <= 10 && (binarios || comprimidos) && !docGrande && RE_ARQUITECTURA.test(nombre) && RE_VERSION_O_RTM.test(nombre)) return 'nombre de programa (arquitectura y versión)';
+  if (docs === 0 && (binarios || comprimidos) && RE_SISTEMA_OPERATIVO.test(nombre)) return `sistema operativo o suite por el nombre («${nombre.match(RE_SISTEMA_OPERATIVO)[0].replace(/^[^a-z0-9]+/i, '')}»)`;
   // Cientos de ejecutables y bibliotecas: una instalación, traiga los .txt que traiga (ALPHACAM: 155 exe, 409 dll).
   if (binarios >= 100 || (binarios >= 30 && binarios >= docs)) return `${binarios} binario(s) (exe/dll/jar…) y ${docs} documento(s)`;
   if (binarios >= 1 && docs <= 2 && docs === docsAyuda) return `un programa con su ayuda (${binarios} binario(s), ${docs} fichero(s) de ayuda)`;
   // Un libro con su CD (el PDF del libro, de varios MB, y un par de utilidades) sigue siendo un libro.
   const pocosDocs = docs <= 3 && (!docGrande || binarios >= 20);
   if (pocosDocs && binarios >= 3) return `${binarios} binario(s) (exe/dll/jar…) y ${docs} documento(s)`;
+  // Más binarios que documentos, sin un libro entre ellos: un plugin con su manual en HTML («m4d_1.4.0_R15_DEMO»:
+  // .dylib/.cdl64, 562 páginas de ayuda y 6 PDF pequeños).
+  if (binarios >= 5 && binarios >= docs && !docGrande) return `${binarios} binario(s) y ${docs} documento(s) pequeño(s)`;
+  // Con muchos más (≥ 15 y el doble que documentos) da igual que algún PDF de tutorial sea grande: «m4d_1.4.0_R15
+  // _DEMO» trae 18 bibliotecas de shaders y 6 PDF de tutoriales, uno de 6 MB.
+  if (binarios >= 15 && binarios >= docs * 2) return `${binarios} binario(s) y ${docs} documento(s)`;
+  // Los binarios son casi todo el peso: paquetes de actualización con su guía rápida («Cinema 4D R14.034 Updates»:
+  // 5 GB de .c4dupdate y un PDF de 27 MB, que hacía de «libro»).
+  if (binarios >= 2 && docs <= 5 && n.tot?.bytes && bytesBinarios >= n.tot.bytes * 0.7) {
+    return `${binarios} binario(s) con el ${Math.round((100 * bytesBinarios) / n.tot.bytes)} % del peso y ${docs} documento(s)`;
+  }
   if (pocosDocs && binarios >= 2 && RE_RELEASE_SOFTWARE.test(n.nombre)) return `${binarios} binario(s) y nombre de versión de programa`;
   if (recursos >= 10 && docs <= 5 && !docGrande) return `recursos de diseño: ${recursos} escena(s)/biblioteca(s)/textura(s) y ${docs} documento(s)`;
   if (codigo >= 50 && codigo >= docs * 10 && !docGrande) return `código fuente: ${codigo} fichero(s) de código y ${docs} documento(s)`;
@@ -461,7 +493,12 @@ function pareceePersonal(n) {
  * ¿Es audiovisual aunque traiga algún documento? Un curso en vídeo con su cuaderno en PDF, una película con el
  * libreto: el vídeo domina (≥ 80 % de los bytes) y los documentos son pocos.
  */
-const dominaVideo = (n) => !esRaiz(n) && n.tot.video > 0 && n.tot.vbytes >= n.tot.bytes * 0.8 && libDe(n.tot) <= Math.max(2, Math.floor(n.tot.video / 5));
+// Con una MARCA DE FORMACIÓN en su nombre o en el de sus subcarpetas basta la mitad de los bytes: «Learn CSS Basics
+// (2011)» (cursos de Lynda.com, 74 % en .mov y miles de imágenes de ejercicios) iba a _COMICS como láminas (8-dic).
+const conMarcaDeCurso = (n) => [n.nombre, ...n.hijos.flatMap((h) => [h.nombre, ...h.hijos.map((g) => g.nombre)])]
+  .some((x) => marcaFormacion(x, { conVideo: true }));
+const dominaVideo = (n) => !esRaiz(n) && n.tot.video > 0 && libDe(n.tot) <= Math.max(2, Math.floor(n.tot.video / 5))
+  && (n.tot.vbytes >= n.tot.bytes * 0.8 || (n.tot.vbytes >= n.tot.bytes * 0.5 && conMarcaDeCurso(n)));
 // Audio con MUCHOS papeles al lado (seco de M:, 6-dic: «Vivaldi … COLLECTION.FLAC.APE», 55 GB de música con 132
 // libretos/notas .doc, iba a _INTERES DUDOSO y, quitado eso, a «libro por capítulos»). Con ≥ 90 % de los bytes en
 // audio y ≥ 10 documentos, los documentos acompañan: decide la rama audiovisual (música/audiolibro/curso). Un libro
@@ -2044,6 +2081,15 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
       // reproductor: detalleDeListado·curso). Es un curso entero, nunca una película por su nombre («Likeability.iso»
       // casaba en IMDb con una de 2021).
       const discosCurso = videos.filter((f) => f.comp?.curso);
+      // Una OBRA DE CONSULTA en DVD (enciclopedia, atlas, diccionario multimedia) también trae cientos de vídeos con su
+      // visor, pero es un programa: «Encyclopedia.Britannica.2011.Ultimate.Reference.DVD_(Win-Mac Hybrid)» (589 vídeos)
+      // iba a _TRAINING como curso (seco de M:, 8-dic).
+      const RE_OBRA_DE_CONSULTA = /(^|[^a-z])(encyclop(a?e|æ)dia|enciclopedia|encarta|britannica|reference[ ._-]*(dvd|cd|suite)|win[ ._-]*mac|hybrid)([^a-z]|$)/i;
+      if (!esRaiz(n) && discosCurso.length && discosCurso.length === videos.length && RE_OBRA_DE_CONSULTA.test(n.rel)) {
+        clasificar({ abs: n.abs, rel: n.rel, motivo: 'obra de consulta en DVD', n: discosCurso.length, bytes: n.tot.bytes, muestra: muestraNombres(n, 6) },
+          clasificacion({ software: 1 }, { indicios: ['imagen de disco de una obra de consulta multimedia (enciclopedia/referencia)'], conclusion: 'software' }));
+        return;
+      }
       if (!esRaiz(n) && discosCurso.length && discosCurso.length === videos.length) {
         const nVideos = discosCurso.reduce((s, f) => s + (f.comp.cuenta?.video || 0), 0);
         clasificar({ abs: n.abs, rel: n.rel, motivo: 'DVD de curso', n: discosCurso.length, bytes: n.tot.bytes, nombreDestino: nombreSeguro(nombre) },
@@ -2264,7 +2310,10 @@ const toleranciaMinutos = (min) => Math.max(6, Math.round(min * 0.1));
 function desempatarPorDuracion(a, minutos) {
   const candidatos = a.cat.datos.imdb_candidatos;
   const tol = toleranciaMinutos(minutos);
-  const casan = candidatos.filter((c) => c.minutos && Math.abs(c.minutos - minutos) <= tol);
+  // La duración de una SERIE en IMDb es la de UN episodio: una copia que es una sola obra no se casa con ella por
+  // durar lo mismo («Flesh And Blood.avi», 64 min, salía como la serie «The Family» (2016), 60 min por episodio).
+  const casan = candidatos.filter((c) => c.minutos && Math.abs(c.minutos - minutos) <= tol
+    && tipoScoutDe({ ...c, generos: [] }) !== 'serie');
   if (casan.length !== 1) return;
   const elegido = casan[0];
   const sinDuracion = candidatos.filter((c) => !c.minutos);

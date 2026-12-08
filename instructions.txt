@@ -1731,6 +1731,30 @@ de ficheros clasificado por CDU.
       - AUDIOLIBRO por el nombre: «(Unabridged)», «Audiobook», «read by…», «Hörbuch»… lo certifican desde el 60 %.
       - REVISTA CON EL MES PEGADO AL AÑO: «Sauce Magazine-April2014.pdf» ×12 iba como obra de 12 volúmenes; ahora
         `scout-identidad·ficherosFechados` separa el año de las letras y lo ve como anualidad de 2014.
+      - Tras el repaso completo (8-dic, 184 sin certeza), lo que se coló en _SOFTWARE/_TRAINING y en _EBOOKS:
+        · un .IMG se LISTA como una ISO («The Shock Doctrine.img» es un DVD de vídeo; por la extensión iba a
+          _SOFTWARE sin mirarlo); si no se deja listar, sigue siendo software.
+        · un .cue/.bin/.img con el nombre de un audio del listado es la hoja de pistas de un CD de música
+          («Mozart Clarinet Concerto….rar» = .ape + .cue + carátulas iba a _SOFTWARE).
+        · `programaConDocumentacion` no se aplica a un curso en vídeo con sus ejercicios (vídeo ≥ 50 % de los bytes:
+          «Learn CSS Basics (2011)», Lynda, miles de .css/.php de ejemplo) ni a una carpeta con vídeos y marca de
+          formación en ella o en sus subcarpetas («WindowsPhone7/PLURALSIGHT…»).
+        · SISTEMA OPERATIVO O SUITE por el nombre (Windows XP…11/Server, Office 20xx, Mac OS X, Ubuntu…) con un
+          comprimido o un binario y NINGÚN documento → software («MICROSOFT.WINDOWS.SERVER.2012.DATACENTER», un zip con
+          la imagen del DVD; «windows 8 enterprise x64 Final Retail», la ISO y el activador). «Windows 8 For Dummies»
+          trae su PDF: sigue siendo libro.
+        · módulos y actualizaciones de Cinema 4D (.cdl/.cdl64/.xdl64/.c4dupdate) cuentan como binarios
+          («Cinema 4D R14.034 Updates», «m4d … for C4D R14»).
+        · una OBRA DE CONSULTA en DVD (enciclopedia, Encarta, «Reference DVD», «Win-Mac Hybrid») con cientos de vídeos
+          y su visor es software, no un curso («Encyclopedia.Britannica.2011.Ultimate.Reference.DVD»).
+        · más binarios que documentos (≥ 5) sin un documento grande = un plugin con su manual HTML («m4d_1.4.0_R15
+          _DEMO»: ≥ 15 y el doble que documentos aunque un PDF de tutorial pese); binarios con ≥ 70 % del peso y ≤ 5 documentos = paquetes de actualización con su guía rápida
+          («Cinema 4D R14.034 Updates», 5 GB de .c4dupdate y un PDF de 27 MB).
+        · un curso con MARCA DE FORMACIÓN en su nombre o en el de sus subcarpetas basta con que el vídeo pese la mitad
+          (`dominaVideo`): «Learn CSS Basics (2011)», cursos de Lynda.com con miles de imágenes de ejercicios, iba a
+          _COMICS como láminas.
+        · el DESEMPATE POR DURACIÓN no elige una SERIE para una copia que es una sola obra: la duración de IMDb de una
+          serie es la de un episodio («Flesh And Blood.avi», 64 min, salía como la serie «The Family» (2016)).
     · Un año PEGADO a otras cifras ya no es una fecha: «0961193810.pdf» (un ISBN mal escrito) se leía como octubre
       de 1938 y el libro entraba como revista.
       · EDITORIAL LEÍDA POR LA VISIÓN EN LA CUBIERTA DE UN MAQUETADOR: en los ficheros de ePubLibre la cubierta lleva
