@@ -1662,6 +1662,15 @@ de ficheros clasificado por CDU.
         varios autores separados por «;»). Viajan como «<fichero>.meta.json» junto al fichero devuelto, el
         override que la ingesta ya obedece: con un ISBN válido la ingesta pivota por él y resuelve el resto; título
         y autor se imponen tal cual. Un ISBN con dígitos imposibles se rechaza antes de mover nada.
+    · TÍTULO IMPRESO ANTES DE CUARENTENA (8-dic, `utils/titulo-por-contenido.js`): un PDF/EPUB sin título ni
+      identificador ya no va directo a «no-identificados». Antes se leen sus primeras páginas, se arman títulos con
+      las primeras líneas cortas («PHYSICAL / SCIENCE / CONCEPTS») y se buscan en el Fichero: vale el registro con
+      el MISMO título cuyo autor está impreso en esas páginas. Sin IA. Da datos de OBRA (título, autores, idioma);
+      la editorial y el año solo si las páginas los imprimen, y el ISBN solo si aparece en ellas (Hillier casaba con
+      la edición de 2014 siendo el PDF de 2004). Queda PENDIENTE para que se identifique la edición. Lo confirmado
+      por el Fichero es un libro, no una revista (salvo ISSN).
+    · Un año PEGADO a otras cifras ya no es una fecha: «0961193810.pdf» (un ISBN mal escrito) se leía como octubre
+      de 1938 y el libro entraba como revista.
       · EDITORIAL LEÍDA POR LA VISIÓN EN LA CUBIERTA DE UN MAQUETADOR: en los ficheros de ePubLibre la cubierta lleva
         SU logotipo; la visión lo leía como «se», «Se», «ge», «9e» (281 libros) o como «Seix Barral» (208 sin serlo) y
         esa «editorial» sustituía a «ePubLibre» como «la real». Ahora `proveedor-metadatos` no toma de la visión un

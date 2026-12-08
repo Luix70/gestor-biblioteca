@@ -30,6 +30,7 @@ import { paginasMuestraDjvu } from './utils/djvu.js';
 import { clasificarPorNombre } from './utils/revista-por-nombre.js';
 import { isbnDeOtroLibro } from './utils/isbn-ajeno.js';
 import { mismoTituloLibro } from './utils/titulo-libro.js';
+import { identificarPorContenido } from './utils/titulo-por-contenido.js'; // título impreso + Fichero, antes de Cuarentena
 import { isbnDelNombreFichero, isbnEstaEnNombre, tituloDeNombreConIsbn } from './utils/isbn-nombre.js';
 
 /**
@@ -1179,7 +1180,30 @@ export async function procesarRecurso(entrada) {
         // sin ISBN resoluble (un escaneo, o un ISBN que se descartó) acababa en Cuarentena. Los artefactos
         // de verdad (watermark de productor, DOI, un ISBN suelto) siguen dando null → siguen yendo a Cuarentena.
         const tituloNombre = tituloDesdeNombre(path.basename(rutas[0]));
-        if (identificador) {
+        // Antes del nombre y de Cuarentena: el TÍTULO IMPRESO en las primeras páginas, confirmado por el Fichero
+        // (mismo título + un autor del registro impreso en esas páginas). Sin IA. Caso 8-dic: «09611938106,
+        // 0961193810.pdf» (ISBN mal escritos en el nombre y en el libro) acabó en Cuarentena con «PHYSICAL SCIENCE
+        // CONCEPTS» y sus autores en las páginas 1-2. Solo datos de OBRA, salvo lo que las páginas impriman.
+        const porContenido = !identificador && ['.pdf', '.epub'].includes(path.extname(rutas[0]).toLowerCase())
+            ? await identificarPorContenido(rutas[0]).catch(() => null)
+            : null;
+        if (porContenido) {
+            const { candidato, ...datos } = porContenido;
+            for (const [k, v] of Object.entries(datos)) {
+                // Lo que ya trae el documento (del fichero) manda; el Fichero solo rellena huecos.
+                const vacio = documento[k] === undefined || documento[k] === null || documento[k] === ''
+                    || (Array.isArray(documento[k]) && !documento[k].length);
+                if (vacio || k === 'titulo') documento[k] = v;
+            }
+            // El Fichero es un catálogo de LIBROS: lo que confirma es un libro, no un número de revista (salvo ISSN).
+            if (documento.tipo_recurso === 'revista' && !documento.issn) {
+                documento.tipo_recurso = 'libro';
+                delete documento.mes_publicacion;
+                delete documento.clave_numero;
+            }
+            documento.estado_verificacion = 'pendiente';
+            documento.alertas_agente.push(`Título leído en las primeras páginas («${candidato}») y confirmado por el Fichero local (título y autor «${(datos.autores || []).join('; ')}»). Sin ISBN fiable: queda PENDIENTE para identificar la edición.`);
+        } else if (identificador) {
             documento.titulo = tituloNombre || String(identificador);
             documento.estado_verificacion = 'pendiente';
             documento.alertas_agente.push(`Sin título resoluble ahora; catalogado como pendiente con ${documento.isbn ? 'ISBN' : 'ISSN'} ${identificador} (se reintentará por identificador).`);
