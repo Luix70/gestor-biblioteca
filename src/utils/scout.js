@@ -35,7 +35,7 @@ import { moverArbol, destinoLibre, huella } from './mover-arbol.js';
 import { NOMBRE_GUIA, leerGuia } from './guia-ingesta.js';
 import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMuestra, agruparVideosSueltos, marcaFormacion } from './nombre-audiovisual.js';
 import { identificarAudiovisual, identificarPorId, claveTitulo } from './buscador-imdb.js';
-import { idiomasDeVideos, idiomaDePista } from './pistas-video.js';
+import { idiomasDeVideos, idiomaDePista, duracionDeVideo } from './pistas-video.js';
 import { musicaOAudiolibro, esLibretoDeDisco } from './musica-o-audiolibro.js';
 import { clasificarPorNombre, datosDelNombre } from './revista-por-nombre.js';
 import { primeraParte, partesDe, multiparteIncompleto, RE_DESCARGA_INCOMPLETA, leerFichaImagen } from './scout-expandir.js';
@@ -599,7 +599,36 @@ function envoltorio(n) {
   if (esRaiz(n) || n.ficheros.length || n.hijos.length !== 1 || RE_CAJON.test(n.nombre.trim())) return null;
   const dentro = n.hijos[0];
   if (RE_INTERIOR_GENERICO.test(dentro.nombre.trim())) return 'unidad';
-  return nombresRepiten(n.nombre, dentro.nombre) ? 'colapsar' : 'unidad';
+  if (nombresRepiten(n.nombre, dentro.nombre) || nombreSinInformacion(n.nombre) || mismasLetras(n.nombre, dentro.nombre)
+    || sonIniciales(n.nombre, dentro.nombre)) return 'colapsar';
+  return 'unidad';
+}
+
+// De DENTRO hacia FUERA (usuario, 8-dic: «6r4iy.S.w.R.A.L.part1/6r4iy.Statistics.with.R..Advanced.Level/
+// StatisticswithRAdvancedLevel/Statistics with R - Advanced Level/…»: bastaría el último). Un envoltorio de una sola
+// carpeta se descarta también cuando su nombre no aporta nada que la de dentro no diga:
+/** Nombre sin información: tras quitar «.partN», solo códigos crípticos («6r4iy», «dr1») y letras sueltas. */
+function nombreSinInformacion(nombre) {
+  const fichas = String(nombre || '').replace(/\.part0*\d+$/i, '').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (!fichas.length) return true;
+  // Un AÑO o un número sí dicen algo («Revista/2011/Enero», «Tomo/3/…»): esos no se descartan.
+  if (fichas.some((f) => /^\d+$/.test(f))) return false;
+  // Una palabra de verdad tiene 3+ letras y ninguna cifra; «6r4iy» o «dr1» mezclan, «S», «w», «R» son iniciales.
+  return !fichas.some((f) => /^\p{L}{3,}$/u.test(f));
+}
+/** El mismo nombre con otros separadores: «StatisticswithRAdvancedLevel» = «Statistics with R - Advanced Level». */
+function mismasLetras(a, b) {
+  const compacto = (s) => String(s || '').replace(/\.part0*\d+$/i, '').toLowerCase().normalize('NFD').replace(RE_DIACRITICOS, '').replace(/[^a-z0-9]/g, '');
+  const ca = compacto(a), cb = compacto(b);
+  if (ca.length < 8 || cb.length < 8) return false;
+  return ca.includes(cb) || cb.includes(ca);
+}
+/** Iniciales de la de dentro: «S.w.R.A.L» = «Statistics with R Advanced Level» (con un código delante o no). */
+function sonIniciales(fuera, dentro) {
+  const letras = String(fuera || '').replace(/\.part0*\d+$/i, '').split(/[^\p{L}\p{N}]+/u).filter((f) => /^\p{L}$/u.test(f)).join('').toLowerCase();
+  if (letras.length < 3) return false;
+  const iniciales = String(dentro || '').split(/[^\p{L}\p{N}]+/u).filter(Boolean).map((p) => p[0].toLowerCase()).join('');
+  return iniciales.includes(letras);
 }
 
 /**
@@ -875,8 +904,22 @@ function contrastarConImdb(tipoNombre, pesos, datos, indicios = [], rDado = null
   // EPISODIO con título tras el año («BBC.Arena.2012.Dickens.on.Film»): el título de delante («BBC Arena») no está en
   // IMDb; lo de detrás sí, como episodio de «Arena». Se da por SEGURO solo si la serie de IMDb está en el nombre de
   // delante del año — dos piezas independientes que casan.
-  const { tras_anio: trasAnio, ...datosSinCola } = datos || {};
+  const { tras_anio: trasAnio, partes_titulo: partesTitulo, ...datosSinCola } = datos || {};
   datos = datosSinCola;
+  // PROGRAMA DOBLE de un DVD («Doctor X_The Return of Doctor X»): el nombre entero no está en IMDb; cada título por
+  // separado, sí. Basta con que uno sea seguro; la carpeta conserva los dos títulos (8-dic, «dr1.part01»).
+  let programaDoble = null;
+  if ((!r || !r.seguro) && partesTitulo?.length > 1) {
+    for (const t of partesTitulo) {
+      let rp = null;
+      try { rp = identificarAudiovisual(t, { anio: datos.anio || null }); } catch { rp = null; }
+      if (!rp?.seguro) continue;
+      r = rp;
+      programaDoble = partesTitulo;
+      indicios = [...indicios, `programa doble (${partesTitulo.join(' + ')}): «${t}» identificado en IMDb`];
+      break;
+    }
+  }
   if ((!r || !r.seguro) && trasAnio) {
     let re = null;
     try { re = identificarAudiovisual(trasAnio, { anio: datos.anio || null }); } catch { re = null; }
@@ -929,6 +972,8 @@ function contrastarConImdb(tipoNombre, pesos, datos, indicios = [], rDado = null
     temporadas: f.temporadas,
     episodios_imdb: f.episodios,
   };
+  // Programa doble: la ficha de IMDb es de UNA de las dos películas; el título de la unidad, los dos.
+  if (programaDoble) Object.assign(datosImdb, { titulo: programaDoble.join(' + '), titulo_imdb: f.titulo, anio: undefined, programa_doble: programaDoble });
   return { pesos: nuevos, datos: datosImdb, indicios: [...indicios, resumen] };
 }
 
@@ -1051,6 +1096,12 @@ function certeza(a) {
     // Una serie probada por su estructura (SxxEyy, capítulos numerados con el mismo nombre). «El nombre de la carpeta
     // se repite en los vídeos» NO basta: «2001.A.Space.Odyssey.Bonus» son los extras de una película (lote 1, 7-dic).
     if (tipo === 'serie' && (c.indicios || []).some((x) => /SxxEyy|capítulos numerados/.test(x))) return { ok: true, por: 'episodios numerados' };
+    // UNA sola obra (un vídeo y sus satélites, sus partes o un DVD) es una película o un documental aunque IMDb no la
+    // conozca (usuario, 8-dic: «determinar entre ambos no debe ser tan difícil»): lo deciden las pistas y la duración.
+    if ((tipo === 'pelicula' || tipo === 'documental') && c.datos?.obra_unica) {
+      const d = peliculaODocumental(a, pista);
+      return { ok: true, por: `una sola obra, sin casar en IMDb: ${d.por}`, ...(d.tipo !== tipo ? { adoptar: d.tipo } : {}) };
+    }
     return { ok: false, por: `sin identificar en IMDb${contradice}` };
   }
   // AUDIOLIBRO con prueba propia: sus etiquetas ID3 casan con un libro del Fichero, el género ID3 lo dice, o la ruta
@@ -1061,10 +1112,42 @@ function certeza(a) {
       || (/la ruta dice audiolibro/.test(x) && (c.indicios || []).some((y) => /pistas largas/.test(y))));
     if (prueba && c.confianza >= 0.7) return { ok: true, por: `audiolibro: ${prueba.replace(/^📖\s*/, '').slice(0, 80)}` };
   }
+  // MÚSICA con prueba de disco: género ID3 de música, log de ripeo o .cue, junto a otra señal de disco (forma de las
+  // pistas, libreto, forma musical). «Erik Satie - 3 Gymnopedies… [mp3]» (17 pistas de ~4 min, género Classical,
+  // libreto escaneado) se quedaba en 70 % porque el «libro conocido» del Fichero aún restaba (usuario, 8-dic).
+  if (tipo === 'musica' && c.confianza >= 0.6) {
+    const fuertes = (c.indicios || []).filter((x) => /^🎵 (género ID3|log de ripeo|hoja \.cue)/.test(x));
+    const otras = (c.indicios || []).filter((x) => /^🎵 /.test(x) && !fuertes.includes(x));
+    if (fuertes.length && otras.length) return { ok: true, por: `disco: ${fuertes[0].replace(/^🎵\s*/, '')} + ${otras.length} señal(es) más` };
+  }
   if (c.confianza >= UMBRAL_MOVER && !pista) return { ok: true, por: `confianza ${Math.round(c.confianza * 100)} %` };
   // Contra la carpeta contenedora hace falta más: confianza alta de verdad.
   if (c.confianza >= 0.9) return { ok: true, por: `confianza ${Math.round(c.confianza * 100)} %, aunque${contradice}` };
   return { ok: false, por: `confianza ${Math.round(c.confianza * 100)} %${contradice}` };
+}
+
+// Ripeos de una emisión de televisión: lo que se graba de la tele es, en estas descargas, casi siempre documental.
+const RE_RIPEO_TV = /(^|[^a-z0-9])(pdtv|hdtv|dsr|tvrip|satrip|dvbrip|tntrip|hdtvrip)([^a-z0-9]|$)/i;
+// Un largometraje dura 75 min o más; un documental de televisión, 45-60 (los de 2 h se emiten en 2 partes).
+const MIN_LARGOMETRAJE = 75;
+/**
+ * ¿Película o documental? Para una obra única que IMDb no identificó: la carpeta contenedora, las pistas del nombre
+ * (cadena, «documentary», «1of2»), el ripeo de TV y la duración leída de la cabecera del vídeo.
+ */
+function peliculaODocumental(a, pista) {
+  const c = a.cat;
+  const d = c.datos || {};
+  const texto = `${a.rel || ''} ${(a.ficheros || []).join(' ')}`;
+  if (pista?.tipos.includes('documental') && !pista.tipos.includes('pelicula')) return { tipo: 'documental', por: `bajo «${pista.carpeta}»` };
+  if (pista?.tipos.includes('pelicula') && !pista.tipos.includes('documental')) return { tipo: 'pelicula', por: `bajo «${pista.carpeta}»` };
+  if ((c.indicios || []).some((x) => /pista.{0,4}documental/.test(x))) return { tipo: 'documental', por: 'pista de documental en el nombre' };
+  if (d.cadena) return { tipo: 'documental', por: `emitido por ${d.cadena}` };
+  if (d.partes >= 2) return { tipo: 'documental', por: `emisión en ${d.partes} partes` };
+  const min = d.minutos_copia;
+  if (min && min < MIN_LARGOMETRAJE) return { tipo: 'documental', por: `dura ${min} min (formato de televisión)` };
+  if (min) return { tipo: 'pelicula', por: `dura ${min} min (largometraje)` };
+  if (RE_RIPEO_TV.test(texto)) return { tipo: 'documental', por: 'grabado de la televisión' };
+  return { tipo: c.tipo, por: 'sin pistas de documental ni duración legible' };
 }
 
 /** Una acción que se queda donde está, con el porqué y (si la había) la clasificación propuesta. */
@@ -1080,9 +1163,20 @@ function aplicarCerteza(acciones, raizNodo) {
   // Las unidades: los hijos de la raíz y de los cajones (que son raíces a su vez).
   const unidades = new Map();
   const cajones = new Set();
+  // La unidad de un hijo de la raíz es la carpeta de DENTRO de sus envoltorios («dr1.part01/Doctor X_The Return of
+  // Doctor X»): `visitar` ya decidió sobre esa, y aquí la unidad volvía a ser la de fuera, con su nombre críptico.
+  const sinEnvoltorios = (h) => {
+    let u = h;
+    while (envoltorio(u) === 'colapsar') u = u.hijos[0];
+    return u;
+  };
   const recorrer = (n) => {
     cajones.add(n.abs);
-    for (const h of n.hijos) (esRaiz(h) ? recorrer(h) : unidades.set(h.abs, h));
+    for (const h of n.hijos) {
+      if (esRaiz(h)) { recorrer(h); continue; }
+      const u = sinEnvoltorios(h);
+      unidades.set(u.abs, u);
+    }
   };
   recorrer(raizNodo);
   const unidadDe = (abs) => {
@@ -1584,7 +1678,8 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
       const base = path.parse(v.n).name.toLowerCase();
       const acomp = n.ficheros.filter((f) => f.n !== v.n && path.parse(f.n).name.toLowerCase().startsWith(base)).map((f) => f.n);
       const datosNombre = { titulo: p.titulo || v.n, anio: p.anio, tres_d: p.tres_d || undefined, calidad: p.calidad, idiomas: p.idiomas,
-        tras_anio: p.tras_anio || undefined };
+        tras_anio: p.tras_anio || undefined, obra_unica: tipo === 'pelicula' || tipo === 'documental' || undefined,
+        parte: p.parte, partes: p.partes, cadena: p.cadena, partes_titulo: p.partes_titulo };
       const im = contrastarConImdb(tipo, pesosVideo({ tipo, calidad: p.calidad, confianza: pistas.length ? 'media' : 'baja' }), datosNombre,
         pistas.length ? pistas.map((x) => `pista «${x}» en el nombre`) : ['sin pistas en el nombre']);
       clasificar({ abs: n.abs, rel: n.rel, ficheros: [v.n, ...acomp], motivo: 'vídeo suelto', n: 1, bytes: v.b },
@@ -1844,7 +1939,10 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
             datos: { titulo: nombre }, conclusion: nombre }));
         return;
       }
-      const c = clasificarCarpetaVideo({ nombre, rutaRel: n.rel, videos: todosVideos, otros });
+      // Subcarpetas numeradas como MÓDULOS («01 Introduction», «02 Mean Difference Tests»…): estructura de curso.
+      const numeradas = unaSolaCosa ? n.hijos.filter((h) => /^\d{1,3}[\s._-]+\p{L}/u.test(h.nombre)).length : 0;
+      const modulosNumerados = numeradas >= 2 && numeradas >= n.hijos.length * 0.6 ? numeradas : 0;
+      const c = clasificarCarpetaVideo({ nombre, rutaRel: n.rel, videos: todosVideos, otros, modulosNumerados });
       if (c.tipo === 'coleccion-videos' || (esRaiz(n) && videos.length)) {
         // Varias obras sueltas en la misma carpeta (o vídeos en la raíz): cada una es una unidad… salvo los CAPÍTULOS
         // de una serie («Stanley_Kubricks_Boxes1…5.avi») o las PARTES de una obra («God.Made.the.English.1of3/2of3»,
@@ -1909,6 +2007,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
   juntarPartesDeUnaObra(acciones);
   await notasDeRipeo(acciones);
   await idiomasDeLasCopias(acciones, { progreso });
+  await duracionDeLasObras(acciones, { progreso });
   const conCerteza = aplicarCerteza(acciones, raizNodo).map(serieDeNoFiccionADocumental);
   acciones.length = 0;
   acciones.push(...conCerteza);
@@ -2001,6 +2100,33 @@ async function idiomasDeLasCopias(acciones, { progreso = null } = {}) {
     if (idiomas.subtitulos.length) datos.idiomas_subtitulos = idiomas.subtitulos;
     const texto = [idiomas.audio.length && `audio ${idiomas.audio.join(', ')}`, idiomas.subtitulos.length && `subtítulos ${idiomas.subtitulos.join(', ')}`].filter(Boolean).join(' · ');
     a.cat = { ...a.cat, datos, indicios: [...a.cat.indicios, `idiomas de la copia: ${texto}`] };
+  }
+  p?.fin();
+}
+
+/**
+ * DURACIÓN de las obras únicas que IMDb no identificó: decide entre película y documental (`peliculaODocumental`).
+ * Se lee solo la cabecera del vídeo más grande (MKV, MP4, AVI): unos KB por unidad, también a través de la red.
+ */
+async function duracionDeLasObras(acciones, { progreso = null } = {}) {
+  const candidatas = acciones.filter((a) => a.tipo === 'clasificar' && ['pelicula', 'documental'].includes(a.cat?.tipo)
+    && a.cat.datos?.obra_unica && !a.cat.datos?.imdb
+    // Si el nombre ya lo decide (pista de documental, cadena, partes), no hace falta abrir el vídeo.
+    && !(a.cat.indicios || []).some((x) => /pista.{0,4}documental/.test(x)) && !a.cat.datos?.cadena && !(a.cat.datos?.partes >= 2));
+  const p = progreso?.(candidatas.length, 'Duración de las obras sin IMDb');
+  for (const a of candidatas) {
+    p?.paso(path.basename(a.abs));
+    const nombres = (a.ficheros || await ficherosDeUnidad(a.abs)).filter((f) => esVideo(f) && !esMuestra(path.basename(f)));
+    let mayor = null;
+    for (const f of nombres.slice(0, 20)) {
+      const b = (await fs.stat(path.join(a.abs, f)).catch(() => null))?.size || 0;
+      if (!mayor || b > mayor.b) mayor = { f, b };
+    }
+    if (!mayor) continue;
+    const seg = await duracionDeVideo(path.join(a.abs, mayor.f)).catch(() => null);
+    if (!seg) continue;
+    const minutos = Math.round(seg / 60);
+    a.cat = { ...a.cat, datos: { ...a.cat.datos, minutos_copia: minutos }, indicios: [...a.cat.indicios, `duración de la copia: ${minutos} min`] };
   }
   p?.fin();
 }
@@ -2125,17 +2251,55 @@ function juntarPartesDeUnaObra(acciones) {
     if (!grupos.has(clave)) grupos.set(clave, []);
     grupos.get(clave).push(a);
   }
-  for (const grupo of grupos.values()) {
-    const origenes = new Set(grupo.map((a) => `${a.abs}|${a.ficheros?.join('|') || ''}`));
-    if (grupo.length < 2 || origenes.size < 2) continue;
+  const juntarGrupo = (grupo, por) => {
     const mejor = grupo.reduce((x, y) => (y.cat.confianza > x.cat.confianza ? y : x));
+    // ¿Incompleta? Las partes dicen de cuántas es la obra («2l5» … «5l5»: falta la 1).
+    const total = Math.max(0, ...grupo.map((a) => a.cat.datos?.partes || 0));
+    const tiene = [...new Set(grupo.map((a) => a.cat.datos?.parte).filter((x) => x != null))].sort((x, y) => x - y);
+    const faltan = total ? Array.from({ length: total }, (_, i) => i + 1).filter((i) => !tiene.includes(i)) : [];
+    const aviso = faltan.length ? ` · INCOMPLETA: tiene ${tiene.join(', ')} de ${total}, faltan ${faltan.join(', ')}` : '';
     for (const a of grupo) {
-      a.cat = { ...mejor.cat, indicios: [...a.cat.indicios, `parte de una obra repartida en ${grupo.length} carpetas: se juntan en una`] };
+      a.cat = { ...mejor.cat, indicios: [...a.cat.indicios, `${por}: ${grupo.length} carpetas se juntan en una${aviso}`],
+        ...(faltan.length ? { datos: { ...mejor.cat.datos, partes_que_faltan: faltan } } : {}) };
       a.juntar = true;
       // Todas al mismo nombre de carpeta: el de la obra (una serie no lo toma de los datos, sino del nombre de la unidad).
       a.nombreDestino = tituloConAnio({ ...mejor.cat.datos, artista: undefined, tres_d: false });
     }
+  };
+  for (const grupo of grupos.values()) {
+    const origenes = new Set(grupo.map((a) => `${a.abs}|${a.ficheros?.join('|') || ''}`));
+    if (grupo.length < 2 || origenes.size < 2) continue;
+    juntarGrupo(grupo, 'parte de una obra repartida en varias carpetas');
   }
+  // CARPETAS HERMANAS SERIADAS (usuario, 8-dic: «EmpireSystemeSolaire2, 3, 4 y 5»): el mismo nombre con un número
+  // detrás, en la misma carpeta madre, son partes de una misma serie aunque sus títulos no casen entre sí. No se
+  // juntan dos películas DISTINTAS que IMDb identifica (Rambo1/Rambo2 son dos obras, cada una en su carpeta).
+  const porRaiz = new Map();
+  for (const a of acciones) {
+    if (a.tipo !== 'clasificar' || a.juntar || a.ficheros || !TIPOS_OBRA_AV.has(a.cat?.tipo)) continue;
+    const raiz = raizSeriada(path.basename(a.abs));
+    if (!raiz) continue;
+    const clave = `${path.dirname(a.abs)}|${raiz}`;
+    if (!porRaiz.has(clave)) porRaiz.set(clave, []);
+    porRaiz.get(clave).push(a);
+  }
+  for (const grupo of porRaiz.values()) {
+    if (grupo.length < 2) continue;
+    const peliculasImdb = new Set(grupo.filter((a) => a.cat.datos?.imdb && a.cat.tipo === 'pelicula').map((a) => a.cat.datos.imdb));
+    if (peliculasImdb.size >= 2) continue;
+    juntarGrupo(grupo, 'carpetas hermanas numeradas (misma serie)');
+  }
+}
+
+/** «EmpireSystemeSolaire3» → «empiresystemesolaire»; «Faith_02.part1» → «faith»; null si no acaba en número o es corto. */
+function raizSeriada(nombre) {
+  const sin = String(nombre || '').replace(/\.part0*\d+$/i, '');
+  const m = sin.match(/^(.*?\p{L})[\s._-]*(?:(?:part|parte|ep|episode|vol)[\s._-]*)?0*(\d{1,2})$/iu);
+  if (!m) return null;
+  const raiz = m[1].toLowerCase().normalize('NFD').replace(RE_DIACRITICOS, '').replace(/[^a-z0-9]/g, '');
+  // «Season 1», «Disc 2», «Saison 3»: genéricos, no dicen de qué obra son.
+  if (/^(season|temporada|saison|staffel|disc|disco|dvd|cd|part|parte|volume|volumen|episode|episodio|chapter|capitulo|video|movie|film)$/.test(raiz)) return null;
+  return (raiz.match(/[a-z]/g) || []).length >= 6 ? raiz : null;
 }
 
 /** Datos de una carpeta de audio: los de la obra conocida (autor, título, ISBN del libro) si la hay; si no, los del disco. */
@@ -2331,7 +2495,23 @@ export async function aplicarAccion(a, { raiz, movidas = null }) {
       await fs.rm(path.join(r.destino, nota.fichero), { force: true }).catch(() => {});
     }
   }
-  return { ...r, notas_descartadas: descartadas.length ? descartadas : undefined };
+  // Los ENVOLTORIOS que se quedan vacíos al llevarse la carpeta de dentro («dr1.part01/», «6r4iy…/…/…»): se retiran
+  // hacia arriba mientras estén LITERALMENTE vacíos, sin pasar de la raíz (usuario: «no dudes en borrar carpetas vacías»).
+  const retirados = r.destino && !a.ficheros ? await retirarVaciosHaciaArriba(path.dirname(a.abs), raiz) : [];
+  return { ...r, notas_descartadas: descartadas.length ? descartadas : undefined, envoltorios_retirados: retirados.length ? retirados : undefined };
+}
+
+/** Borra `dir` y sus padres mientras estén vacíos (ni un fichero ni una carpeta), sin llegar a `raiz`. */
+async function retirarVaciosHaciaArriba(dir, raiz) {
+  const retirados = [];
+  const tope = path.resolve(raiz);
+  for (let d = path.resolve(dir); d !== tope && d.startsWith(tope) && path.dirname(d) !== d; d = path.dirname(d)) {
+    const dentro = await fs.readdir(d).catch(() => null);
+    if (!dentro || dentro.length) break;
+    if (await fs.rmdir(d).then(() => true, () => false)) retirados.push(d);
+    else break;
+  }
+  return retirados;
 }
 
 async function aplicarAccionInterna(a, { raiz }) {

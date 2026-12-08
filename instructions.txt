@@ -1678,6 +1678,30 @@ de ficheros clasificado por CDU.
         `perfil.sin_coleccion`.
       - PRINCIPIOS GENÉRICOS: «Encyclopedia of …», «Introduction to …», «Handbook of …» no son una serie aunque los
         repitan 200 ficheros; y una unidad de varias partes ya no hereda la guía de colección de una sola parte.
+      - ENVOLTORIOS DE DENTRO HACIA FUERA: una carpeta con una sola subcarpeta y sin ficheros se descarta también
+        cuando su nombre no aporta nada: solo códigos crípticos y letras sueltas («6r4iy.S.w.R.A.L.part1»,
+        «dr1.part01»), las mismas letras con otros separadores («StatisticswithRAdvancedLevel» = «Statistics with R
+        - Advanced Level») o las iniciales de la de dentro («S.w.R.A.L»). Un año o un número sí cuentan («2011/»).
+        «6r4iy…/…/…/Statistics with R - Advanced Level» se decide ya sobre la última carpeta. La UNIDAD que se mueve
+        es esa (antes la certeza la volvía a tomar como la de fuera, con su nombre críptico: destino «dr1») y, al
+        ejecutar, los envoltorios que se quedan literalmente vacíos se borran hacia arriba (`envoltorios_retirados`
+        en el diario).
+      - CURSO con módulos en subcarpetas numeradas («01 Introduction/001 Introduction.mp4», «02 …»): segunda señal
+        de curso → certeza (se quedaba en 72 %).
+      - MÚSICA con prueba de disco (género ID3 de música, log de ripeo o .cue, más otra señal de disco) es cierta
+        desde el 60 % de confianza.
+      - UNA SOLA OBRA = PELÍCULA O DOCUMENTAL, con o sin IMDb: una carpeta con un vídeo y sus satélites (o sus
+        partes CD1/CD2, o un DVD) ya no se queda por «sin identificar en IMDb». Decide la carpeta contenedora, una
+        pista de documental, la cadena de TV, «N de M» partes, la DURACIÓN leída de la cabecera (MKV, MP4, AVI:
+        `pistas-video·duracionDeVideo`, unos KB; < 75 min = televisión → documental) o un ripeo de TV (PDTV/HDTV…).
+      - NOMBRES DE EMISIÓN: «(BBC.2010)» = cadena + año (antes «BBC» se pegaba al título); «2l5», «2of5», «2sur5» =
+        parte 2 de 5; «Doctor X_The Return of Doctor X» = programa doble de un DVD: cada título se prueba en IMDb.
+      - CARPETAS HERMANAS NUMERADAS («EmpireSystemeSolaire2…5»): se juntan en una (la serie), con el aviso de
+        INCOMPLETA si las partes dicen que faltan («faltan 1»). Dos películas distintas según IMDb no se juntan.
+      - DOCUMENTALES EN FRANCÉS: la IMDb local ya trae los títulos de cada país (title.akas): «L'empire du système
+        solaire» → «Wonders of the Solar System» (BBC 2010, miniserie documental). Lo que fallaba era el nombre.
+      - SATIE: el «libro conocido» por el nombre (la partitura «3 Gymnopédies» está en el Fichero) se re-pesa
+        después de leer las etiquetas ID3 y las pistas: si son de un disco, pesa poco y gana la música.
     · Un año PEGADO a otras cifras ya no es una fecha: «0961193810.pdf» (un ISBN mal escrito) se leía como octubre
       de 1938 y el libro entraba como revista.
       · EDITORIAL LEÍDA POR LA VISIÓN EN LA CUBIERTA DE UN MAQUETADOR: en los ficheros de ePubLibre la cubierta lleva
@@ -3663,6 +3687,10 @@ de ficheros clasificado por CDU.
       o «sin IA» (solo lo que puede hacer sin ella: p. ej. las descripciones salen de las fuentes oficiales —UDC
       Summary, LC Outline—; «Completar a fondo» y «Equivalencias CDU» no hacen nada). El icono de coste sigue al
       selector. Un libro que se queda sin IA por esta opción NO se da por hecho: se reintenta en la tanda siguiente.
+      También con «gratis y de pago» (8-dic): si TODOS los proveedores fallan por el servicio (cuota, sin saldo, red,
+      ninguno disponible), el libro no se da por hecho y la campaña espera (con espera creciente, como mucho hasta
+      que se renueva la cuota). Solo se sella sin resultado un fallo propio del libro (p. ej. una imagen que ningún
+      proveedor acepta). Antes, con todo en 429, «Completar a fondo» selló ~1.600 libros sin leer sus páginas.
       Campañas actuales:
         · 🤖 Refinar CDU (13-oct) — INACTIVA por defecto, IA «solo gratis» por defecto. Que ningún libro
           se quede con una CDU de 1-2 cifras («5», «51», «82») ni en 000 (eran 20.768 de 62.205). Vale una
@@ -3753,7 +3781,9 @@ de ficheros clasificado por CDU.
           completa autores/roles reales, sinopsis e identificadores que las APIs no
           tienen. Se centra en libros con el autor puesto a la EDITORIAL (DK, VV.AA.)
           o sin autor, y solo aplica si la extracción MERECE LA PENA (evaluador de
-          calidad). Consume visión (gratis→pago).
+          calidad). Consume visión (gratis→pago). Versión 2 (8-dic): vuelven a la cola los
+          libros sellados que siguen sin autor real (~8.200), porque los sellados con la IA
+          inalcanzable no se pueden distinguir de los leídos sin resultado.
         · 🤖 Descripciones CDU/Dewey/LCC — se generan POR LOTE (varios códigos por
           llamada de IA → menos coste; DESC_LOTE_IA=6), con fallback uno-a-uno.
         · 🤖 Equivalencias CDU (por lote) — deduce con IA la CDU de los CÓDIGOS Dewey/LCC

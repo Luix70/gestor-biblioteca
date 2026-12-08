@@ -44,7 +44,7 @@ const IDIOMAS = {
 const TRES_D = new Set(['3d', 'sbs', 'hsbs', 'half-sbs', 'ou', 'hou', 'h-ou', 'tab']);
 
 // Pistas de CLASE (en el nombre del fichero, de la carpeta o de cualquier carpeta de la ruta).
-const RE_DOCUMENTAL = /\b(documentar(y|ies)|documental(es)?|docu|national\s*geographic|nat\s*geo|bbc\s*(earth|four|two|horizon)?|discovery(\s*channel)?|history\s*channel|pbs|nova|frontline|arte\s*tv|redes|cosmos|planet\s*earth|blue\s*planet|france\s*[2-5]|fr[2-5]|france\s*culture|arte|la\s*2|tve|rtve|canal\s*historia|odisea|tntrip|tvrip|dvbrip|satrip|emission|[ée]mission|reportaje|reportage|\d{1,2}\s?of\s?\d{1,2})\b/i;   // «1of2»: partes de un documental de TV (FDR.A.Presidency.Revealed.2005.1of2)
+const RE_DOCUMENTAL = /\b(documentar(y|ies)|documental(es)?|docu|national\s*geographic|nat\s*geo|bbc\s*(earth|four|two|horizon)?|discovery(\s*channel)?|history\s*channel|pbs|nova|frontline|arte\s*tv|redes|cosmos|planet\s*earth|blue\s*planet|france\s*[2-5]|fr[2-5]|france\s*culture|arte|la\s*2|tve|rtve|canal\s*historia|odisea|tntrip|tvrip|dvbrip|satrip|emission|[ée]mission|reportaje|reportage|\d{1,2}\s?of\s?\d{1,2}|\d{1,2}l\d{1,2})\b/i;   // «1of2»: partes de un documental de TV (FDR.A.Presidency.Revealed.2005.1of2)
 // (Un ripeo de la TELEVISIÓN — «TNTrip», «TVRip», «Fr5» = France 5, Arte, La 2 — es casi siempre un documental o un
 // reportaje: «Empreintes - Claude Chabrol (TNTrip.Fr5.25-11-2007).avi». Las películas se ripean de DVD/BD/web.)
 /**
@@ -88,6 +88,21 @@ const RE_EPISODIO = /^(?:s(\d{1,2})e(\d{1,3})|(\d{1,2})x(\d{2,3})|ep?(\d{2,3}))$
 const RE_TEMPORADA = /\b(season|temporada|series|serie|miniseries|mini-serie)\b/i;
 const RE_MUESTRA = /(^|[\s._-])(sample|muestra|trailer|preview)([\s._-]|$)/i;
 
+// «2of5», «2l5» (la barra de «2/5» cambiada por una ele), «2sur5», «2de5»: PARTE N de una obra o serie de M partes
+// («L'empire du système solaire (BBC.2010) - 2l5 - Du chaos à l'ordre_Fr5…avi», 8-dic). N ≤ M y M ≥ 2.
+const RE_PARTE_DE = /^(\d{1,2})(?:of|l|sur|de)(\d{1,2})$/i;
+function parteDe(token) {
+  const m = String(token || '').match(RE_PARTE_DE);
+  if (!m) return null;
+  const parte = Number(m[1]), partes = Number(m[2]);
+  return parte >= 1 && partes >= 2 && parte <= partes ? { parte, partes } : null;
+}
+// Cadenas de televisión que un ripeo pone junto al año entre paréntesis: «(BBC.2010)», «(Arte 2009)», «[France 5 2011]».
+const CADENAS_TV = new Set(['bbc', 'bbc1', 'bbc2', 'bbc4', 'one', 'two', 'four', 'pbs', 'arte', 'fr2', 'fr3', 'fr4', 'fr5',
+  'france', '2', '3', '4', '5', 'tf1', 'm6', 'canal', 'plus', 'nhk', 'itv', 'ch4', 'c4', 'channel', 'zdf', 'ard', 'rtve',
+  'tve', 'la2', 'tv3', 'tv2', 'natgeo', 'nat', 'geo', 'national', 'geographic', 'discovery', 'history', 'rai', 'cbc', 'abc',
+  'nbc', 'cbs', 'hbo', 'sky', 'rtbf', 'rts', 'tsr', 'nova', 'horizon', 'smithsonian']);
+
 /** Texto comparable: minúsculas, sin tildes, solo letras y números separados por un espacio. */
 const claveTexto = (s) => String(s || '').toLowerCase().normalize('NFD').replace(new RegExp('[̀-ͯ]', 'g'), '')
   .replace(/[^a-z0-9]+/g, ' ').trim();
@@ -115,14 +130,30 @@ export function parsearNombreAudiovisual(nombre) {
     if (a) anioEmision = Number(a[1]);
     return ' ';
   }).trim();
+  // «(BBC.2010)»: cadena de TV + año → el año queda como token (así acaba el título) y la cadena se guarda aparte;
+  // antes «BBC» se quedaba pegado al título y IMDb no lo encontraba.
+  let cadena = null;
+  base = base.replace(/\s*[([]\s*([A-Za-z][A-Za-z0-9]*(?:[\s._,-]+[A-Za-z0-9]+){0,2})[\s._,-]+((?:19|20)\d{2})\s*[)\]]/, (m, quien, a) => {
+    const palabras = quien.toLowerCase().split(/[\s._,-]+/).filter(Boolean);
+    if (!palabras.length || !palabras.every((w) => CADENAS_TV.has(w))) return m;
+    cadena = quien.replace(/[._]+/g, ' ').trim();
+    return ` ${a} `;
+  }).trim();
+  // Programa DOBLE de un DVD («Doctor X_The Return of Doctor X»): un solo «_» entre dos títulos con espacios. Cada
+  // título se intenta luego por separado en IMDb (scout·contrastarConImdb).
+  let partes_titulo = null;
+  const doble = base.match(/^([^_]*\s[^_]*)_([^_]*\s[^_]*)$/);
+  if (doble && /\p{L}{2}/u.test(doble[1]) && /\p{L}{2}/u.test(doble[2])) partes_titulo = [doble[1].trim(), doble[2].trim()];
   const mg = base.match(/-([A-Za-z0-9]{2,20})$/);
   if (mg) { grupo = mg[1]; base = base.slice(0, -mg[0].length); }
 
   const tokens = base.replace(/[._]/g, ' ').split(/[\s\[\]\(\){}]+|\s-\s/).map((t) => t.trim()).filter(Boolean);
   let fin = tokens.length;
-  let anio = null, temporada = null, episodio = null;
+  let anio = null, temporada = null, episodio = null, parte = null, partes = null;
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i].toLowerCase();
+    const pd = i > 0 && parteDe(t);
+    if (pd) { ({ parte, partes } = pd); fin = Math.min(fin, i); break; }
     const ep = t.match(RE_EPISODIO);
     if (ep) {
       temporada = ep[1] || ep[3] ? Number(ep[1] || ep[3]) : null;
@@ -136,6 +167,11 @@ export function parsearNombreAudiovisual(nombre) {
   }
   // El año puede venir DESPUÉS del primer técnico («Beowulf 3D 2007 …»): se busca en lo que queda.
   if (!anio) anio = Number(tokens.slice(fin).find((t) => esAño(t))) || anioEmision || null;
+  // «Parte N de M» detrás del año («FDR.A.Presidency.Revealed.2005.1of2»).
+  if (parte == null) {
+    const pd = tokens.slice(fin).map(parteDe).find(Boolean);
+    if (pd) ({ parte, partes } = pd);
+  }
 
   const resto = tokens.slice(fin).map((t) => t.toLowerCase());
   const tres_d = resto.some((t) => TRES_D.has(t));
@@ -151,12 +187,13 @@ export function parsearNombreAudiovisual(nombre) {
     const cola = [];
     for (const t of tokens.slice(iAnio + 1)) {
       const tl = t.toLowerCase();
-      if (TECNICOS.has(tl.replace(/\./g, '')) || RE_EPISODIO.test(tl) || /^(480|576|720|1080|2160)[pi]?$/.test(tl)) break;
+      if (TECNICOS.has(tl.replace(/\./g, '')) || RE_EPISODIO.test(tl) || parteDe(tl) || /^(480|576|720|1080|2160)[pi]?$/.test(tl)) break;
       cola.push(t);
     }
     if (cola.filter((t) => /\p{L}{2}/u.test(t)).length >= 2) tras_anio = cola.join(' ');
   }
-  return { titulo, anio, temporada, episodio, tres_d, calidad, idiomas, grupo, tras_anio };
+  return { titulo, anio, temporada, episodio, tres_d, calidad, idiomas, grupo, tras_anio,
+    ...(parte != null ? { parte, partes } : {}), ...(cadena ? { cadena } : {}), ...(partes_titulo ? { partes_titulo } : {}) };
 }
 
 /** ¿Es un vídeo de muestra/tráiler que acompaña al de verdad? */
@@ -189,7 +226,7 @@ const RE_NUMERADO = /^(\d{1,3}([.\-_ ]\d{1,3})?|\d{4,7}_\d{2}_\d{2}|(lesson|lecc
  *            anio:number|null, tres_d?:boolean, temporada?:number, confianza:'alta'|'media'|'baja', por_confirmar:boolean,
  *            señales:string[], ficheros?:object}}
  */
-export function clasificarCarpetaVideo({ nombre, rutaRel = '', videos = [], otros = [] }) {
+export function clasificarCarpetaVideo({ nombre, rutaRel = '', videos = [], otros = [], modulosNumerados = 0 }) {
   const señales = [];
   const reales = videos.filter((v) => !esMuestra(v.n));
   const lista = reales.length ? reales : videos;
@@ -236,6 +273,8 @@ export function clasificarCarpetaVideo({ nombre, rutaRel = '', videos = [], otro
   if (pistasRuta.includes('tutorial') || pistasFicheros.includes('tutorial') || pareceCurso || idsDeCurso) {
     if (pistasRuta.includes('tutorial') || pistasFicheros.includes('tutorial')) señales.push('nombre de curso/plataforma');
     if (pareceCurso) señales.push(`${numerados.length} vídeo(s) numerados como lecciones`);
+    // «01 Introduction/001 Introduction.mp4», «02 Mean Difference Tests/…»: módulos numerados con sus lecciones.
+    if (pareceCurso && modulosNumerados) señales.push(`${modulosNumerados} módulos en subcarpetas numeradas`);
     if (idsDeCurso) señales.push(`${ids.length} vídeo(s) con ids de lección correlativos (${Math.min(...ids)}–${Math.max(...ids)})`);
     if (materialDeCurso) señales.push('material de ejercicios al lado');
     return { tipo: 'tutorial', titulo: nombre, anio: null, lecciones: lista.length,
@@ -271,8 +310,16 @@ export function clasificarCarpetaVideo({ nombre, rutaRel = '', videos = [], otro
     if (esDoc) señales.push('pista de documental en el nombre');
     if (p.tres_d || pc.tres_d) señales.push('3D estereoscópico');
     if (p.anio || pc.anio) señales.push(`año ${p.anio || pc.anio}`);
+    const parteDeM = p.parte != null ? p : pv.parte != null ? pv : null;
+    if (parteDeM) señales.push(`parte ${parteDeM.parte} de ${parteDeM.partes}`);
     return { tipo: esDoc ? 'documental' : 'pelicula', titulo: p.titulo || nombre, anio: p.anio || pc.anio || null,
       tras_anio: p.tras_anio || undefined,
+      // UNA sola obra (un vídeo, sus partes CD1/CD2 o un DVD): película o documental aunque IMDb no la conozca
+      // (scout·certeza decide cuál por las pistas y la duración).
+      obra_unica: true,
+      ...(parteDeM ? { parte: parteDeM.parte, partes: parteDeM.partes } : {}),
+      cadena: p.cadena || pv.cadena || pc.cadena || undefined,
+      partes_titulo: p.partes_titulo || pc.partes_titulo || undefined,
       tres_d: !!(p.tres_d || pc.tres_d), calidad: p.calidad || pc.calidad || null,
       idiomas: [...new Set([...(p.idiomas || []), ...(pc.idiomas || [])])],
       // Sin pista explícita, película/documental lo decide el cotejo con IMDb (fase 2).
@@ -343,7 +390,7 @@ export function capituloDeNombre(nombreFichero) {
     { re: /(?:^|[\s-])s(\d{1,2})\s?e(\d{1,3})(?=$|[\s-])/i, num: (m) => Number(m[1]) * 1000 + Number(m[2]), parte: false },
     { re: /(?:^|[\s-])(\d{1,2})x(\d{2,3})(?=$|[\s-])/i, num: (m) => Number(m[1]) * 1000 + Number(m[2]), parte: false },
     // 1of3 / 1 of 3 (partes de una obra)
-    { re: /(?:^|[\s-])(?:part\s?)?(\d{1,2})\s?of\s?\d{1,2}(?=$|[\s-])/i, num: (m) => Number(m[1]), parte: true },
+    { re: /(?:^|[\s-])(?:part\s?)?(\d{1,2})(?:\s?of\s?|l|\s?sur\s?)\d{1,2}(?=$|[\s-])/i, num: (m) => Number(m[1]), parte: true },
     // cd1 / CD 2 / part1 / Parte 2 / disc 1 / pt2
     { re: /(?:^|[\s-])(cd|dis[ck]o?|part[e]?|pt)\s?(\d{1,2})(?=$|[\s-(])/i, num: (m) => Number(m[2]), parte: true },
     // Episode 04 / Ep 4 / E04 / Capitulo 3 / Chapter 2 / Vol 3
@@ -359,7 +406,7 @@ export function capituloDeNombre(nombreFichero) {
     const titulo = base.slice(0, m.index).replace(/[\s-]+$/, '').trim();
     const clave = claveTexto(titulo).replace(/\b(19|20)\d{2}\b/g, ' ').replace(/\s+/g, ' ').trim();
     if ((clave.match(/[a-z]/g) || []).length < 4) continue;   // «04.avi», «E01.mkv»: sin título no hay grupo
-    return { clave, titulo, numero: num(m), parte: parte && RE_MARCA_PARTE.test(m[1] || '') || /of\s?\d/i.test(m[0]) };
+    return { clave, titulo, numero: num(m), parte: parte && RE_MARCA_PARTE.test(m[1] || '') || /(of\s?|\dl|sur\s?)\d/i.test(m[0]) };
   }
   return null;
 }

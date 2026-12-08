@@ -55,6 +55,8 @@ const MKV = {
   EBML: 0x1a45dfa3, SEGMENTO: 0x18538067, SEEKHEAD: 0x114d9b74, SEEK: 0x4dbb, SEEK_ID: 0x53ab, SEEK_POS: 0x53ac,
   PISTAS: 0x1654ae6b, PISTA: 0xae, TIPO: 0x83, IDIOMA: 0x22b59c, IDIOMA_BCP47: 0x22b59d, NOMBRE: 0x536e,
   CODEC: 0x86, POR_DEFECTO: 0x88, FORZADA: 0x55aa, CLUSTER: 0x1f43b675,
+  // Segment > Info: escala de tiempo (ns por unidad, 1.000.000 si falta) y duración (float, en esas unidades).
+  INFO: 0x1549a966, ESCALA_TIEMPO: 0x2ad7b1, DURACION: 0x4489,
 };
 
 /** Lee un ID EBML (con sus bits de longitud) en buf[i]: { id, largo } o null. */
@@ -133,7 +135,11 @@ function pistasMatroska(buf) {
   return pistas;
 }
 
-async function leerMatroska(fh, tamFichero) {
+/**
+ * Contenido (Buffer) del elemento de primer nivel `idBuscado` del Segment de un Matroska, o null. Salta de cabecera
+ * en cabecera sin leer los datos; si llega a los Cluster sin verlo, va adonde diga el SeekHead.
+ */
+async function elementoDeSegmento(fh, tamFichero, idBuscado) {
   // Cabecera EBML y comienzo del Segment.
   const cab = await leer(fh, 0, 64);
   const ebml = idEbml(cab, 0);
@@ -147,7 +153,7 @@ async function leerMatroska(fh, tamFichero) {
   const iniSegmento = pos + seg.largo + tSeg.largo;
   pos = iniSegmento;
 
-  let posPistasSeekHead = null;
+  let posSeekHead = null;
   // Hijos de primer nivel del Segment, leyendo solo sus cabeceras (máx. 200 saltos).
   for (let saltos = 0; saltos < 200 && pos < tamFichero; saltos++) {
     const h = await leer(fh, pos, 16);
@@ -156,9 +162,9 @@ async function leerMatroska(fh, tamFichero) {
     const t = tamanoEbml(h, id.largo);
     if (!t) break;
     const ini = pos + id.largo + t.largo;
-    if (id.id === MKV.PISTAS) {
+    if (id.id === idBuscado) {
       if (t.desconocido || t.valor > MAX_LECTURA) return null;
-      return pistasMatroska(await leer(fh, ini, t.valor));
+      return leer(fh, ini, t.valor);
     }
     if (id.id === MKV.SEEKHEAD && !t.desconocido && t.valor < 1024 * 1024) {
       const sh = await leer(fh, ini, t.valor);
@@ -169,17 +175,38 @@ async function leerMatroska(fh, tamFichero) {
           if (c.id === MKV.SEEK_ID) sid = uintEbml(sh, c);
           else if (c.id === MKV.SEEK_POS) spos = uintEbml(sh, c);
         }
-        if (sid === MKV.PISTAS && spos != null) posPistasSeekHead = iniSegmento + spos;
+        if (sid === idBuscado && spos != null) posSeekHead = iniSegmento + spos;
       }
     }
     // Llegados a los datos (o a un elemento de tamaño desconocido) sin ver las pistas: saltar a donde diga el SeekHead.
     if (id.id === MKV.CLUSTER || t.desconocido) {
-      if (posPistasSeekHead != null && posPistasSeekHead !== pos) { pos = posPistasSeekHead; posPistasSeekHead = null; continue; }
+      if (posSeekHead != null && posSeekHead !== pos) { pos = posSeekHead; posSeekHead = null; continue; }
       break;
     }
     pos = ini + t.valor;
   }
   return null;
+}
+
+async function leerMatroska(fh, tamFichero) {
+  const buf = await elementoDeSegmento(fh, tamFichero, MKV.PISTAS);
+  return buf ? pistasMatroska(buf) : null;
+}
+
+/** Duración en segundos de un Matroska (Segment > Info > Duration × TimecodeScale), o null. */
+async function duracionMatroska(fh, tamFichero) {
+  const info = await elementoDeSegmento(fh, tamFichero, MKV.INFO);
+  if (!info) return null;
+  let escala = 1e6, duracion = null;
+  for (const h of hijosEbml(info)) {
+    if (h.id === MKV.ESCALA_TIEMPO) escala = uintEbml(info, h) || 1e6;
+    else if (h.id === MKV.DURACION) {
+      const largo = h.fin - h.ini;
+      if (largo === 4) duracion = info.readFloatBE(h.ini);
+      else if (largo === 8) duracion = info.readDoubleBE(h.ini);
+    }
+  }
+  return duracion > 0 ? (duracion * escala) / 1e9 : null;
 }
 
 // ── MP4 / MOV ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -237,7 +264,8 @@ function pistasMp4(moov) {
   return pistas;
 }
 
-async function leerMp4(fh, tamFichero) {
+/** Contenido (Buffer) de la caja moov de un MP4/MOV, o null. Salta de caja en caja de primer nivel. */
+async function moovDe(fh, tamFichero) {
   let pos = 0;
   for (let saltos = 0; saltos < 100 && pos + 8 <= tamFichero; saltos++) {
     const h = await leer(fh, pos, 16);
@@ -250,11 +278,45 @@ async function leerMp4(fh, tamFichero) {
     if (tam < cab || !/^[\x20-\x7e]{4}$/.test(tipo)) break;
     if (tipo === 'moov') {
       if (tam - cab > MAX_LECTURA) return null;
-      return pistasMp4(await leer(fh, pos + cab, tam - cab));
+      return leer(fh, pos + cab, tam - cab);
     }
     pos += tam;
   }
   return null;
+}
+
+async function leerMp4(fh, tamFichero) {
+  const moov = await moovDe(fh, tamFichero);
+  return moov ? pistasMp4(moov) : null;
+}
+
+/** Duración en segundos de un MP4/MOV (moov > mvhd: duración ÷ escala de tiempo), o null. */
+async function duracionMp4(fh, tamFichero) {
+  const moov = await moovDe(fh, tamFichero);
+  const mvhd = moov && cajas(moov).find((c) => c.tipo === 'mvhd');
+  if (!mvhd) return null;
+  const v1 = moov[mvhd.ini] === 1;
+  // versión 0: creación(4) modificación(4) escala(4) duración(4); versión 1: creación(8) modificación(8) escala(4) duración(8)
+  const escala = moov.readUInt32BE(mvhd.ini + (v1 ? 20 : 12));
+  const duracion = v1 ? Number(moov.readBigUInt64BE(mvhd.ini + 24)) : moov.readUInt32BE(mvhd.ini + 16);
+  return escala > 0 && duracion > 0 ? duracion / escala : null;
+}
+
+// ── AVI ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Duración en segundos de un AVI: la cabecera principal «avih» (justo al principio: RIFF…AVI LIST…hdrl avih) da los
+ * microsegundos por fotograma y el número de fotogramas. Un AVI de más de 1 GB (OpenDML) cuenta en avih solo los del
+ * primer trozo: el número es entonces el mínimo, no el total — para distinguir 50 min de 100 basta.
+ */
+async function duracionAvi(fh) {
+  const cab = await leer(fh, 0, 512);
+  if (cab.length < 64 || cab.toString('latin1', 0, 4) !== 'RIFF' || cab.toString('latin1', 8, 12) !== 'AVI ') return null;
+  const i = cab.indexOf('avih', 12, 'latin1');
+  if (i < 0 || i + 8 + 20 > cab.length) return null;
+  const usPorFotograma = cab.readUInt32LE(i + 8);
+  const fotogramas = cab.readUInt32LE(i + 8 + 16);
+  return usPorFotograma > 0 && fotogramas > 0 ? (usPorFotograma * fotogramas) / 1e6 : null;
 }
 
 // ── Entrada ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -306,4 +368,31 @@ export async function idiomasDeVideos(rutas, { max = 3 } = {}) {
     }
   }
   return alguno ? { audio, subtitulos } : null;
+}
+
+/**
+ * Duración de un vídeo en SEGUNDOS leyendo solo su cabecera (Matroska, MP4/MOV, AVI), o null si el formato no la
+ * guarda a mano (mpg, vob, ts) o no se pudo leer. Sirve para distinguir un documental de televisión (≈ 45-60 min) de
+ * un largometraje (≥ 80 min) cuando el nombre no lo dice (scout·certeza).
+ */
+export async function duracionDeVideo(ruta) {
+  const ext = path.extname(ruta);
+  const lectores = RE_MATROSKA.test(ext) ? [duracionMatroska, duracionMp4]
+    : RE_MP4.test(ext) ? [duracionMp4, duracionMatroska]
+      : /\.(avi|divx)$/i.test(ext) ? [duracionAvi] : null;
+  if (!lectores) return null;
+  let fh;
+  try {
+    fh = await fs.open(ruta, 'r');
+    const { size } = await fh.stat();
+    for (const lector of lectores) {
+      const r = await lector(fh, size).catch(() => null);
+      if (r) return r;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    await fh?.close().catch(() => {});
+  }
 }

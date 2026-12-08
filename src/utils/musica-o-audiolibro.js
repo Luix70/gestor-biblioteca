@@ -124,6 +124,7 @@ export async function musicaOAudiolibro(dir, { rutaRel = '', leerEtiquetas = tru
 
   // ── ¿Obra conocida? «Yourcenar.MemoriasDeAdriano» = autor + título de un libro que existe → audiolibro.
   let obra = null;
+  let obraFuerteSinPruebas = false;   // se contó fuerte (+4) ANTES de ver las etiquetas y la forma de las pistas
   if (obraConocida) {
     try { obra = await obraConocida(nombre); } catch { obra = null; }
     // Con huella clara de DISCO ripeado (log de EAC, .cue, FLAC: ≥3 puntos ya) el nombre coincidente pesa poco: hay libros
@@ -131,6 +132,7 @@ export async function musicaOAudiolibro(dir, { rutaRel = '', leerEtiquetas = tru
     const fuerte = pts.musica < 3;
     if (obra) sumar('audiolibro', fuerte ? 4 : 1, `«${obra.titulo}»${obra.autor ? ` de ${obra.autor}` : ''} es un libro conocido (${obra.enBiblioteca ? 'lo tiene la biblioteca' : 'Fichero'})${fuerte ? '' : ', pero la carpeta es un disco ripeado'}`);
     if (!fuerte) obra = null;   // los datos del disco mandan
+    obraFuerteSinPruebas = !!obra;
   }
 
   // ── Formas de la MÚSICA CLÁSICA o tradicional en la ruta o las pistas («Symphony No.3», «Op.161, D887», «BWV 4»,
@@ -169,6 +171,14 @@ export async function musicaOAudiolibro(dir, { rutaRel = '', leerEtiquetas = tru
     artista = metas.map((m) => m.albumArtist || m.artista).find(Boolean) || null;
     titulo = metas.map((m) => m.album).find(Boolean) || null;
     anio = metas.map((m) => m.anio).find(Boolean) || null;
+  }
+  // ── El libro conocido por el NOMBRE se contó fuerte porque aún no había huella de disco; si las etiquetas y la forma
+  //    de las pistas la dan después (género ID3 de música, 6-30 pistas de 2-10 min, forma musical), pesa como débil:
+  //    «Erik Satie - 3 Gymnopedies & other piano works (Pascal Roge) [mp3]» con su libreto escaneado es un CD ripeado,
+  //    aunque la partitura «3 Gymnopédies» de Satie esté en el Fichero (usuario, 8-dic).
+  if (obraFuerteSinPruebas && pts.musica >= 3) {
+    sumar('audiolibro', -3, `…pero las etiquetas y las pistas son de un disco: el libro conocido pesa poco`);
+    obra = null;
   }
   // ── ¿Obra conocida por las ETIQUETAS? La carpeta dice solo el título («Cyrano de Bergerac/Disc 01…03») y el autor
   //    está en el ID3 (artista «Edmond Rostand», álbum «Cyrano de Bergerac»): «autor - título» de un libro que existe
