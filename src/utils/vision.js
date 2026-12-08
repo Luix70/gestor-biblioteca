@@ -14,7 +14,7 @@
 import axios from 'axios';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { conectarDB } from '../database.js';
-import { tierPermitido, errorSinIA, anotarSinIA } from './politica-ia.js';
+import { tierPermitido, errorSinIA, anotarSinIA, esFalloDeServicio } from './politica-ia.js';
 import { anotarUsoIA, anotarLlamadaPago, tareaDePrompt } from './uso-ia.js';   // contador de uso de IA (llamadas, tokens, coste)
 
 // Cooldown por-clave tras un 429, PROPORCIONAL a la cuota: corto para límite por-minuto (RPM/TPM, se recupera
@@ -306,10 +306,13 @@ export async function conVision({ prompt, imagenes = [], json = true, soloGemini
     // Para VISIÓN se excluyen los proveedores `soloTexto` (p. ej. Groq, que ya no tiene modelo de imagen → 404).
     const orden = await ordenIntento(soloGemini ? (c => c.prov.tipo === 'gemini') : (c => !c.prov.soloTexto));
     if (!orden.length && !tierPermitido('paid')) throw errorSinIA('visión');
+    // Ninguno disponible (sin claves, apagados o todos en enfriamiento tras un 429): el servicio no atiende ahora.
+    if (!orden.length) anotarSinIA({ servicio: true });
     if (!orden.length) throw new Error(soloGemini
         ? 'No hay proveedor Gemini disponible/activo para leer el código de barras con precisión.'
         : 'No hay proveedores de visión configurados/activos (revisa las claves en .env y los Ajustes).');
     let ultimo;
+    let todosDeServicio = true;   // ¿todos fallaron por cuota/saldo/red? (entonces no es culpa de lo pedido)
     for (const c of orden) {
         const t0 = Date.now();
         try {
@@ -323,10 +326,11 @@ export async function conVision({ prompt, imagenes = [], json = true, soloGemini
             if (esSinSaldo(e)) cooldownHasta[c.id] = Date.now() + COOLDOWN_SIN_SALDO_MS;
             else if (esCuota(e)) cooldownHasta[c.id] = Date.now() + cooldownPorCuota(e);
             errores[c.id] = { n: (errores[c.id]?.n || 0) + 1, ultimo: String(motivo(e)), ts: Date.now() };
+            if (!esFalloDeServicio(e)) todosDeServicio = false;
             console.warn(`   ↻ Visión[${c.id}] falló (${motivo(e)}); siguiente proveedor.`);
         }
     }
-    anotarSinIA();   // con la política «gratis»: las gratis, saturadas
+    anotarSinIA({ servicio: todosDeServicio });   // «gratis»: las gratis, saturadas; «todas»: todas, sin servicio
     throw ultimo || new Error('Todos los proveedores de visión fallaron.');
 }
 
@@ -343,10 +347,12 @@ export async function conTexto({ prompt, json = true, maxTokens, soloGratis = fa
     // El par OCR + texto es solo para imágenes (sin ellas no tiene nada que transcribir).
     const orden = await ordenIntento(c => c.prov.tipo !== 'ocr-texto' && (!soloGratis || c.tier === 'free'));
     if (!orden.length && !tierPermitido('paid')) throw errorSinIA('texto');
+    if (!orden.length) anotarSinIA({ servicio: true });
     if (!orden.length) throw new Error(soloGratis
         ? 'No hay proveedores de IA GRATIS configurados/activos.'
         : 'No hay proveedores de IA configurados/activos (revisa las claves en .env y los Ajustes).');
     let ultimo;
+    let todosDeServicio = true;
     for (const c of orden) {
         const t0 = Date.now();
         try {
@@ -359,10 +365,11 @@ export async function conTexto({ prompt, json = true, maxTokens, soloGratis = fa
             if (esSinSaldo(e)) cooldownHasta[c.id] = Date.now() + COOLDOWN_SIN_SALDO_MS;
             else if (esCuota(e)) cooldownHasta[c.id] = Date.now() + cooldownPorCuota(e);
             errores[c.id] = { n: (errores[c.id]?.n || 0) + 1, ultimo: String(motivo(e)), ts: Date.now() };
+            if (!esFalloDeServicio(e)) todosDeServicio = false;
             console.warn(`   ↻ IA-texto[${c.id}] falló (${motivo(e)}); siguiente proveedor.`);
         }
     }
-    anotarSinIA();
+    anotarSinIA({ servicio: todosDeServicio });
     throw ultimo || new Error('Todos los proveedores de IA de texto fallaron.');
 }
 

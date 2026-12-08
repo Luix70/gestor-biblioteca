@@ -14,6 +14,11 @@
  * Cada llamada que la política deja sin IA se ANOTA (`bloqueos`): así el motor de campañas sabe que un documento
  * se quedó sin procesar por la política —aunque la función que llamó a la IA se tragara el error— y no lo sella
  * como hecho (si no, la campaña «terminaría» sin haber hecho nada).
+ *
+ * Con 'todas' también se anota cuando TODOS los proveedores fallaron por el SERVICIO (cuota, saldo, red, caído, o
+ * ninguno disponible por estar todos en enfriamiento), no por lo pedido (8-dic): «Completar a fondo» selló ~1.600
+ * libros sin leer sus páginas entre el 7 y el 8-dic, con todos los proveedores devolviendo 429. Un fallo propio de
+ * lo pedido (un 400 por una imagen que nadie acepta) no se anota: ese documento se sella, o bloquearía la campaña.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 
@@ -48,8 +53,27 @@ export function errorSinIA(detalle = '') {
   return e;
 }
 
-/** Anota que una llamada falló con todos los proveedores permitidos (con 'gratis': las gratis saturadas). */
-export function anotarSinIA() {
+/**
+ * Anota que una llamada falló con todos los proveedores permitidos (con 'gratis': las gratis saturadas).
+ * `servicio`: todos fallaron por el servicio (ver `esFalloDeServicio`) → se anota también con 'todas'.
+ */
+export function anotarSinIA({ servicio = false } = {}) {
   const p = politicaIA();
-  if (p && p.modo !== 'todas') p.bloqueos++;
+  if (p && (p.modo !== 'todas' || servicio)) p.bloqueos++;
+}
+
+// Mensajes de un servicio que no atiende ahora (y atenderá luego): cuota, saldo, sobrecarga, red, tiempo agotado.
+const RE_FALLO_SERVICIO = new RegExp([
+  '\\b(429|402|408|500|502|503|504)\\b', 'quota', 'rate.?limit', 'exhausted', 'too.?many.?request', 'prepayment',
+  'credits', 'payment required', 'overloaded', 'unavailable', 'timed? ?out', 'timeout', 'socket hang up',
+  'fetch failed', 'network', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ECONNABORTED', 'ENOTFOUND', 'EAI_AGAIN',
+].join('|'), 'i');
+
+/** ¿Falló el SERVICIO de IA (cuota, saldo, red, caído) y no lo pedido? */
+export function esFalloDeServicio(e) {
+  const estado = Number(e?.status || e?.response?.status || 0);
+  if (estado === 429 || estado === 402 || estado === 408 || estado >= 500) return true;
+  if (estado >= 400) return false;   // 400/401/403/404/413…: lo pedido o la configuración, no un mal momento
+  const texto = `${e?.code || ''} ${e?.message || ''} ${e?.response?.data?.error?.message || ''}`;
+  return RE_FALLO_SERVICIO.test(texto);
 }

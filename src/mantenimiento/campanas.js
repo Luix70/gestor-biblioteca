@@ -522,8 +522,10 @@ export const CAMPANAS = [
         id: 'completar_a_fondo',
         etiqueta: 'Completar a fondo (leer el libro)',
         coste: 'ia',
-        descripcion: 'Lee las PÁGINAS del propio fichero (portadilla/contraportada/créditos) con la visión y una plantilla rica, y completa autores/roles reales, sinopsis e identificadores que las APIs no tienen. Se centra en libros con el AUTOR puesto a la editorial (DK, VV.AA.) o sin autor. Solo aplica si la extracción MERECE LA PENA. CONSUME IA (visión) de pago como último recurso.',
-        version: 1,
+        descripcion: 'Lee las PÁGINAS del propio fichero (portadilla/contraportada/créditos) con la visión y una plantilla rica, y completa autores/roles reales, sinopsis e identificadores que las APIs no tienen. Se centra en libros con el AUTOR puesto a la editorial (DK, VV.AA.) o sin autor. Solo aplica si la extracción MERECE LA PENA. CONSUME IA (visión) de pago como último recurso. Si ningún proveedor responde (cuota, saldo, red), el libro NO se da por hecho: la campaña espera y lo reintenta.',
+        // v2 (8-dic): entre el 7 y el 8-dic se sellaron ~1.600 libros con todos los proveedores en 429, sin leer sus
+        // páginas; el sello no distingue cuáles, así que vuelven a la cola todos los que siguen sin autor real.
+        version: 2,
         loteDefecto: 5,          // la visión es lenta/costosa → lotes pequeños
         cadenciaDefecto: 30,
         activaDefecto: false,

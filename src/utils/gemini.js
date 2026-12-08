@@ -10,7 +10,7 @@
  * para no malgastar una llamada fallida en cada petición mientras la cuota está agotada.
  */
 import { GoogleGenerativeAI } from '@google/generative-ai';
-import { tierPermitido, errorSinIA, anotarSinIA } from './politica-ia.js';
+import { tierPermitido, errorSinIA, anotarSinIA, esFalloDeServicio } from './politica-ia.js';
 import { anotarUsoIA, anotarLlamadaPago, tareaDePrompt } from './uso-ia.js';   // contador de uso de IA (llamadas, tokens, coste)
 import { geminiPermitida } from './vision.js';   // interruptores del panel (vision.js no importa este módulo: sin ciclo)
 
@@ -71,7 +71,10 @@ export async function conGemini(opcionesModelo, fn) {
     const orden = [];
     for (const par of clavesOrdenadas()) if (await geminiPermitida(par[1], par[0])) orden.push(par);
     if (!orden.length && !tierPermitido('paid')) throw errorSinIA('Gemini');
-    if (!orden.length) throw new Error('No hay claves Gemini configuradas (GEMINI_API_FREE_KEY / GEMINI_API_KEY).');
+    if (!orden.length) {
+        anotarSinIA({ servicio: true });
+        throw new Error('No hay claves Gemini configuradas (GEMINI_API_FREE_KEY / GEMINI_API_KEY).');
+    }
 
     let ultimo;
     for (let i = 0; i < orden.length; i++) {
@@ -112,7 +115,8 @@ export async function conGemini(opcionesModelo, fn) {
                 console.warn(`   ↻ Gemini[${etiqueta}] falló (${motivo}); probando la siguiente clave.`);
                 continue;
             }
-            if (esCuota(e)) anotarSinIA();   // con la política «gratis»: las claves gratis, agotadas
+            // «gratis»: las claves gratis, agotadas; «todas»: también la de pago, sin servicio (cuota, saldo, red).
+            if (esCuota(e) || esFalloDeServicio(e)) anotarSinIA({ servicio: esFalloDeServicio(e) });
             throw e;
         }
     }
