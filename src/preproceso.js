@@ -73,6 +73,19 @@ const latido = crearLatido('PreProceso', {
     latidoMin: Number(process.env.PREPROCESO_LATIDO_MIN || 5),
 });
 const existe = (p) => fs.access(p).then(() => true).catch(() => false);
+
+/**
+ * ¿Hay en la RAÍZ de la carpeta un documento que pueda hacer de libro principal? Mismo criterio que la ingesta de
+ * libro + material: un documento (no un comprimido) o un Word que se convertirá a PDF.
+ */
+async function hayDocumentoEnRaiz(dir) {
+    const entradas = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+    return entradas.some((e) => {
+        if (!e.isFile()) return false;
+        const ext = path.extname(e.name).toLowerCase();
+        return (EXT_DOC.includes(ext) && !['.zip', '.rar'].includes(ext)) || ['.doc', '.docx', '.rtf', '.odt'].includes(ext);
+    });
+}
 const esDoc = (n) => EXT_DOC.includes(path.extname(n).toLowerCase());
 
 let enCurso = false;
@@ -532,7 +545,15 @@ async function motivoParaRetener(u) {
     // Preparada aquí (libro entero o cosido): su guía nombra el libro, que tiene que estar.
     if (guia?.accion === 'libro-material') {
         const principal = guia.libro_material?.principal;
-        return principal && await existe(path.join(u, principal)) ? null : { motivo: 'guía de libro + material sin su libro principal', propia: true };
+        if (principal) {
+            return await existe(path.join(u, principal)) ? null : { motivo: 'guía de libro + material sin su libro principal', propia: true };
+        }
+        // La guía de la IA a veces NO nombra el principal (`libro_material: null`). La ingesta
+        // (`transmedia·ingestarLibroConMaterial`) toma entonces el documento MAYOR de la raíz, así que basta con
+        // que haya uno. Antes se exigía el nombre y «Classical Dynamics. Marion» (libro + manual del profesor)
+        // esperaba aquí para siempre (8-dic).
+        if (await hayDocumentoEnRaiz(u)) return null;
+        return { motivo: 'guía de libro + material sin ningún documento en la raíz', propia: true };
     }
     // «Intacta» de la IA sobre algo que no es un libro HTML: daría una ficha de «material» sin libro del que colgar, que
     // la ingesta ya no hace (regla del usuario, 14-nov). Se queda aquí; una guía tuya «intacta» sí pasa.
