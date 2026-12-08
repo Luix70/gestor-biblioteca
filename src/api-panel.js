@@ -10,7 +10,7 @@ import { detectarPatron, extraerCamposPorPatron } from './utils/detector-patron.
 import { listarCampanas, guardarAjusteCampana, campanasEncendidas, fijarCampanasEncendidas } from './mantenimiento/campanas.js';
 import {
     infoPapelera, contenidoPapelera, vaciarPapelera, explorarPapelera, rutaFicheroPapelera,
-    listarCuarentena, reingestarCuarentena, descartarCuarentena, descartarCategoria, reingestarTodosDuplicados, reingestarCategoria, estadoReingestaCategoria, ingestaPorDia,
+    listarCuarentena, reingestarCuarentena, descartarCuarentena, descartarCategoria, reingestarTodosDuplicados, reingestarCategoria, reingestarSeleccion, estadoReingestaCategoria, ingestaPorDia,
 } from './utils/inspeccion.js';
 import { restaurar, reciclar, reciclarCarpeta } from './utils/papelera.js';
 import { normalizarDOI } from './utils/buscador-crossref.js';
@@ -489,7 +489,8 @@ export function rutasPanel() {
     });
     r.post('/cuarentena/reingestar', async (req, res) => {
         try {
-            const r2 = await reingestarCuarentena(req.body?.id);
+            // Vuelve a la carpeta del Inbox de la que salió; `pistas` opcionales { isbn, titulo, autores }.
+            const r2 = await reingestarCuarentena(req.body?.id, { aSuSitio: true, pistas: req.body?.pistas || null });
             res.status(r2.ok ? 200 : 400).json(r2);
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
@@ -528,6 +529,12 @@ export function rutasPanel() {
     r.post('/cuarentena/categoria/reingestar', async (req, res) => {
         try {
             const r2 = await reingestarCategoria(req.body?.cat);
+            res.status(r2.ok ? 200 : 400).json(r2);
+        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+    });
+    r.post('/cuarentena/reingestar-seleccion', async (req, res) => {
+        try {
+            const r2 = await reingestarSeleccion(req.body?.ids);
             res.status(r2.ok ? 200 : 400).json(r2);
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });

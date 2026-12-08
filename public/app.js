@@ -806,6 +806,8 @@ async function loadCuar() {
       }),
     );
     sanSel = new Set([...sanSel].filter((id) => listosIds.has(id)));
+    const todosIds = new Set(cats.flatMap((k) => c[k].map((d) => d.id)));
+    reSel = new Set([...reSel].filter((id) => todosIds.has(id)));
     $('#cuarCount').textContent = cats.reduce((s, k) => s + c[k].length, 0) + ' depósito(s)';
     $('#cuarBody').innerHTML = cats.length
       ? cats
@@ -833,9 +835,12 @@ async function loadCuar() {
             !dup && FUENTES.length
               ? `<div class="buscar">🔎 copia: ${FUENTES.map((f) => `<a href="${esc(f.url.replace('{q}', encodeURIComponent(q)))}" target="_blank" rel="noopener">${esc(f.nombre)}</a>`).join(' · ')}</div>`
               : '';
+          // Casilla: en ilegibles «listos» selecciona para Procesar; en el resto, para «Reingestar selección».
           const chk = d.listo
             ? `<input type="checkbox" class="admin-only" data-sel="${esc(d.id)}" ${sanSel.has(d.id) ? 'checked' : ''}>`
-            : '';
+            : cat !== 'ilegibles'
+              ? `<input type="checkbox" class="admin-only" data-rsel="${esc(d.id)}" ${reSel.has(d.id) ? 'checked' : ''} title="Seleccionar para reingestar">`
+              : '';
           // INFORME de una reparación (qpdf). NUNCA se dice «reparado» a secas: se enseñan las páginas y el
           // porcentaje recuperados y, si hay sospecha de mutilación, un aviso ROJO. Es justo lo que evita la
           // falsa seguridad de creer que tienes un libro entero cuando solo se salvaron unas páginas.
@@ -859,7 +864,7 @@ async function loadCuar() {
                 + ` <button class="btn admin-only" data-undo="${esc(d.id)}" title="Descartar ESTE candidato y quedarte con el fichero ORIGINAL en Cuarentena (no borra el depósito)">↩ Descartar ${d.reparado ? 'reparación' : 'copia'}</button>`
               : `<button class="btn admin-only" data-rep="${esc(d.id)}" title="Subir una copia sana (queda lista para procesar)">⤓ Reemplazar</button>`
                 + (cat === 'ilegibles' && esPdf ? ` <button class="btn admin-only" data-fix="${esc(d.id)}" title="Intentar REPARAR el PDF roto (reconstruye su índice interno). No cataloga nada: podrás inspeccionar el resultado y decidir">🔧 Reparar</button>` : '')
-                + (cat === 'ilegibles' ? '' : ` <button class="btn admin-only" data-re="${esc(d.id)}">↻ Reingestar</button>`);
+                + (cat === 'ilegibles' ? '' : ` <button class="btn admin-only" data-re="${esc(d.id)}" data-pistas="1" data-tit="${esc(d.titulo || d.archivos[0] || d.nombre || '')}" title="Devolverlo a su carpeta del Inbox, con pistas opcionales (ISBN, título, autor)">↻ Reingestar</button>`);
           acc += ` <button class="btn bad admin-only" data-desc="${esc(d.id)}" data-tit="${esc(d.titulo || d.archivos[0] || d.nombre || '')}" title="Descartar: carpeta completa → Papelera, fuera de Cuarentena">🗑</button>`;
           return `<tr${d.listo ? ' style="background:rgba(40,217,168,.05)"' : ''}>
         <td style="width:24px">${chk}</td>
@@ -887,11 +892,17 @@ async function loadCuar() {
     $$('#cuarBody [data-re]').forEach(
       (b) =>
         (b.onclick = async () => {
+          // Fuera de duplicados se ofrecen PISTAS (ISBN, título, autor) para un libro que la ingesta no supo identificar.
+          let pistas = null;
+          if (b.dataset.pistas) {
+            pistas = await modalPistasReingesta(b.dataset.tit);
+            if (pistas === null) return; // cancelado
+          }
           b.disabled = true;
           try {
             const r = await api('/cuarentena/reingestar', {
               method: 'POST',
-              body: JSON.stringify({ id: b.dataset.re }),
+              body: JSON.stringify({ id: b.dataset.re, pistas }),
             });
             if (r.ok) {
               toast(`Reingestados ${r.movidos}/${r.total} → Inbox`);
@@ -1032,6 +1043,14 @@ async function loadCuar() {
       };
     });
     actualizarBotonLote();
+    $$('#cuarBody [data-rsel]').forEach(
+      (c) =>
+        (c.onchange = () => {
+          c.checked ? reSel.add(c.dataset.rsel) : reSel.delete(c.dataset.rsel);
+          actualizarBotonReSel();
+        }),
+    );
+    actualizarBotonReSel();
     $$('#cuarBody [data-reingcat]').forEach(
       (b) =>
         (b.onclick = async (ev) => {
@@ -1081,6 +1100,68 @@ async function loadCuar() {
   } catch (e) {
     toast(e.message, 'bad');
   }
+}
+// Selección para «↩ Reingestar selección» (depósitos que no son ilegibles).
+let reSel = new Set();
+function actualizarBotonReSel() {
+  const boton = $('#reSelBtn');
+  if (!boton) return;
+  boton.style.display = reSel.size ? 'inline-flex' : 'none';
+  boton.textContent = `↩ Reingestar selección (${reSel.size})`;
+}
+$('#reSelBtn').onclick = async () => {
+  if (!reSel.size) return;
+  if (!confirm(`Devuelve ${reSel.size} depósito(s) a la carpeta del Inbox de la que salieron para catalogarlos de nuevo. ¿Seguir?`)) return;
+  const b = $('#reSelBtn');
+  b.disabled = true;
+  try {
+    const r = await api('/cuarentena/reingestar-seleccion', { method: 'POST', body: JSON.stringify({ ids: [...reSel] }) });
+    if (!r.ok) {
+      toast(r.motivo || 'no se pudo iniciar', 'warn');
+      return;
+    }
+    toast(`Reingestando ${r.total} depósito(s) en segundo plano…`);
+    reSel.clear();
+    seguirReingestaCategoria(b);
+  } catch (e) {
+    toast(e.message, 'bad');
+  } finally {
+    b.disabled = false;
+  }
+};
+// Modal de PISTAS para reingestar un depósito: ISBN, título y autor(es), todos opcionales. Devuelve
+// { isbn, titulo, autores } (vacío = sin pistas) o null si se cancela. El servidor valida el ISBN.
+function modalPistasReingesta(titulo) {
+  return new Promise((resolver) => {
+    $('#cmpModal').innerHTML = `<div class="box card" style="max-width:460px">
+    <h3 style="margin-top:0">↻ Reingestar</h3>
+    <div class="muted" style="margin:-4px 0 12px">${esc(titulo || '')}</div>
+    <div class="muted" style="font-size:12px;margin-bottom:10px">Vuelve a su carpeta del Inbox. Si sabes qué libro es, da una pista (todas opcionales): con el <b>ISBN</b> basta para que la ingesta lo identifique; título y autor se imponen tal cual.</div>
+    <label>ISBN</label><input id="piIsbn" inputmode="numeric" placeholder="978…">
+    <label style="margin-top:8px">Título</label><input id="piTit">
+    <label style="margin-top:8px">Autor(es) <span class="muted" style="font-size:11px">— varios separados por «;»</span></label><input id="piAut" placeholder="Hillier, Frederick S.; Lieberman, Gerald J.">
+    <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:14px">
+      <button class="btn" id="piCancel">Cancelar</button><button class="btn pri" id="piOk">↻ Reingestar</button>
+    </div></div>`;
+    $('#cmpScrim').style.display = 'block';
+    $('#cmpModal').style.display = 'grid';
+    setTimeout(() => $('#piIsbn').focus(), 30);
+    const cerrarCon = (valor) => {
+      $('#cmpModal').onkeydown = null;
+      cerrarCmp();
+      resolver(valor);
+    };
+    $('#piCancel').onclick = () => cerrarCon(null);
+    $('#cmpScrim').onclick = () => cerrarCon(null);
+    $('#piOk').onclick = () =>
+      cerrarCon({ isbn: $('#piIsbn').value.trim(), titulo: $('#piTit').value.trim(), autores: $('#piAut').value.trim() });
+    $('#cmpModal').onkeydown = (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        $('#piOk').click();
+      } else if (ev.key === 'Escape') cerrarCon(null);
+    };
+  });
 }
 // Progreso de «Reingestar todos» en el propio botón; al terminar, recarga la Cuarentena.
 function seguirReingestaCategoria(boton) {

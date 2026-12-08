@@ -1656,6 +1656,12 @@ de ficheros clasificado por CDU.
       CARPETA DEL INBOX de la que salió (según su estado.json; si no consta, a la raíz) para que conserve el
       contexto (serie, colección, materia); nunca pisa un fichero (nombre libre «x (2)»). El botón muestra el
       avance y no se puede lanzar dos veces a la vez. Lo que vuelva a fallar regresa a Cuarentena.
+      · SELECCIÓN: cada depósito (salvo ilegibles) tiene su casilla; «↩ Reingestar selección (N)» en la cabecera
+        de la página hace lo mismo solo con los marcados.
+      · PISTAS: «↻ Reingestar» de un depósito abre un formulario con ISBN, título y autor(es) (todos opcionales;
+        varios autores separados por «;»). Viajan como «<fichero>.meta.json» junto al fichero devuelto, el
+        override que la ingesta ya obedece: con un ISBN válido la ingesta pivota por él y resuelve el resto; título
+        y autor se imponen tal cual. Un ISBN con dígitos imposibles se rechaza antes de mover nada.
       · EDITORIAL LEÍDA POR LA VISIÓN EN LA CUBIERTA DE UN MAQUETADOR: en los ficheros de ePubLibre la cubierta lleva
         SU logotipo; la visión lo leía como «se», «Se», «ge», «9e» (281 libros) o como «Seix Barral» (208 sin serlo) y
         esa «editorial» sustituía a «ePubLibre» como «la real». Ahora `proveedor-metadatos` no toma de la visión un

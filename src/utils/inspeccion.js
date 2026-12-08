@@ -5,6 +5,7 @@ import { conectarDB } from '../database.js';
 import { reciclar, reciclarCarpeta } from './papelera.js';
 import { retirarCarpeta } from './borrado-seguro.js';
 import { destinoLibre } from './mover-arbol.js';
+import { validarISBN } from './identificadores.js';
 
 /**
  * Utilidades de INSPECCIÓN para el panel de control: tamaño/contenido de la Papelera, listado y
@@ -293,14 +294,33 @@ function carpetaOriginalEnInbox(estado, nombre) {
  * `aSuSitio`: a la carpeta del Inbox de la que salió (si consta en su `estado.json`); si no, a la raíz.
  * Nunca pisa un fichero que ya esté en el destino (toma un nombre libre «x (2).ext»).
  */
-export async function reingestarCuarentena(idRel, { aSuSitio = false } = {}) {
+export async function reingestarCuarentena(idRel, { aSuSitio = false, pistas = null } = {}) {
+    // PISTAS del usuario (ISBN, título, autor): viajan como «<fichero>.meta.json» junto al fichero devuelto,
+    // el override que la ingesta ya obedece (orquestador·leerOverride). Con un ISBN válido la ingesta pivota
+    // por él (Fichero → APIs) y resuelve el resto; título y autor se imponen tal cual.
+    const override = {};
+    if (pistas) {
+        const isbnTexto = String(pistas.isbn || '').trim();
+        if (isbnTexto) {
+            const isbn = validarISBN(isbnTexto);
+            if (!isbn) return { ok: false, motivo: `el ISBN «${isbnTexto}» no es válido (revisa los dígitos)` };
+            override.isbn = isbn;
+        }
+        const titulo = String(pistas.titulo || '').trim();
+        if (titulo) override.titulo = titulo;
+        // Varios autores separados por «;» (la coma es parte de «Apellido, Nombre»).
+        const autores = String(pistas.autores || '').split(';').map((a) => a.trim()).filter(Boolean);
+        if (autores.length) override.autores = autores;
+    }
+    const conPistas = Object.keys(override).length > 0;
     const partes = String(idRel || '').split('/').map(s => path.basename(s)).filter(Boolean);
     if (partes.length < 2) return { ok: false, motivo: 'identificador de depósito inválido' };
     const depDir = path.join(DIR_CUARENTENA, ...partes);
     let ents; try { ents = await fs.readdir(depDir, { withFileTypes: true }); } catch { return { ok: false, motivo: 'depósito no encontrado' }; }
     // Solo ficheros NO vacíos: reingestar un fantasma de 0 bytes lo devolvería tal cual a
     // Cuarentena/ilegibles (trabajo de Sísifo). Un fichero ilegible se arregla con «Reemplazar».
-    const candidatos = ents.filter(e => e.isFile() && e.name !== 'estado.json');
+    // Un .meta.json que ya traiga el depósito NO es un documento: se fusiona con las pistas más abajo.
+    const candidatos = ents.filter(e => e.isFile() && e.name !== 'estado.json' && !/\.meta\.json$/i.test(e.name));
     const archivos = [];
     for (const a of candidatos) {
         try { if ((await fs.stat(path.join(depDir, a.name))).size > 0) archivos.push(a); } catch { /* ignora */ }
@@ -315,7 +335,14 @@ export async function reingestarCuarentena(idRel, { aSuSitio = false } = {}) {
         try {
             const dirDestino = (aSuSitio && carpetaOriginalEnInbox(estado, a.name)) || DIR_INBOX;
             await fs.mkdir(dirDestino, { recursive: true });
-            await fs.copyFile(path.join(depDir, a.name), await destinoLibre(path.join(dirDestino, a.name)));
+            const destino = await destinoLibre(path.join(dirDestino, a.name));
+            // El override va ANTES que el documento: el vigilante no debe ver el fichero sin sus pistas.
+            let previo = null;
+            try { previo = JSON.parse(await fs.readFile(path.join(depDir, a.name + '.meta.json'), 'utf8')); } catch { /* no hay */ }
+            if (conPistas || previo) {
+                await fs.writeFile(destino + '.meta.json', JSON.stringify({ ...(previo || {}), ...override }, null, 2));
+            }
+            await fs.copyFile(path.join(depDir, a.name), destino);
             movidos++;
         } catch { /* sigue */ }
     }
@@ -380,40 +407,59 @@ export function estadoReingestaCategoria() {
     return reingestaCategoria ? { ...reingestaCategoria, enCurso: !reingestaCategoria.fin } : { enCurso: false };
 }
 
-export async function reingestarCategoria(cat) {
-    const c = path.basename(String(cat || ''));
-    if (!c) return { ok: false, motivo: 'categoría inválida' };
-    if (c === 'ilegibles') return { ok: false, motivo: 'los ilegibles no se reingestan: necesitan una copia sana («Reemplazar»)' };
+/**
+ * Lanza en SEGUNDO PLANO la reingesta de una lista de depósitos («cat/nombre»), cada uno a su carpeta del Inbox.
+ * Compartido por «Reingestar todos» (una categoría) y «Reingestar selección». Una sola a la vez.
+ * @param ids      depósitos «categoria/nombre»
+ * @param etiqueta lo que se ve en el panel y el log («otros», «selección»)
+ * @param alFinal  tarea opcional al terminar (p. ej. retirar la carpeta de la categoría si quedó vacía)
+ */
+function lanzarReingesta(ids, etiqueta, alFinal = null) {
     if (reingestaCategoria && !reingestaCategoria.fin) {
         return { ok: false, motivo: `ya hay una reingesta en curso («${reingestaCategoria.categoria}», ${reingestaCategoria.hechos}/${reingestaCategoria.total})` };
     }
-    const catDir = path.join(DIR_CUARENTENA, c);
-    let deps;
-    try { deps = (await fs.readdir(catDir, { withFileTypes: true })).filter((e) => e.isDirectory()); }
-    catch { return { ok: false, motivo: 'categoría no encontrada' }; }
-
-    const estado = { categoria: c, total: deps.length, hechos: 0, ficheros: 0, fallos: 0, inicio: Date.now() };
+    const estado = { categoria: etiqueta, total: ids.length, hechos: 0, ficheros: 0, fallos: 0, inicio: Date.now() };
     reingestaCategoria = estado;
-    console.log(`  ↩️  Cuarentena/${c}: reingestando ${deps.length} depósito(s) a su carpeta del Inbox…`);
-    // Segundo plano: la petición responde ya; el panel consulta el progreso.
+    console.log(`  ↩️  Cuarentena (${etiqueta}): reingestando ${ids.length} depósito(s) a su carpeta del Inbox…`);
+    // La petición responde ya; el panel consulta el progreso.
     (async () => {
-        for (const d of deps) {
+        for (const id of ids) {
             try {
-                const r = await reingestarCuarentena(`${c}/${d.name}`, { aSuSitio: true });
+                const r = await reingestarCuarentena(id, { aSuSitio: true });
                 if (r.ok) estado.ficheros += r.movidos || 0; else estado.fallos++;
             } catch { estado.fallos++; }
             estado.hechos++;
             if (estado.hechos % 25 === 0 || estado.hechos === estado.total) {
                 const seg = (Date.now() - estado.inicio) / 1000;
                 const falta = Math.round((seg / estado.hechos) * (estado.total - estado.hechos));
-                console.log(`  ↩️  Cuarentena/${c}: ${estado.hechos}/${estado.total} · ${estado.ficheros} fichero(s) al Inbox · ${estado.fallos} fallo(s) · faltan ~${falta}s`);
+                console.log(`  ↩️  Cuarentena (${etiqueta}): ${estado.hechos}/${estado.total} · ${estado.ficheros} fichero(s) al Inbox · ${estado.fallos} fallo(s) · faltan ~${falta}s`);
             }
         }
         estado.fin = Date.now();
-        await retirarCarpeta(catDir, `cuarentena-categoria-${c}`).catch(() => {}); // solo si quedó vacía
-        console.log(`  ✅ Cuarentena/${c}: reingesta terminada — ${estado.ficheros} fichero(s) devueltos al Inbox, ${estado.fallos} depósito(s) con fallo (siguen en Cuarentena).`);
+        if (alFinal) await alFinal().catch(() => {});
+        console.log(`  ✅ Cuarentena (${etiqueta}): reingesta terminada — ${estado.ficheros} fichero(s) devueltos al Inbox, ${estado.fallos} depósito(s) con fallo (siguen en Cuarentena).`);
     })();
-    return { ok: true, categoria: c, total: deps.length };
+    return { ok: true, categoria: etiqueta, total: ids.length };
+}
+
+export async function reingestarCategoria(cat) {
+    const c = path.basename(String(cat || ''));
+    if (!c) return { ok: false, motivo: 'categoría inválida' };
+    if (c === 'ilegibles') return { ok: false, motivo: 'los ilegibles no se reingestan: necesitan una copia sana («Reemplazar»)' };
+    const catDir = path.join(DIR_CUARENTENA, c);
+    let deps;
+    try { deps = (await fs.readdir(catDir, { withFileTypes: true })).filter((e) => e.isDirectory()); }
+    catch { return { ok: false, motivo: 'categoría no encontrada' }; }
+    // Al terminar, la carpeta de la categoría se retira solo si quedó vacía.
+    return lanzarReingesta(deps.map((d) => `${c}/${d.name}`), c, () => retirarCarpeta(catDir, `cuarentena-categoria-${c}`));
+}
+
+/** Reingesta una SELECCIÓN de depósitos (ids «categoria/nombre» del panel). Los ilegibles se saltan. */
+export async function reingestarSeleccion(ids) {
+    const validos = [...new Set((Array.isArray(ids) ? ids : []).map(String))]
+        .filter((id) => id.split('/').filter(Boolean).length >= 2 && !id.startsWith('ilegibles/'));
+    if (!validos.length) return { ok: false, motivo: 'ningún depósito reingestable en la selección (los ilegibles necesitan una copia sana)' };
+    return lanzarReingesta(validos, 'selección');
 }
 
 // ── Ingesta por día (para la gráfica del panel) ──────────────────────────────
