@@ -816,7 +816,13 @@ async function loadCuar() {
             const master = listas.length
               ? `<label class="masterchk admin-only" title="Seleccionar/quitar todas las listas"><input type="checkbox" data-selall="${esc(cat)}" ${listas.every((d) => sanSel.has(d.id)) ? 'checked' : ''}> todas</label>`
               : '';
-            const dcat = `<span style="margin-left:auto;display:flex;gap:8px">${dup ? `<button class="btn admin-only" id="reproAllDup">♻ Reprocesar todos</button>` : ''}<button class="btn bad admin-only" data-desccat="${esc(cat)}" title="Eliminar TODA la categoría → Papelera (pide contraseña)">🗑 categoría</button></span>`;
+            // «Reingestar todos»: cada depósito vuelve a su carpeta del Inbox. No para duplicados (tienen su
+            // propio «Reprocesar todos») ni para ilegibles (un fichero roto necesita una copia sana).
+            const reing =
+              !dup && cat !== 'ilegibles'
+                ? `<button class="btn admin-only" data-reingcat="${esc(cat)}" title="Devuelve todos los depósitos a la carpeta del Inbox de la que salieron para catalogarlos con la lógica actual">↩ Reingestar todos</button>`
+                : '';
+            const dcat = `<span style="margin-left:auto;display:flex;gap:8px">${dup ? `<button class="btn admin-only" id="reproAllDup">♻ Reprocesar todos</button>` : ''}${reing}<button class="btn bad admin-only" data-desccat="${esc(cat)}" title="Eliminar TODA la categoría → Papelera (pide contraseña)">🗑 categoría</button></span>`;
             return `<div class="card" style="margin-bottom:14px">
       <h3 class="cuar-head${col ? ' col' : ''}" data-fold="${esc(cat)}"><span class="fold-tri">▾</span><span>${esc(cat)} · ${c[cat].length}</span>${cat === 'ilegibles' ? ` <span class="muted" style="font-weight:400;font-size:11px;text-transform:none;letter-spacing:0">· sube copia sana → «lista» → Procesar</span>` : ''}${master}${dcat}</h3>
       <div class="cuar-body"${col ? ' style="display:none"' : ''}>
@@ -1026,6 +1032,33 @@ async function loadCuar() {
       };
     });
     actualizarBotonLote();
+    $$('#cuarBody [data-reingcat]').forEach(
+      (b) =>
+        (b.onclick = async (ev) => {
+          ev.stopPropagation(); // el botón está en la cabecera plegable
+          const cat = b.dataset.reingcat;
+          if (
+            !confirm(
+              `Devuelve TODOS los depósitos de «${cat}» a la carpeta del Inbox de la que salieron, para catalogarlos con la lógica actual. Los que vuelvan a fallar regresarán a Cuarentena. ¿Seguir?`,
+            )
+          )
+            return;
+          b.disabled = true;
+          try {
+            const r = await api('/cuarentena/categoria/reingestar', { method: 'POST', body: JSON.stringify({ cat }) });
+            if (!r.ok) {
+              toast(r.motivo || 'no se pudo iniciar', 'warn');
+              b.disabled = false;
+              return;
+            }
+            toast(`Reingestando ${r.total} depósito(s) de «${cat}» en segundo plano…`);
+            seguirReingestaCategoria(b);
+          } catch (e) {
+            toast(e.message, 'bad');
+            b.disabled = false;
+          }
+        }),
+    );
     if ($('#reproAllDup'))
       $('#reproAllDup').onclick = async () => {
         if (
@@ -1048,6 +1081,23 @@ async function loadCuar() {
   } catch (e) {
     toast(e.message, 'bad');
   }
+}
+// Progreso de «Reingestar todos» en el propio botón; al terminar, recarga la Cuarentena.
+function seguirReingestaCategoria(boton) {
+  const t = setInterval(async () => {
+    try {
+      const s = await api('/cuarentena/categoria/reingestar/estado');
+      if (s.enCurso) {
+        if (boton && boton.isConnected) boton.textContent = `↩ ${s.hechos}/${s.total}…`;
+        return;
+      }
+      clearInterval(t);
+      toast(`Reingesta de «${s.categoria}» terminada: ${s.ficheros} fichero(s) al Inbox${s.fallos ? `, ${s.fallos} con fallo` : ''}.`);
+      loadCuar();
+    } catch {
+      clearInterval(t);
+    }
+  }, 3000);
 }
 $('#sanProcesar').onclick = () => procesarSaneados([...sanSel]);
 // Lanza el proceso por lotes (segundo plano) y sigue el progreso.

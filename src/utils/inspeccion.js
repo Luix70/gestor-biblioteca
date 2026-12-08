@@ -4,6 +4,7 @@ import { fileURLToPath } from 'url';
 import { conectarDB } from '../database.js';
 import { reciclar, reciclarCarpeta } from './papelera.js';
 import { retirarCarpeta } from './borrado-seguro.js';
+import { destinoLibre } from './mover-arbol.js';
 
 /**
  * Utilidades de INSPECCIÓN para el panel de control: tamaño/contenido de la Papelera, listado y
@@ -270,8 +271,29 @@ export async function listarCuarentena() {
     return categorias;
 }
 
-/** Devuelve los ficheros reales de un depósito al Inbox para re-catalogarlos, y retira el depósito. */
-export async function reingestarCuarentena(idRel) {
+/**
+ * Carpeta del Inbox donde estaba el fichero al llegar a Cuarentena, según su `estado.json`
+ * («/app/Inbox/Science/Computer/x.chm» → «<Inbox>/Science/Computer»). null si no consta o no era del Inbox.
+ * Volver a su sitio conserva el contexto de la carpeta (serie de comics, colección, materia) que en la raíz
+ * del Inbox se perdería.
+ */
+function carpetaOriginalEnInbox(estado, nombre) {
+    const rutas = Array.isArray(estado?.rutas_originales) ? estado.rutas_originales : [];
+    const ruta = rutas.find((r) => path.posix.basename(String(r)) === nombre) || rutas[0];
+    const m = String(ruta || '').replace(/\\/g, '/').match(/\/Inbox\/(.+)$/);
+    if (!m) return null;
+    const relDir = path.posix.dirname(m[1]);
+    // Nada de «..» ni rutas absolutas: siempre DENTRO del Inbox.
+    if (relDir === '.' || relDir.split('/').some((p) => p === '..' || p === '')) return null;
+    return path.join(DIR_INBOX, ...relDir.split('/'));
+}
+
+/**
+ * Devuelve los ficheros reales de un depósito al Inbox para re-catalogarlos, y retira el depósito.
+ * `aSuSitio`: a la carpeta del Inbox de la que salió (si consta en su `estado.json`); si no, a la raíz.
+ * Nunca pisa un fichero que ya esté en el destino (toma un nombre libre «x (2).ext»).
+ */
+export async function reingestarCuarentena(idRel, { aSuSitio = false } = {}) {
     const partes = String(idRel || '').split('/').map(s => path.basename(s)).filter(Boolean);
     if (partes.length < 2) return { ok: false, motivo: 'identificador de depósito inválido' };
     const depDir = path.join(DIR_CUARENTENA, ...partes);
@@ -284,10 +306,18 @@ export async function reingestarCuarentena(idRel) {
         try { if ((await fs.stat(path.join(depDir, a.name))).size > 0) archivos.push(a); } catch { /* ignora */ }
     }
     if (!archivos.length) return { ok: false, motivo: 'el depósito solo tiene ficheros vacíos (0 bytes): usa «Reemplazar» con una copia sana' };
-    await fs.mkdir(DIR_INBOX, { recursive: true });
+    let estado = null;
+    if (aSuSitio) {
+        try { estado = JSON.parse(await fs.readFile(path.join(depDir, 'estado.json'), 'utf8')); } catch { /* sin estado → raíz */ }
+    }
     let movidos = 0;
     for (const a of archivos) {
-        try { await fs.copyFile(path.join(depDir, a.name), path.join(DIR_INBOX, a.name)); movidos++; } catch { /* sigue */ }
+        try {
+            const dirDestino = (aSuSitio && carpetaOriginalEnInbox(estado, a.name)) || DIR_INBOX;
+            await fs.mkdir(dirDestino, { recursive: true });
+            await fs.copyFile(path.join(depDir, a.name), await destinoLibre(path.join(dirDestino, a.name)));
+            movidos++;
+        } catch { /* sigue */ }
     }
     if (movidos === archivos.length) await fs.rm(depDir, { recursive: true, force: true }).catch(() => {});
     return { ok: movidos > 0, movidos, total: archivos.length };
@@ -335,6 +365,55 @@ export async function reingestarTodosDuplicados() {
         depositos++; if (r.ok) movidos += r.movidos || 0;
     }
     return { ok: true, depositos, movidos };
+}
+
+/**
+ * Reingesta TODA una categoría de Cuarentena en SEGUNDO PLANO: cada depósito vuelve a la carpeta del Inbox de
+ * la que salió (`aSuSitio`) y la ingesta actual lo re-cataloga. Pensado para «otros» (508 rechazos de esquema de
+ * nov-dic, ya arreglados en el código) y «no-identificados». «ilegibles» no: un fichero roto se arregla con una
+ * copia sana, reingestarlo lo devolvería tal cual.
+ * Una sola a la vez: el 3-dic un descarte de categoría lanzado tres veces dejó tres copias de 7,5 GB en la Papelera.
+ */
+let reingestaCategoria = null;   // { categoria, total, hechos, ficheros, fallos, inicio, fin? }
+
+export function estadoReingestaCategoria() {
+    return reingestaCategoria ? { ...reingestaCategoria, enCurso: !reingestaCategoria.fin } : { enCurso: false };
+}
+
+export async function reingestarCategoria(cat) {
+    const c = path.basename(String(cat || ''));
+    if (!c) return { ok: false, motivo: 'categoría inválida' };
+    if (c === 'ilegibles') return { ok: false, motivo: 'los ilegibles no se reingestan: necesitan una copia sana («Reemplazar»)' };
+    if (reingestaCategoria && !reingestaCategoria.fin) {
+        return { ok: false, motivo: `ya hay una reingesta en curso («${reingestaCategoria.categoria}», ${reingestaCategoria.hechos}/${reingestaCategoria.total})` };
+    }
+    const catDir = path.join(DIR_CUARENTENA, c);
+    let deps;
+    try { deps = (await fs.readdir(catDir, { withFileTypes: true })).filter((e) => e.isDirectory()); }
+    catch { return { ok: false, motivo: 'categoría no encontrada' }; }
+
+    const estado = { categoria: c, total: deps.length, hechos: 0, ficheros: 0, fallos: 0, inicio: Date.now() };
+    reingestaCategoria = estado;
+    console.log(`  ↩️  Cuarentena/${c}: reingestando ${deps.length} depósito(s) a su carpeta del Inbox…`);
+    // Segundo plano: la petición responde ya; el panel consulta el progreso.
+    (async () => {
+        for (const d of deps) {
+            try {
+                const r = await reingestarCuarentena(`${c}/${d.name}`, { aSuSitio: true });
+                if (r.ok) estado.ficheros += r.movidos || 0; else estado.fallos++;
+            } catch { estado.fallos++; }
+            estado.hechos++;
+            if (estado.hechos % 25 === 0 || estado.hechos === estado.total) {
+                const seg = (Date.now() - estado.inicio) / 1000;
+                const falta = Math.round((seg / estado.hechos) * (estado.total - estado.hechos));
+                console.log(`  ↩️  Cuarentena/${c}: ${estado.hechos}/${estado.total} · ${estado.ficheros} fichero(s) al Inbox · ${estado.fallos} fallo(s) · faltan ~${falta}s`);
+            }
+        }
+        estado.fin = Date.now();
+        await retirarCarpeta(catDir, `cuarentena-categoria-${c}`).catch(() => {}); // solo si quedó vacía
+        console.log(`  ✅ Cuarentena/${c}: reingesta terminada — ${estado.ficheros} fichero(s) devueltos al Inbox, ${estado.fallos} depósito(s) con fallo (siguen en Cuarentena).`);
+    })();
+    return { ok: true, categoria: c, total: deps.length };
 }
 
 // ── Ingesta por día (para la gráfica del panel) ──────────────────────────────

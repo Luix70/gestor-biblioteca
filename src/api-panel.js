@@ -10,7 +10,7 @@ import { detectarPatron, extraerCamposPorPatron } from './utils/detector-patron.
 import { listarCampanas, guardarAjusteCampana, campanasEncendidas, fijarCampanasEncendidas } from './mantenimiento/campanas.js';
 import {
     infoPapelera, contenidoPapelera, vaciarPapelera, explorarPapelera, rutaFicheroPapelera,
-    listarCuarentena, reingestarCuarentena, descartarCuarentena, descartarCategoria, reingestarTodosDuplicados, ingestaPorDia,
+    listarCuarentena, reingestarCuarentena, descartarCuarentena, descartarCategoria, reingestarTodosDuplicados, reingestarCategoria, estadoReingestaCategoria, ingestaPorDia,
 } from './utils/inspeccion.js';
 import { restaurar, reciclar, reciclarCarpeta } from './utils/papelera.js';
 import { normalizarDOI } from './utils/buscador-crossref.js';
@@ -523,6 +523,15 @@ export function rutasPanel() {
             res.status(r2.ok ? 200 : 400).json(r2);
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
+    // Reingestar TODA una categoría (otros, no-identificados…) en segundo plano: cada depósito vuelve a la
+    // carpeta del Inbox de la que salió. Una a la vez. Body { cat }.
+    r.post('/cuarentena/categoria/reingestar', async (req, res) => {
+        try {
+            const r2 = await reingestarCategoria(req.body?.cat);
+            res.status(r2.ok ? 200 : 400).json(r2);
+        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+    });
+    r.get('/cuarentena/categoria/reingestar/estado', (req, res) => res.json(estadoReingestaCategoria()));
     // Reprocesar TODO Cuarentena/duplicados (vuelven al Inbox; la lógica actual los resuelve sola).
     r.post('/cuarentena/duplicados/reprocesar-todos', async (req, res) => {
         try { res.json(await reingestarTodosDuplicados()); }

@@ -1651,6 +1651,11 @@ de ficheros clasificado por CDU.
         acabaron en Cuarentena/otros el 5-dic: el título del nombre de fichero no se usaba, la puerta de
         `motor-catalogo` quitaba «none» por vacío y Mongo rechazaba la ficha sin título. Ahora toman el título del
         nombre de fichero; los que ya están en Cuarentena se arreglan con «Reingestar» tras desplegar.
+    · CUARENTENA → «↩ REINGESTAR TODOS» (8-dic): en la cabecera de cada categoría (salvo duplicados, que tienen su
+      «Reprocesar todos», e ilegibles, que necesitan una copia sana). Devuelve en segundo plano cada depósito a la
+      CARPETA DEL INBOX de la que salió (según su estado.json; si no consta, a la raíz) para que conserve el
+      contexto (serie, colección, materia); nunca pisa un fichero (nombre libre «x (2)»). El botón muestra el
+      avance y no se puede lanzar dos veces a la vez. Lo que vuelva a fallar regresa a Cuarentena.
       · EDITORIAL LEÍDA POR LA VISIÓN EN LA CUBIERTA DE UN MAQUETADOR: en los ficheros de ePubLibre la cubierta lleva
         SU logotipo; la visión lo leía como «se», «Se», «ge», «9e» (281 libros) o como «Seix Barral» (208 sin serlo) y
         esa «editorial» sustituía a «ePubLibre» como «la real». Ahora `proveedor-metadatos` no toma de la visión un
