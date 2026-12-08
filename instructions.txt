@@ -2876,6 +2876,9 @@ de ficheros clasificado por CDU.
       .odt, se convierte a PDF con LibreOffice y ese PDF es el libro (el Word va como material). Una carpeta que
       no se puede catalogar asi ya no se reintenta cada 10 s: se avisa una vez y espera a que la saques y la
       vuelvas a dejar.
+    · LIBRO + MATERIAL SIN PRINCIPAL NOMBRADO (8-dic): si la guia de la IA dice «libro + material» pero no nombra
+      cual es el libro, PreProceso ya no la retiene: basta con que haya un documento en la raiz, y la ingesta
+      toma el mayor (p. ej. el libro frente a su manual del profesor).
     · LIBROS EN CHM (5-nov): el lector lee las paginas en el orden del indice (portada y creditos primero), con el
       texto ya limpio de etiquetas, y saca el titulo del indice, no del primer tema («A», «Index», «Chapter 1»).
       De los CHM de Safari toma la ficha del propio libro (autor, editorial, ano, paginas e ISBN, que es PROPIO); de
