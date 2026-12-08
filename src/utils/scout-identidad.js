@@ -305,8 +305,16 @@ const palabrasDe = (s) => norm(s).replace(/[^a-z0-9]+/g, ' ').trim().split(' ').
  * mayoría de los ficheros empiezan por la misma palabra que es su nombre («Osez - Le Bondage», «Osez la fessée»).
  * Devuelve { nombre, por } o null.
  */
+// LOTES de descarga, no colecciones editoriales: «Computer Programming Internet Collection Part 1» (147 libros de
+// cien editoriales), «Mega Pack», «Bundle», «eBooks Collection». Su nombre dice «Collection» pero lo que agrupa es
+// el ripeador; como colección en el catálogo serían ruido (M:, 8-dic). Se reconocen por la numeración de la tanda
+// («Part 1», «Vol 3», «CD2»…) detrás de «Collection», o por las palabras de lote.
+const RE_LOTE_DESCARGA = /\b(collection|colecci[oó]n|pack|bundle)\b.*\b(part|parte|vol(ume)?|cd|dvd|disc|disco)\s*\d+\s*$|\b(mega\s*pack|megapack|bundle|ebooks?\s+collection|books\s+collection|torrent|aio|all\s+in\s+one)\b/i;
+export const esLoteDeDescarga = (nombre) => RE_LOTE_DESCARGA.test(String(nombre || '').replace(/[._]+/g, ' '));
+
 export function coleccionDeCarpeta(nombreCarpeta, nombres) {
   const original = String(nombreCarpeta || '');
+  if (esLoteDeDescarga(original)) return null;
   const dice = new RegExp(RE_PALABRA_COLECCION.source, 'i').test(original);
   const nombre = original.replace(/[._]+/g, ' ').replace(RE_PALABRA_COLECCION, ' ').replace(/\s{2,}/g, ' ')
     .replace(/^[\s\-–,;:]+|[\s\-–,;:]+$/g, '').trim();
@@ -318,6 +326,16 @@ export function coleccionDeCarpeta(nombreCarpeta, nombres) {
   if (!dice && !prefijados) return null;
   return { nombre: nombre.length <= 3 ? nombre : nombre[0].toUpperCase() + nombre.slice(1), por: dice ? 'nombre de la carpeta' : 'prefijo de los ficheros', conNombre };
 }
+
+// Principios de título GENÉRICOS: «Encyclopedia of …», «Introduction to …», «Handbook of …» empiezan cien libros
+// sin relación; 204 PDF de «Encyclopedias» con «Encyclopedia of» delante no son la colección «Encyclopedia of»
+// (M:, 8-dic). Una frase de PRINCIPIO hecha solo de estas palabras no es una serie.
+const PALABRAS_INICIO_GENERICO = new Set(['the', 'a', 'an', 'of', 'to', 'and', 'in', 'on', 'for', 'de', 'del', 'la', 'el', 'los', 'las', 'a',
+  'encyclopedia', 'encyclopaedia', 'enciclopedia', 'introduction', 'introduccion', 'handbook', 'manual', 'dictionary', 'diccionario',
+  'history', 'historia', 'guide', 'guia', 'principles', 'principios', 'fundamentals', 'fundamentos', 'elements', 'essentials',
+  'complete', 'companion', 'oxford', 'cambridge', 'art', 'science', 'theory', 'practical', 'modern', 'advanced', 'basic', 'beginning',
+  'learning', 'mastering', 'programming', 'study', 'studies', 'atlas', 'world', 'new', 'illustrated']);
+const esInicioGenerico = (frase) => frase.split(' ').every((w) => PALABRAS_INICIO_GENERICO.has(w));
 
 // Coletillas que repiten muchos ficheros sin ser una serie: edición, formato, ripeador…
 const RE_COLETILLA_NO_SERIE = /^(\d+(st|nd|rd|th)?\s+)?(ed|edition|edicion|ebook|e book|pdf|epub|mobi|retail|scan|ocr|true|vol|volume|tomo|by|www|com|org|net)\b|\b(edition|edicion|ebook|pdf|epub|retail|ocr|com|org|net)$/;
@@ -349,6 +367,7 @@ export function coleccionesEntreSueltos(nombres) {
   const validas = [...candidatas.entries()]
     .map(([clave, c]) => ({ ...c, frase: clave.split('|')[1] }))
     .filter((c) => c.ficheros.size >= 3 && c.frase.replace(/[^a-z]/g, '').length >= 8 && !RE_COLETILLA_NO_SERIE.test(c.frase))
+    .filter((c) => !(c.por === 'principio' && esInicioGenerico(c.frase)))
     // Una frase de PRINCIPIO que acaba antes de « - » es casi siempre un AUTOR («Stephen King - …»), no una serie.
     .filter((c) => c.por === 'final' || ![...c.ficheros].some((f) => new RegExp(`^${c.ejemplo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*[-–]`, 'i').test(sinExtension(f).replace(/[._]+/g, ' '))))
     .sort((a, b) => b.k - a.k || b.ficheros.size - a.ficheros.size);

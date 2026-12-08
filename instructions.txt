@@ -1669,6 +1669,15 @@ de ficheros clasificado por CDU.
       la editorial y el año solo si las páginas los imprimen, y el ISBN solo si aparece en ellas (Hillier casaba con
       la edición de 2014 siendo el PDF de 2004). Queda PENDIENTE para que se identifique la edición. Lo confirmado
       por el Fichero es un libro, no una revista (salvo ISSN).
+    · SCOUT, fallos vistos en M: (8-dic):
+      - EPISODIO TRAS EL AÑO: «BBC.Arena.2012.Dickens.on.Film.PDTV…» se quedaba sin certeza porque solo se buscaba
+        «BBC Arena» en IMDb. Ahora lo que va detrás del año («Dickens on Film») se prueba como episodio, y es SEGURO
+        si IMDb lo tiene como episodio de una serie cuyo nombre está delante del año (Arena, documental).
+      - LOTES DE DESCARGA: «Computer Programming Internet Collection Part 1» no es una colección editorial
+        (`scout-identidad·esLoteDeDescarga`: «Collection … Part N», mega pack, bundle…); va entero a PreProceso con
+        `perfil.sin_coleccion`.
+      - PRINCIPIOS GENÉRICOS: «Encyclopedia of …», «Introduction to …», «Handbook of …» no son una serie aunque los
+        repitan 200 ficheros; y una unidad de varias partes ya no hereda la guía de colección de una sola parte.
     · Un año PEGADO a otras cifras ya no es una fecha: «0961193810.pdf» (un ISBN mal escrito) se leía como octubre
       de 1938 y el libro entraba como revista.
       · EDITORIAL LEÍDA POR LA VISIÓN EN LA CUBIERTA DE UN MAQUETADOR: en los ficheros de ePubLibre la cubierta lleva

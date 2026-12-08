@@ -142,7 +142,21 @@ export function parsearNombreAudiovisual(nombre) {
   const calidad = resto.find((t) => /^(480|576|720|1080|2160)[pi]?$|^4k$/.test(t)) || null;
   const idiomas = [...new Set(resto.map((t) => IDIOMAS[t]).filter(Boolean))];
   const titulo = tokens.slice(0, fin).join(' ').replace(/\s+/g, ' ').trim();
-  return { titulo, anio, temporada, episodio, tres_d, calidad, idiomas, grupo };
+  // Lo que viene DETRÁS del año y antes de lo técnico: en «BBC.Arena.2012.Dickens.on.Film.PDTV.x264» es el título del
+  // EPISODIO («Dickens on Film») de la serie «Arena». Solo es un candidato: scout lo da por bueno si IMDb confirma que
+  // es un episodio de una serie cuyo nombre está delante del año (`scout·contrastarConImdb`).
+  let tras_anio = null;
+  const iAnio = anio ? tokens.findIndex((t, i) => i > 0 && Number(t) === anio) : -1;
+  if (iAnio >= 0 && iAnio === fin) {
+    const cola = [];
+    for (const t of tokens.slice(iAnio + 1)) {
+      const tl = t.toLowerCase();
+      if (TECNICOS.has(tl.replace(/\./g, '')) || RE_EPISODIO.test(tl) || /^(480|576|720|1080|2160)[pi]?$/.test(tl)) break;
+      cola.push(t);
+    }
+    if (cola.filter((t) => /\p{L}{2}/u.test(t)).length >= 2) tras_anio = cola.join(' ');
+  }
+  return { titulo, anio, temporada, episodio, tres_d, calidad, idiomas, grupo, tras_anio };
 }
 
 /** ¿Es un vídeo de muestra/tráiler que acompaña al de verdad? */
@@ -258,6 +272,7 @@ export function clasificarCarpetaVideo({ nombre, rutaRel = '', videos = [], otro
     if (p.tres_d || pc.tres_d) señales.push('3D estereoscópico');
     if (p.anio || pc.anio) señales.push(`año ${p.anio || pc.anio}`);
     return { tipo: esDoc ? 'documental' : 'pelicula', titulo: p.titulo || nombre, anio: p.anio || pc.anio || null,
+      tras_anio: p.tras_anio || undefined,
       tres_d: !!(p.tres_d || pc.tres_d), calidad: p.calidad || pc.calidad || null,
       idiomas: [...new Set([...(p.idiomas || []), ...(pc.idiomas || [])])],
       // Sin pista explícita, película/documental lo decide el cotejo con IMDb (fase 2).

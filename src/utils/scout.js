@@ -34,7 +34,7 @@ import { listarComprimido } from './extraer-archivo.js';
 import { moverArbol, destinoLibre, huella } from './mover-arbol.js';
 import { NOMBRE_GUIA, leerGuia } from './guia-ingesta.js';
 import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMuestra, agruparVideosSueltos, marcaFormacion } from './nombre-audiovisual.js';
-import { identificarAudiovisual, identificarPorId } from './buscador-imdb.js';
+import { identificarAudiovisual, identificarPorId, claveTitulo } from './buscador-imdb.js';
 import { idiomasDeVideos, idiomaDePista } from './pistas-video.js';
 import { musicaOAudiolibro, esLibretoDeDisco } from './musica-o-audiolibro.js';
 import { clasificarPorNombre, datosDelNombre } from './revista-por-nombre.js';
@@ -43,7 +43,7 @@ import { leerNota, RE_NOTA } from './nota-ripeo.js';
 import { tituloPorIniciales, leerCaratula } from './audio-identidad.js';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { tituloComunDeTomos, cotejarObraEnBiblioteca, identificarTirada, perfilDeTirada, coleccionDeCarpeta, coleccionesEntreSueltos, cotejarColeccionEnBiblioteca, materiaDeCarpeta, numerosAAMM, cabeceraEnTexto } from './scout-identidad.js';
+import { tituloComunDeTomos, cotejarObraEnBiblioteca, identificarTirada, perfilDeTirada, coleccionDeCarpeta, coleccionesEntreSueltos, esLoteDeDescarga, cotejarColeccionEnBiblioteca, materiaDeCarpeta, numerosAAMM, cabeceraEnTexto } from './scout-identidad.js';
 
 const execFileP = promisify(execFile);
 
@@ -872,6 +872,21 @@ function contrastarConImdb(tipoNombre, pesos, datos, indicios = [], rDado = null
   if (!TIPOS_CON_IMDB.has(tipoNombre) || (!datos?.titulo && !rDado)) return { pesos, datos, indicios };
   let r = rDado;
   if (!r) try { r = identificarAudiovisual(datos.titulo, { anio: datos.anio || null }); } catch { r = null; }
+  // EPISODIO con título tras el año («BBC.Arena.2012.Dickens.on.Film»): el título de delante («BBC Arena») no está en
+  // IMDb; lo de detrás sí, como episodio de «Arena». Se da por SEGURO solo si la serie de IMDb está en el nombre de
+  // delante del año — dos piezas independientes que casan.
+  const { tras_anio: trasAnio, ...datosSinCola } = datos || {};
+  datos = datosSinCola;
+  if ((!r || !r.seguro) && trasAnio) {
+    let re = null;
+    try { re = identificarAudiovisual(trasAnio, { anio: datos.anio || null }); } catch { re = null; }
+    const serie = re?.ficha?.serie ? claveTitulo(re.ficha.serie) : '';
+    // Palabras enteras: «arena» casa en «bbc arena», no en «arenas».
+    if (re && serie && ` ${claveTitulo(datos.titulo || '')} `.includes(` ${serie} `)) {
+      r = { ...re, seguro: true };
+      indicios = [...indicios, `episodio «${re.ficha.titulo}» de la serie «${re.ficha.serie}» (IMDb; la serie está en el nombre)`];
+    }
+  }
   if (!r) return { pesos, datos, indicios };
   const f = r.ficha;
   // corto/especial de IMDb se archivan como película (no hay categoría propia); el género Documentary ya los hizo documental.
@@ -1184,7 +1199,11 @@ function aplicarCerteza(acciones, raizNodo) {
     // La unidad ENTERA como su clase, con la mejor clasificación de sus partes como base.
     const mejor = miembros.slice().sort((x, y) => (y.cat.confianza || 0) - (x.cat.confianza || 0))[0];
     const variosDocs = TIPOS_BIBLIOTECA.has(dominante) && miembros.length > 1;
-    const guia = dominante === 'audiolibro' && miembros.length > 1 ? { accion: 'coleccion-audiolibros' } : mejor.cat.guia;
+    // La guía de UNA parte no se extiende a toda la unidad: «Encyclopedias» (93 partes) heredaba la colección que se
+    // había deducido para uno de sus grupos de ficheros. Con varias partes, solo si TODAS traen la misma guía.
+    const mismaGuia = miembros.every((a) => JSON.stringify(a.cat.guia || null) === JSON.stringify(mejor.cat.guia || null));
+    const guia = dominante === 'audiolibro' && miembros.length > 1 ? { accion: 'coleccion-audiolibros' }
+      : (!variosDocs || mismaGuia ? mejor.cat.guia : undefined);
     const via = TIPOS_BIBLIOTECA.has(dominante) ? (variosDocs ? 'preproceso' : mejor.cat.via) : null;
     const unida = {
       tipo: 'clasificar', ...base, motivo: `${dominante} (unidad entera: ${miembros.length} partes)`, n: grupo.length,
@@ -1474,8 +1493,14 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
       const motivo = conMaterial(n) ? `libro con material (${subs.length} subcarpeta(s): código, ejemplos…)`
         : subs.length ? `${lib} documento(s) en ${subs.length + 1} carpeta(s)` : `${lib} documento(s)`;
 
+      // Un LOTE de descarga («… Collection Part 1») no es una colección: la guía lo dice, para que la ingesta no
+      // convierta la carpeta en colección por tener muchos libros.
+      const lote = esLoteDeDescarga(n.nombre);
+      const cat = clasificacion(docum.pesos, {
+        indicios: lote ? ['lote de descarga (no es una colección editorial)', ...docum.indicios] : docum.indicios,
+        conclusion: motivo, via: 'preproceso' });
       clasificar({ abs: n.abs, rel: n.rel, motivo, n: lib, bytes: t.bytes, muestra: muestraNombres(n) },
-        clasificacion(docum.pesos, { indicios: docum.indicios, conclusion: motivo, via: 'preproceso' }));
+        lote ? { ...cat, guia: { perfil: { sin_coleccion: true } } } : cat);
       return;
     }
     // Demasiado grande (o la raíz): cada documento suelto, con sus acompañantes del mismo nombre (la portada «X.jpg»
@@ -1558,7 +1583,8 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
         : pistas.includes('documental') ? 'documental' : pistas.includes('tutorial') ? 'tutorial' : 'pelicula';
       const base = path.parse(v.n).name.toLowerCase();
       const acomp = n.ficheros.filter((f) => f.n !== v.n && path.parse(f.n).name.toLowerCase().startsWith(base)).map((f) => f.n);
-      const datosNombre = { titulo: p.titulo || v.n, anio: p.anio, tres_d: p.tres_d || undefined, calidad: p.calidad, idiomas: p.idiomas };
+      const datosNombre = { titulo: p.titulo || v.n, anio: p.anio, tres_d: p.tres_d || undefined, calidad: p.calidad, idiomas: p.idiomas,
+        tras_anio: p.tras_anio || undefined };
       const im = contrastarConImdb(tipo, pesosVideo({ tipo, calidad: p.calidad, confianza: pistas.length ? 'media' : 'baja' }), datosNombre,
         pistas.length ? pistas.map((x) => `pista «${x}» en el nombre`) : ['sin pistas en el nombre']);
       clasificar({ abs: n.abs, rel: n.rel, ficheros: [v.n, ...acomp], motivo: 'vídeo suelto', n: 1, bytes: v.b },
