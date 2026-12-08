@@ -835,12 +835,15 @@ const ultimaEjecucion = new Map(); // id → ms epoch de la última tanda (para 
 // ESPERA SIN IA. Una campaña con IA cuya tanda acaba sin ninguna IA disponible (todas las gratuitas en 429/503) no
 // debe repetir cada N minutos: medido del 20 al 22-oct, «Refinar CDU» avanzaba una o dos tandas hacia las 9:00
 // (cuando Google renueva la cuota gratis) y el resto del día repetía cada 16 min «40 procesados · 0 cambios»,
-// leyendo Atlas y ensuciando el log para nada. Ahora espera: 1 h, y el doble a cada fallo seguido (tope 8 h), pero
-// nunca más allá de la próxima renovación de la cuota diaria de Google. Una tanda con IA borra la espera.
-// En memoria: un reinicio del contenedor vuelve a intentarlo enseguida, que es lo prudente.
+// leyendo Atlas y ensuciando el log para nada. Ahora espera y, al acabar, PRUEBA CON UN LIBRO (la tanda se corta en
+// el primero que se queda sin IA): 30 min, el doble a cada fallo seguido, tope 2 h (config CAMPANAS_ESPERA_IA_*), y
+// nunca más allá de la próxima renovación de la cuota diaria de Google. Antes el tope era 8 h, pero cada proveedor
+// renueva a su hora (OpenRouter, z.ai, Mistral…) y la prueba cuesta un libro y unos 429 gratis (usuario, 8-dic:
+// «vamos haciendo pequeñas pruebas y en el momento en que alguno resetee su cuota, continuamos»).
+// Una tanda con IA borra la espera. En memoria: un reinicio del contenedor vuelve a intentarlo enseguida.
 const esperaIA = new Map();   // id → { hasta, fallos }
-const ESPERA_IA_BASE_MS = 60 * 60000;
-const ESPERA_IA_MAX_MS = 8 * 60 * 60000;
+const ESPERA_IA_BASE_MS = (Number(process.env.CAMPANAS_ESPERA_IA_MIN) || 30) * 60000;
+const ESPERA_IA_MAX_MS = (Number(process.env.CAMPANAS_ESPERA_IA_MAX_MIN) || 120) * 60000;
 function esperaSinIA(id) {
     const fallos = (esperaIA.get(id)?.fallos || 0) + 1;
     const backoff = Math.min(ESPERA_IA_BASE_MS * 2 ** (fallos - 1), ESPERA_IA_MAX_MS);

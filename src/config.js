@@ -97,6 +97,10 @@ export const AJUSTES = {
 
     // --- Campañas de fondo (backfill autorreparable al reposo; ajustables en el panel) ---
     CAMPANAS_PAUSA_MS: 700,          // ritmo entre elementos de una tanda de campaña (respeta a las APIs)
+    // Interruptor SIN IA de las campañas: una tanda que se queda sin ningún proveedor se corta en ese libro y la campaña
+    // espera; al acabar la espera prueba con UN libro. Espera de la 1.ª prueba y tope (se dobla a cada fallo seguido).
+    CAMPANAS_ESPERA_IA_MIN: 30,
+    CAMPANAS_ESPERA_IA_MAX_MIN: 120,
     DESC_LOTE_IA: 6,                 // descripciones CDU/Dewey/LCC por LLAMADA de IA (batch → menos coste/llamadas)
     DESC_PAUSA_MS: 400,              // ritmo entre códigos al describir
 

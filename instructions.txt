@@ -3691,6 +3691,10 @@ de ficheros clasificado por CDU.
       ninguno disponible), el libro no se da por hecho y la campaña espera (con espera creciente, como mucho hasta
       que se renueva la cuota). Solo se sella sin resultado un fallo propio del libro (p. ej. una imagen que ningún
       proveedor acepta). Antes, con todo en 429, «Completar a fondo» selló ~1.600 libros sin leer sus páginas.
+      INTERRUPTOR SIN IA: la tanda se corta en el primer libro que se queda sin respuesta (no se le dan más libros a
+      la IA) y la campaña queda «en pausa hasta…» (se ve en el panel). Al acabar la pausa prueba con UN libro: 30 min,
+      luego 60, como mucho 2 h (config CAMPANAS_ESPERA_IA_MIN / _MAX_MIN) y nunca más allá de la renovación de la
+      cuota de Google. En cuanto un proveedor responde, sigue a su ritmo normal.
       Campañas actuales:
         · 🤖 Refinar CDU (13-oct) — INACTIVA por defecto, IA «solo gratis» por defecto. Que ningún libro
           se quede con una CDU de 1-2 cifras («5», «51», «82») ni en 000 (eran 20.768 de 62.205). Vale una
