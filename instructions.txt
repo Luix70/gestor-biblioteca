@@ -1646,6 +1646,11 @@ de ficheros clasificado por CDU.
         «Adobe InDesign CC Classroom in a Book» (solo es la marca del productor con guion/versión: «Microsoft Word -
         doc1», «Adobe Acrobat Pro 10.1.8»). `tituloDeNombreDeLote`: último recurso para «<ISBN>.<Editorial>.
         <Título_con_guiones>.<Autor>.<fecha>» cuando ninguna autoridad tiene el ISBN (213 artefactos con ISBN en la base).
+      · «NONE» COMO TÍTULO O AUTOR (8-dic): «none», «null», «N/A»… son artefacto también como título
+        (`esTituloArtefacto`) y como autor (`esAutorArtefacto`). 46 clásicos en EPUB con `<dc:title>none</dc:title>`
+        acabaron en Cuarentena/otros el 5-dic: el título del nombre de fichero no se usaba, la puerta de
+        `motor-catalogo` quitaba «none» por vacío y Mongo rechazaba la ficha sin título. Ahora toman el título del
+        nombre de fichero; los que ya están en Cuarentena se arreglan con «Reingestar» tras desplegar.
       · EDITORIAL LEÍDA POR LA VISIÓN EN LA CUBIERTA DE UN MAQUETADOR: en los ficheros de ePubLibre la cubierta lleva
         SU logotipo; la visión lo leía como «se», «Se», «ge», «9e» (281 libros) o como «Seix Barral» (208 sin serlo) y
         esa «editorial» sustituía a «ePubLibre» como «la real». Ahora `proveedor-metadatos` no toma de la visión un

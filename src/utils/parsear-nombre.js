@@ -34,6 +34,10 @@ export function esTituloArtefacto(s) {
     // Marcadores de plantilla o de sección grabados como título (log del 30-sep: «Unknown», «Title», «test»,
     // «Frontmatter»): nadie titula así un libro, y si lo hiciera la autoridad devolvería ese mismo título.
     if (/^(unknown|title|titulo|título|test|front\s?matter|no\s+title|sin\s+nombre|subject)$/i.test(t)) return true;
+    // «No hay dato» escrito como texto («none», «null», «N/A»…). Una colección de 46 clásicos en EPUB (5-dic,
+    // «Bb_T-B_N») traía `<dc:title>none</dc:title>`: el título del nombre del fichero no llegaba a usarse,
+    // `motor-catalogo·sanearValoresDeTexto` quitaba luego «none» como vacío y Mongo rechazaba la ficha sin título.
+    if (/^(null|undefined|none|nan|n\/a|n\.a\.|-)$/i.test(t)) return true;
     // Marca de agua de una web de DESCARGAS de revistas grabada como título del PDF: un dominio suelto
     // («downmagaz.com») o sus lemas («Storemags - Free Magazines for all», «Fantamag.com & Storemags.com - Magazines
     // for all»). 5-oct: muchos números de «easy cook» y de «Popular Photography» se titulaban así.
@@ -165,6 +169,8 @@ export function esAutorArtefacto(s) {
     // Prefijo de campo del info-dict del PDF grabado como "autor": "Creator: …", "Producer: …", "Created by:".
     // Un autor real NO empieza así. Caso real: el campo /Creator del PDF acabó como autor «Creator:».
     if (/^\s*(?:creator|producer|created\s+by|application)\s*[:_]/i.test(t)) return true;
+    // «No hay dato» escrito como texto (`opf:file-as="none"` de un EPUB sin autor, 5-dic): no es una persona.
+    if (/^(null|undefined|none|nan|n\/a|n\.a\.|unknown|desconocido)$/i.test(t)) return true;
     if (/\b(typesett|typograph|composici[óo]n|compositor|dvips|distiller|quark|indesign|pdftex|latex|acrobat|ghostscript|framemaker|pscript\d?\.dll|datanumen|advanced\s+pdf\s+repair|pdfcreator|wkhtmltopdf|calibre|aspose|itext)\b/i.test(t)) return true;
     // Trozos del NOMBRE DE ARCHIVO que NO son un autor (nombres tipo "ISBN - {avaxhome.ws} - 2013-11-09"):
     if (/^[\d\W]+$/.test(t)) return true;                        // solo dígitos/puntuación: "2013", "11", "09", "-"
