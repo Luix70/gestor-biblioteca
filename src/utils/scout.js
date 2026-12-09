@@ -33,7 +33,7 @@ import { esLibroHtml } from './libro-html.js';
 import { listarComprimido } from './extraer-archivo.js';
 import { moverArbol, destinoLibre, huella } from './mover-arbol.js';
 import { NOMBRE_GUIA, leerGuia } from './guia-ingesta.js';
-import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMuestra, agruparVideosSueltos, marcaFormacion, materiaTecnica } from './nombre-audiovisual.js';
+import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMuestra, agruparVideosSueltos, marcaFormacion, materiaTecnica, variantesDeTitulo } from './nombre-audiovisual.js';
 import { identificarAudiovisual, identificarPorId, claveTitulo, tipoScoutDe } from './buscador-imdb.js';
 import { idiomasDeVideos, idiomaDePista, duracionDeVideo } from './pistas-video.js';
 import { musicaOAudiolibro, esLibretoDeDisco } from './musica-o-audiolibro.js';
@@ -996,6 +996,43 @@ function pesosVideo(c) {
  * Devuelve { pesos, datos, indicios } (los mismos si no hay nada que añadir).
  */
 const TIPOS_CON_IMDB = new Set(['pelicula', 'documental', 'serie']);
+
+/**
+ * IMDb por los TROZOS de un nombre (`nombre-audiovisual·variantesDeTitulo`). Un trozo suelto («Vampyr», «Heroes»)
+ * casa fácil con un homónimo, así que el acierto se acepta solo CORROBORADO por lo que NO es el trozo:
+ *   - un director de la ficha está en el resto del nombre («Vampyr» + «Dreyer»; «The Silent World» + «Cousteau»), o
+ *   - solo para el nombre ENTERO sin rótulos técnicos, con identificación segura: el año es el de la ficha (±1:
+ *     estreno y copia) o, sin año, el título tiene dos palabras o más.
+ * Entre homónimos dudosos, gana el único cuyo director está en el nombre. Medido 9-dic: «Heroes. Pau Freixas. 2011»
+ * casaba «The Heroes» (2008, serie) — ni año ni director → rechazado.
+ * @returns {{r:object, titulo:string, por:string}|null}
+ */
+function imdbPorVariantes(nombre, anioDatos) {
+  const apellidos = (ficha) => (ficha?.directores || []).map((d) => claveTitulo(d).split(' ').pop()).filter((x) => x && x.length >= 3);
+  for (const v of variantesDeTitulo(nombre)) {
+    const anio = v.anio || anioDatos;
+    let r = null;
+    try { r = identificarAudiovisual(v.titulo, { anio }); } catch { r = null; }
+    if (!r) continue;
+    const resto = ` ${v.resto} `;
+    const conDirector = (ficha) => apellidos(ficha).some((a) => resto.includes(` ${a} `));
+    const anioCasa = (ficha) => anio && ficha?.anio && Math.abs(ficha.anio - anio) <= 1;
+    // Entre homónimos, el que tiene a su director en el nombre (y, si hay año, ese año).
+    const porDirector = r.candidatos.filter((c) => conDirector(c) && (!anio || !c.anio || anioCasa(c)));
+    if (porDirector.length === 1) {
+      const ficha = porDirector[0];
+      return { r: { ...r, ficha, tipo: tipoScoutDe(ficha), documental: ficha.generos.includes('Documentary'), seguro: true },
+        titulo: v.titulo, por: `su director, ${ficha.directores.join(', ')}, está en el nombre` };
+    }
+    // Sin director, solo el nombre ENTERO (sin rótulos técnicos): un trozo corroborado solo por el año casaba mal
+    // — «Ten Days That Made the Queen (2006)» → «The Queen» (2006); «wild eye of the leopard (2010)» → el corto
+    // «The Leopard» (2010) — porque los títulos cortos tienen homónimos todos los años.
+    if (!r.seguro || !v.completo) continue;
+    if (anioCasa(r.ficha)) return { r, titulo: v.titulo, por: `año ${r.ficha.anio}` };
+    if (!anio && claveTitulo(v.titulo).split(' ').length >= 2) return { r, titulo: v.titulo, por: 'el nombre entero sin rótulos' };
+  }
+  return null;
+}
 // `rDado`: una identificación ya hecha (por el tt-id de la nota .nfo adjunta, `identificarPorId`).
 function contrastarConImdb(tipoNombre, pesos, datos, indicios = [], rDado = null) {
   if (!TIPOS_CON_IMDB.has(tipoNombre) || (!datos?.titulo && !rDado)) return { pesos, datos, indicios };
@@ -1004,7 +1041,7 @@ function contrastarConImdb(tipoNombre, pesos, datos, indicios = [], rDado = null
   // EPISODIO con título tras el año («BBC.Arena.2012.Dickens.on.Film»): el título de delante («BBC Arena») no está en
   // IMDb; lo de detrás sí, como episodio de «Arena». Se da por SEGURO solo si la serie de IMDb está en el nombre de
   // delante del año — dos piezas independientes que casan.
-  const { tras_anio: trasAnio, partes_titulo: partesTitulo, ...datosSinCola } = datos || {};
+  const { tras_anio: trasAnio, partes_titulo: partesTitulo, nombre_crudo: nombreCrudo, ...datosSinCola } = datos || {};
   datos = datosSinCola;
   // PROGRAMA DOBLE de un DVD («Doctor X_The Return of Doctor X»): el nombre entero no está en IMDb; cada título por
   // separado, sí. Basta con que uno sea seguro; la carpeta conserva los dos títulos (8-dic, «dr1.part01»).
@@ -1028,6 +1065,15 @@ function contrastarConImdb(tipoNombre, pesos, datos, indicios = [], rDado = null
     if (re && serie && ` ${claveTitulo(datos.titulo || '')} `.includes(` ${serie} `)) {
       r = { ...re, seguro: true };
       indicios = [...indicios, `episodio «${re.ficha.titulo}» de la serie «${re.ficha.serie}» (IMDb; la serie está en el nombre)`];
+    }
+  }
+  // VARIANTES DEL NOMBRE (9-dic): un nombre hecho a mano mezcla título, director, año y rótulos («Vampyr. Dreyer.
+  // Criterion», «Xavier Dolan - 2014 Mommy»). Cada trozo se busca aparte y el acierto se CORROBORA con lo que queda.
+  if (!r?.seguro && (nombreCrudo || datos.titulo)) {
+    const v = imdbPorVariantes(nombreCrudo || datos.titulo, datos.anio || null);
+    if (v) {
+      r = v.r;
+      indicios = [...indicios, `IMDb por un trozo del nombre: «${v.titulo}» (${v.por})`];
     }
   }
   if (!r) return { pesos, datos, indicios };
@@ -1227,9 +1273,18 @@ function certeza(a) {
     // Una serie probada por su estructura (SxxEyy, capítulos numerados con el mismo nombre). «El nombre de la carpeta
     // se repite en los vídeos» NO basta: «2001.A.Space.Odyssey.Bonus» son los extras de una película (lote 1, 7-dic).
     if (tipo === 'serie' && (c.indicios || []).some((x) => /SxxEyy|capítulos numerados/.test(x))) return { ok: true, por: 'episodios numerados' };
-    // UNA sola obra (un vídeo y sus satélites, sus partes o un DVD) es una película o un documental aunque IMDb no la
-    // conozca (usuario, 8-dic: «determinar entre ambos no debe ser tan difícil»): lo deciden las pistas y la duración.
+    // UNA sola obra (un vídeo y sus satélites, sus partes o un DVD) que IMDb no conoce: lo deciden las pistas y la
+    // duración (usuario, 8-dic) — pero solo hacia DOCUMENTAL. IMDb tiene casi todos los largometrajes, así que no estar
+    // en IMDb apunta a documental de televisión, curso o nombre críptico, no a película: el 9-dic, 176 de 203 unidades
+    // de _CINE habían entrado así y gran parte eran documentales y algún tutorial (usuario).
     if ((tipo === 'pelicula' || tipo === 'documental') && c.datos?.obra_unica) {
+      // Antes que nada, un curso: marca de formación («standard deviants», «TutsPlus», «NetTuts»…) → _TRAINING; una
+      // materia técnica sola («Acelerando After Effects.iso») no basta para decir curso, pero sí para no decir película.
+      const nombre = nombreDeAccion(a);
+      const marcaCurso = marcaFormacion(nombre, { conVideo: true });
+      if (marcaCurso) return { ok: true, por: `una sola obra, sin IMDb, con marca de formación «${marcaCurso}»`, adoptar: 'tutorial' };
+      const materia = materiaTecnica(nombre);
+      if (materia) return { ok: false, por: `sin identificar en IMDb y nombra «${materia}» (¿un curso?)` };
       const d = peliculaODocumental(a, pista);
       if (!d.tipo) return { ok: false, por: `sin identificar en IMDb: ${d.por}` };
       return { ok: true, por: `una sola obra, sin casar en IMDb: ${d.por}`, ...(d.tipo !== tipo ? { adoptar: d.tipo } : {}) };
@@ -1289,9 +1344,11 @@ function peliculaODocumental(a, pista) {
   // Un largometraje puede ser un documental de cine («Samsara», 102 min): si IMDb tiene un documental con ese
   // título, la duración no basta para decir película.
   if (min && (d.imdb_candidatos || []).some((x) => x.documental)) return { tipo: null, por: `dura ${min} min, pero IMDb tiene un documental con ese título` };
-  if (min) return es('pelicula', `dura ${min} min (largometraje)`);
   if (RE_RIPEO_TV.test(texto)) return es('documental', 'grabado de la televisión');
-  return { tipo: c.tipo, por: 'sin pistas de documental ni duración legible' };
+  // Un largometraje que IMDb no conoce no es, por durar 75 min o más, una película: puede ser un documental de cine,
+  // el DVD de un curso o una película con el nombre críptico («LitFoxs.1941.AH»). Se queda para mirarlo (9-dic).
+  if (min) return { tipo: null, por: `dura ${min} min, pero IMDb no la conoce (¿documental, curso, nombre críptico?)` };
+  return { tipo: null, por: 'sin pistas de documental ni duración legible' };
 }
 
 /** Una acción que se queda donde está, con el porqué y (si la había) la clasificación propuesta. */
@@ -1453,6 +1510,14 @@ function aplicarCerteza(acciones, raizNodo) {
     // La certeza de la unidad: la de su mejor parte (o la de la serie / IMDb que traiga).
     const v = certeza(unida);
     if (!v.ok) { resultado.push(quedarse(base, 'sin-certeza', `${dominante}: ${v.por}`, unida.cat)); continue; }
+    // La certeza puede cambiar la clase (película → documental «formato de televisión», → curso por su marca): se
+    // aplica como en las sueltas. Faltaba aquí: 3 documentales de 30-59 min fueron a _CINE (9-dic).
+    if (v.adoptar) {
+      unida.cat.tipo = v.adoptar;
+      unida.cat.via = TIPOS_BIBLIOTECA.has(v.adoptar) ? 'preproceso' : null;
+      unida.cat.conclusion = `${unida.cat.conclusion} → ${v.adoptar} (${v.por})`;
+      unida.motivo = `${v.adoptar} (unidad entera: ${miembros.length} partes)`;
+    }
     unida.cat.indicios.push(`✔ certeza: ${v.por}`);
     resultado.push(unida);
   }
@@ -1812,7 +1877,8 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
       const rango = `${g.numeros[0]}–${g.numeros[g.numeros.length - 1]}`;
       const indicios = [g.partes ? `${nombres.length} partes de una misma obra (${rango})` : `${nombres.length} capítulos numerados (${rango}) con el mismo nombre`,
         ...pistas.map((x) => `pista «${x}» en el nombre`)];
-      const datosNombre = { titulo, anio: p.anio, calidad: p.calidad, idiomas: p.idiomas, [g.partes ? 'partes' : 'capitulos']: g.numeros };
+      const datosNombre = { titulo, anio: p.anio, calidad: p.calidad, idiomas: p.idiomas, [g.partes ? 'partes' : 'capitulos']: g.numeros,
+        nombre_crudo: g.titulo };
       const im = contrastarConImdb(tipo, pesos, datosNombre, indicios);
       clasificar({ abs: n.abs, rel: n.rel, ficheros: [...nombres, ...acomp], motivo: g.partes ? 'obra en partes (sueltas)' : 'capítulos sueltos de una serie',
         n: nombres.length, bytes: g.miembros.reduce((s, v) => s + (v.b || 0), 0), muestra: nombres.slice(0, 4),
@@ -1829,7 +1895,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
       const acomp = n.ficheros.filter((f) => f.n !== v.n && path.parse(f.n).name.toLowerCase().startsWith(base)).map((f) => f.n);
       const datosNombre = { titulo: p.titulo || v.n, anio: p.anio, tres_d: p.tres_d || undefined, calidad: p.calidad, idiomas: p.idiomas,
         tras_anio: p.tras_anio || undefined, obra_unica: tipo === 'pelicula' || tipo === 'documental' || undefined,
-        parte: p.parte, partes: p.partes, cadena: p.cadena, partes_titulo: p.partes_titulo };
+        parte: p.parte, partes: p.partes, cadena: p.cadena, partes_titulo: p.partes_titulo, nombre_crudo: nombreVideo };
       const im = contrastarConImdb(tipo, pesosVideo({ tipo, calidad: p.calidad, confianza: pistas.length ? 'media' : 'baja' }), datosNombre,
         pistas.length ? pistas.map((x) => `pista «${x}» en el nombre`) : ['sin pistas en el nombre']);
       clasificar({ abs: n.abs, rel: n.rel, ficheros: [v.n, ...acomp], motivo: 'vídeo suelto', n: 1, bytes: v.b },
@@ -2118,7 +2184,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
       const academico = pistasDeClase(`${n.rel} ${todosVideos.map((v) => v.n).join(' ')}`).includes('aprendizaje');
       // …salvo que IMDb conozca la obra con seguridad: «Monsters University (2013)» es una película de Pixar, no
       // clases de una universidad (8-dic).
-      const im = contrastarConImdb(c.tipo, pesosVideo(c), datos, señales || []);
+      const im = contrastarConImdb(c.tipo, pesosVideo(c), { ...datos, nombre_crudo: path.basename(n.rel || n.abs) }, señales || []);
       if (academico && c.tipo !== 'serie' && !im.datos?.imdb) {
         clasificar({ abs: n.abs, rel: n.rel, motivo: 'clases grabadas (vídeo)', n: todosVideos.length, bytes: n.tot.bytes },
           clasificacion({ 'curso-video': 0.8, tutorial: 0.1, documental: 0.1 },

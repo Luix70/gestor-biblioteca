@@ -44,7 +44,9 @@ const IDIOMAS = {
 const TRES_D = new Set(['3d', 'sbs', 'hsbs', 'half-sbs', 'ou', 'hou', 'h-ou', 'tab']);
 
 // Pistas de CLASE (en el nombre del fichero, de la carpeta o de cualquier carpeta de la ruta).
-const RE_DOCUMENTAL = /\b(documentar(y|ies)|documental(es)?|docu|national\s*geographic|nat\s*geo|bbc\s*(earth|four|two|horizon)?|horizon|discovery(\s*channel)?|history\s*channel|pbs|nova|frontline|arte\s*tv|redes|cosmos|planet\s*earth|blue\s*planet|france\s*[2-5]|fr[2-5]|france\s*culture|arte|la\s*2|tve|rtve|canal\s*historia|odisea|tntrip|tvrip|dvbrip|satrip|emission|[ée]mission|reportaje|reportage|\d{1,2}\s?of\s?\d{1,2}|\d{1,2}l\d{1,2})\b/i;   // «1of2»: partes de un documental de TV (FDR.A.Presidency.Revealed.2005.1of2)
+const RE_DOCUMENTAL = /\b(documentar(y|ies)|documental(es)?|docu|national\s*geographic|nat\s*geo|bbc\s*(earth|four|two|horizon)?|horizon|discovery(\s*channel)?|history\s*channel|pbs|nova|frontline|arte\s*tv|redes|cosmos|planet\s*earth|blue\s*planet|france\s*[2-5]|fr[2-5]|france\s*culture|arte|la\s*2|tve|rtve|canal\s*historia|odisea|tntrip|tvrip|dvbrip|satrip|emission|[ée]mission|reportaje|reportage|\d{1,2}\s?of\s?\d{1,2}|\d{1,2}l\d{1,2}|hisch|amer\s*exper|american\s*experience|american\s*masters|storyville|true\s*stories|thalass?a|sky\s*at\s*night|timewatch|time\s*team|dispatches|panorama|independent\s*lens|secrets\s*of\s*the\s*dead|wide\s*angle|secret\s*history|bbc\s*arena|history\s*channel|the\s*history\s*of|science\s*channel|military\s*channel)\b|(?:^|[^a-z])pbs(?=[a-z])/i;   // «1of2»: partes de un documental de TV (FDR.A.Presidency.Revealed.2005.1of2)
+// (9-dic: programas y cadenas de documentales que fueron a _CINE: «HisCh» = History Channel, «Amer. Exper.» = American
+// Experience, Storyville, True Stories, Thalassa, The Sky at Night; «pbsanseladams» = PBS pegado al título.)
 // (Un ripeo de la TELEVISIÓN — «TNTrip», «TVRip», «Fr5» = France 5, Arte, La 2 — es casi siempre un documental o un
 // reportaje: «Empreintes - Claude Chabrol (TNTrip.Fr5.25-11-2007).avi». Las películas se ripean de DVD/BD/web.)
 /**
@@ -53,7 +55,9 @@ const RE_DOCUMENTAL = /\b(documentar(y|ies)|documental(es)?|docu|national\s*geog
  * el curso traiga un autorun, un start_here.exe o el instalador de QuickTime (DigitalTutors fue a _SOFTWARE).
  * Sin \b al final para casar pegadas al título («DigitalTutors-Stereoscopic…», «Lynda.com», «lynda_com_»).
  */
-export const RE_MARCA_FORMACION = /(?:^|[^a-z])(digital[\s._-]*tutors|lynda(?:[\s._-]*com)?|pluralsight|udemy|coursera|skillshare|domestika|video2brain|infinite[\s._-]*skills|cbt[\s._-]*nuggets|linkedin[\s._-]*learning|livelessons|total[\s._-]*training|train[\s._-]*simple|gnomon(?:[\s._-]*workshop)?|cgworkshops?|fxphd|the[\s._-]*great[\s._-]*courses|teaching[\s._-]*company|vtc(?:[\s._-]*com)?|kelbyone|kelby[\s._-]*training|creativelive|masterclass|3dmotive|cmivfx|eat3d|digital[\s._-]*classroom|learnable|treehouse|egghead|frontend[\s._-]*masters|packt[\s._-]*video|oreilly[\s._-]*video|tuts[\s._-]*\+|tutsplus|helloluxx|greyscalegorilla|educator[\s._-]*com|math[\s._-]*tutor[\s._-]*dvd|elearning)/i;
+export const RE_MARCA_FORMACION = /(?:^|[^a-z])(digital[\s._-]*tutors|lynda(?:[\s._-]*com)?|pluralsight|udemy|coursera|skillshare|domestika|video2brain|infinite[\s._-]*skills|cbt[\s._-]*nuggets|linkedin[\s._-]*learning|livelessons|total[\s._-]*training|train[\s._-]*simple|gnomon(?:[\s._-]*workshop)?|cgworkshops?|fxphd|the[\s._-]*great[\s._-]*courses|teaching[\s._-]*company|vtc(?:[\s._-]*com)?|kelbyone|kelby[\s._-]*training|creativelive|masterclass|3dmotive|cmivfx|eat3d|digital[\s._-]*classroom|learnable|treehouse|egghead|frontend[\s._-]*masters|packt[\s._-]*video|oreilly[\s._-]*video|tuts[\s._-]*\+|tutsplus|helloluxx|greyscalegorilla|educator[\s._-]*com|math[\s._-]*tutor[\s._-]*dvd|elearning|standard[\s._-]*deviants|net[\s._-]*tuts|joes[\s._-]*2[\s._-]*pros?)/i;
+// (9-dic: «standard deviants writing», «NetTuts-combing_css3_and_html5_techniques.7z», «JOES2PROSQL_Vol_4» fueron a
+// _CINE como «una sola obra»; Standard Deviants, NetTuts y Joes 2 Pros solo publican cursos — usuario.)
 
 /**
  * Nombre ABREVIADO de Lynda: «Lc» + mayúscula pegada («LcHTML5GiD», «LcCodeClinicCSharp201411»,
@@ -220,6 +224,74 @@ export function parsearNombreAudiovisual(nombre) {
   }
   return { titulo, anio, temporada, episodio, tres_d, calidad, idiomas, grupo, tras_anio,
     ...(parte != null ? { parte, partes } : {}), ...(cadena ? { cadena } : {}), ...(partes_titulo ? { partes_titulo } : {}) };
+}
+
+/**
+ * VARIANTES DE TÍTULO de un nombre que el análisis de release no deja casar en IMDb (9-dic: 176 de 203 unidades de
+ * _CINE se decidieron sin IMDb, y entre ellas películas tan conocidas como «Vampyr. Dreyer. Criterion», «Xavier Dolan
+ * - 2014 Mommy», «Trans-Europ-Express» o «Leni Riefenstahl's TRIUMPH OF THE WILL [1935]»). Los nombres hechos a mano
+ * mezclan el título con el director, el año, la editora o un rótulo, separados por « - », «. », paréntesis o comas:
+ * cada trozo se prueba por separado, y lo que no es el trozo («resto») sirve para CORROBORAR el acierto (el director
+ * de la ficha de IMDb tiene que estar en el resto, o el año tiene que coincidir; lo comprueba quien busca).
+ *
+ * También: el posesivo de autor delante («Leni Riefenstahl's X» → «X»), los guiones internos del título
+ * («Trans-Europ-Express», que el análisis de release corta como grupo «-Express») y, en un nombre de puntos sin
+ * espacios, el final desde un artículo («Jacques.Cousteau.The.Silent.World» → «The Silent World»).
+ * @returns {{titulo:string, anio:number|null, resto:string, completo:boolean}[]} sin repetidos, el nombre entero primero
+ */
+const RUIDO_VARIANTE = new Set([...TECNICOS, 'criterion', 'collection', 'edition', 'edicion', 'version', 'rip', 'drip',
+  'ws', 'fs', 'disc', 'disk', 'cd', 'dvd', 'part', 'parte', 'avaxhome', 'ru', 'ah', 'se', 'www', 'com']);
+const ARTICULOS = new Set(['the', 'la', 'le', 'les', 'el', 'los', 'las', 'der', 'die', 'das', 'il', 'lo']);
+export function variantesDeTitulo(nombre) {
+  let s = String(nombre || '')
+    .replace(/\.(avi|mkv|mp4|m4v|mpe?g|mov|wmv|flv|iso|img|rar|zip|7z|vob|ts|m2ts)$/i, '')
+    .replace(/[._ ]part0*\d+$/i, '');
+  // El año: el primero que aparezca en cualquier sitio del nombre («Heroes. Pau Freixas. 2011», «2014 Mommy»).
+  const anioM = s.match(/(?:^|[^0-9])((?:18|19|20)\d{2})(?:[^0-9]|$)/);
+  const anio = anioM && esAño(anioM[1]) ? Number(anioM[1]) : null;
+  const conEspacios = /\s/.test(s);
+  // Un nombre de puntos sin espacios («Jacques.Cousteau.The.Silent.World.720p») usa los puntos como espacios;
+  // uno con espacios los usa como separadores («Vampyr. Dreyer. Criterion», «Moonwalk One.The Directors Cut»).
+  if (!conEspacios) s = s.replace(/[._]+/g, ' ');
+  // Limpia un trozo: fuera el ruido técnico, los años y lo que no son letras.
+  const esRuido = (w) => {
+    const k = w.toLowerCase().replace(/[^a-z0-9]/g, '');
+    return !k || RUIDO_VARIANTE.has(k) || esAño(k);
+  };
+  const limpiar = (t) => String(t || '').replace(/_+/g, ' ').split(/\s+/).filter((w) => !esRuido(w))
+    .join(' ').replace(/^[\s,;:.'’-]+|[\s,;:.'’-]+$/g, '').trim();
+  // «The Directors Cut» se va entero (el «The» suelto quedaría pegado al título: «Moonwalk One The»).
+  const sinRuido = (t) => limpiar(String(t || '').replace(/\b(?:the\s+)?director'?s?'?\s*cut\b/ig, ' '));
+  const todo = sinRuido(s.replace(/[()[\]{}]/g, ' ').replace(/\s+-\s+/g, ' ').replace(/\./g, ' '));
+  const vistos = new Set();
+  const salida = [];
+  const anadir = (titulo, { completo = false } = {}) => {
+    const t = sinRuido(titulo);
+    const clave = claveTexto(t);
+    // Un título de una sola letra o solo números no se busca (casaría con cualquier cosa).
+    if (!clave || !/[a-z]{2}/.test(clave) || vistos.has(clave)) return;
+    vistos.add(clave);
+    const palabras = new Set(clave.split(' '));
+    const resto = claveTexto(todo).split(' ').filter((w) => !palabras.has(w)).join(' ');
+    salida.push({ titulo: t, anio, resto, completo });
+  };
+  anadir(todo, { completo: true });
+  // Con guiones internos como espacios: «Trans-Europ-Express» → «Trans Europ Express».
+  if (/\p{L}-\p{L}/u.test(todo)) anadir(todo.replace(/(\p{L})-(?=\p{L})/gu, '$1 '), { completo: true });
+  const separador = conEspacios ? /\s+-\s+|\.\s*|[()[\]{},;]|_-_/ : /[()[\]{},;]|\s+-\s+/;
+  const trozos = s.split(separador).map((t) => t && t.trim()).filter(Boolean);
+  for (const trozo of trozos) {
+    anadir(trozo);
+    // Posesivo de autor: «Leni Riefenstahl's TRIUMPH OF THE WILL» → «TRIUMPH OF THE WILL».
+    const pos = trozo.match(/^(.+?)['’]s\s+(.+)$/);
+    if (pos) anadir(pos[2]);
+  }
+  // Final desde un artículo, en un nombre de varias palabras («Jacques Cousteau The Silent World»).
+  const palabrasTodo = todo.split(/\s+/);
+  for (let i = 2; i < palabrasTodo.length - 1; i++) {
+    if (ARTICULOS.has(palabrasTodo[i].toLowerCase())) anadir(palabrasTodo.slice(i).join(' '));
+  }
+  return salida;
 }
 
 /** ¿Es un vídeo de muestra/tráiler que acompaña al de verdad? */

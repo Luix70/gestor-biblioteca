@@ -1755,6 +1755,31 @@ de ficheros clasificado por CDU.
           _COMICS como láminas.
         · el DESEMPATE POR DURACIÓN no elige una SERIE para una copia que es una sola obra: la duración de IMDb de una
           serie es la de un episodio («Flesh And Blood.avi», 64 min, salía como la serie «The Family» (2016)).
+      - Tras ejecutar el repaso (9-dic, 837 unidades movidas): de las 203 que fueron a _CINE solo 27 estaban
+        identificadas en IMDb; las otras 176 entraron como «una sola obra sin IMDb» y gran parte eran documentales y
+        algún curso (usuario). Cambios:
+        · SIN IMDb, UNA SOLA OBRA YA NO ES PELÍCULA POR DESCARTE: IMDb tiene casi todos los largometrajes, así que no
+          estar en IMDb apunta a documental de la tele, curso o nombre críptico. Sin pistas, o con duración de
+          largometraje (≥ 75 min), se queda en su sitio para mirarla; hacia DOCUMENTAL sí sigue decidiendo (pista en el
+          nombre, cadena, partes, ripeo de TV, duración de formato televisivo < 75 min).
+        · antes que eso, una MARCA DE FORMACIÓN → _TRAINING; una MATERIA técnica sola («Acelerando After Effects.iso»)
+          no dice curso, pero tampoco película → se queda. Marcas nuevas: Standard Deviants, NetTuts, Joes 2 Pros.
+        · PISTAS DE DOCUMENTAL nuevas: «HisCh» (History Channel), «Amer. Exper.»/American Experience, American
+          Masters, Storyville, True Stories, Thalassa, The Sky at Night, Timewatch, Time Team, Dispatches, Panorama,
+          Independent Lens, Secrets of the Dead, Wide Angle, Secret History, BBC Arena, Science/Military Channel, «The History of», y «PBS»
+          pegado al título («pbsanseladams»).
+        · IMDb POR TROZOS DEL NOMBRE (`nombre-audiovisual·variantesDeTitulo` + `scout·imdbPorVariantes`): los nombres
+          hechos a mano mezclan título, director, año y rótulos («Vampyr. Dreyer. Criterion», «Xavier Dolan - 2014
+          Mommy», «Leni Riefenstahl's TRIUMPH OF THE WILL [1935]», «Jacques.Cousteau.The.Silent.World»,
+          «Trans-Europ-Express»). Cada trozo se busca aparte; un TROZO solo vale si el DIRECTOR de la ficha está en
+          el resto del nombre; el nombre ENTERO sin rótulos, si la identificación es segura y casa el año (o, sin año,
+          tiene 2+ palabras). Medido: con el año bastando, «Ten Days That Made the Queen (2006)» casaba «The Queen».
+        · en una UNIDAD ENTERA (varias partes) el cambio de clase de la certeza no se aplicaba: tres documentales de
+          30-59 min («Sex And The Church», «ForSenses») fueron a _CINE como película.
+        · un tvMovie/tvSpecial de IMDb con solo géneros de no ficción (History, Biography, News) es documental:
+          «Vincent Van Gogh: A Self-Portrait» (1961).
+        · Re-prueba sobre lo que ya estaba en _SCOUT/_CINE (193): 25 películas (todas por IMDb), 20 documentales, 10
+          cursos y 138 sin certeza.
     · Un año PEGADO a otras cifras ya no es una fecha: «0961193810.pdf» (un ISBN mal escrito) se leía como octubre
       de 1938 y el libro entraba como revista.
       · EDITORIAL LEÍDA POR LA VISIÓN EN LA CUBIERTA DE UN MAQUETADOR: en los ficheros de ePubLibre la cubierta lleva

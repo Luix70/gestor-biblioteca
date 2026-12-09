@@ -226,8 +226,17 @@ const TIPO_SCOUT = {
  */
 export function tipoScoutDe(ficha) {
   const t = TIPO_SCOUT[ficha.tipo_imdb] || 'pelicula';
-  return t !== 'serie' && (ficha.generos || []).includes('Documentary') ? 'documental' : t;
+  const generos = ficha.generos || [];
+  if (t !== 'serie' && generos.includes('Documentary')) return 'documental';
+  // Un telefilme o especial de televisión SIN ningún género de ficción y con géneros de no ficción (History,
+  // Biography, News…) es un documental de la tele aunque IMDb no le ponga «Documentary»: «Vincent Van Gogh: A
+  // Self-Portrait» (1961, tvMovie · History) iba a _CINE (9-dic). Una película de cine no: «Polanski» (2009, movie ·
+  // Biography, Drama) es ficción, y el cine biográfico lleva casi siempre Drama.
+  if (['tvMovie', 'tvSpecial'].includes(ficha.tipo_imdb) && generos.length
+    && generos.every((g) => GENEROS_NO_FICCION.has(g))) return 'documental';
+  return t;
 }
+const GENEROS_NO_FICCION = new Set(['History', 'Biography', 'News']);   // (Music/Sport: un concierto o un partido no son documentales)
 
 /**
  * ¿Qué es esta obra audiovisual según IMDb? Devuelve
