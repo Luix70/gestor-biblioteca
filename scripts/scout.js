@@ -38,7 +38,7 @@ import { fileURLToPath } from 'node:url';
 import { progreso } from '../src/utils/progreso-cli.js';
 import { abrirGuion } from '../src/utils/guion-seco.js';
 import { huella, moverArbol, destinoLibre } from '../src/utils/mover-arbol.js';
-import { escanear, carpetasDeRaiz, decidir, recuperarRestos, aplicarAccion, sigueComoEnSeco, destinoDe, CATEGORIAS, BANDEJAS, DE_BIBLIOTECA, CARPETA_SCOUT } from '../src/utils/scout.js';
+import { escanear, carpetasDeRaiz, decidir, recuperarRestos, aplicarAccion, desenvolverUnidad, sigueComoEnSeco, destinoDe, CATEGORIAS, BANDEJAS, DE_BIBLIOTECA, CARPETA_SCOUT } from '../src/utils/scout.js';
 import { conTexto, extraerJSON } from '../src/utils/vision.js';
 import { buscarObraConocida } from '../src/utils/obra-conocida.js';
 import { buscarEdicionesEnFichero } from '../src/utils/buscador-local.js';
@@ -214,6 +214,29 @@ for (const a of aplicables) {
   }
 }
 if (retiradas) console.log(`   🧹 ${retiradas} carpeta(s) de origen vacías retiradas`);
+// ENVOLTORIOS de lo que se QUEDA («M:\Female.Orgasm.Blueprint.part01\Female.Orgasm.Blueprint» → «M:\Female.Orgasm.Blueprint»;
+// usuario, 9-dic): la carpeta de dentro sube al sitio del envoltorio y los envoltorios vacíos se retiran. Va al diario
+// como un movimiento más (`desenvuelta`), así que --deshacer la devuelve a su sitio.
+const aDesenvolver = acciones.filter((a) => a.tipo === 'dejar' && a.desenvolver
+  && !EXCLUIR.some((x) => (a.rel || '').toLowerCase().includes(x)));
+if (aDesenvolver.length) {
+  const p4 = progreso(aDesenvolver.length, 'Quitando envoltorios de lo que se queda');
+  let desenvueltas = 0;
+  for (const a of aDesenvolver) {
+    p4.paso(a.rel || path.basename(a.abs));
+    try {
+      const r = await desenvolverUnidad(a, { raiz: RAIZ });
+      if (!r) continue;   // ya hecho en una tanda anterior, o cambió desde el seco
+      desenvueltas++;
+      await fs.appendFile(diario, JSON.stringify({ fecha: new Date(), categoria: 'desenvuelta', origen: a.abs, destino: r.destino,
+        desenvuelta: true, envoltorios_retirados: r.envoltorios_retirados }) + '\n');
+    } catch (e) {
+      p4.nota(`   ❌ ${a.rel}: ${e.code || e.message}`);
+    }
+  }
+  p4.fin();
+  console.log(`   📦 ${desenvueltas} unidad(es) que se quedan, sacadas de sus envoltorios`);
+}
 // Con tandas pendientes el guion sigue vivo para la siguiente (hasta su caducidad de 48 h).
 if (quedanTrasEsta > 0) console.log(`   📜 El guion sigue vivo: quedan ${quedanTrasEsta} unidad(es) para próximas tandas.`);
 else await guion.archivar();
@@ -319,6 +342,7 @@ function textoInforme(lista) {
       lineas.push(origen);
       if (a.tipo === 'dejar') {
         lineas.push(`      ${a.motivo}${a.bytes ? ` · ${GB(a.bytes)}` : ''}`);
+        if (a.desenvolver) lineas.push(`      ↥ sin envoltorio: queda en ${path.relative(RAIZ, a.desenvolver.destino)}`);
         // Lo que se queda por falta de certeza enseña lo que SE PROPONÍA, para decidir a mano.
         if (a.cat) lineas.push(`      propuesta: ${a.cat.conclusion} · ${a.cat.candidatos.slice(0, 3).map((x) => `${x.tipo} ${Math.round(x.prob * 100)} %`).join(', ')}`);
         if (a.cat?.indicios?.length) lineas.push(`      indicios: ${a.cat.indicios.slice(0, 5).join(' · ')}`);
@@ -403,6 +427,17 @@ async function deshacer(rutaDiario) {
         const desde = path.join(m.destino, en);
         if (await fs.stat(desde).catch(() => null)) await moverArbol(desde, await destinoLibre(path.join(m.origen, de)));
       }
+      hechas++;
+      continue;
+    }
+    // Una unidad DESENVUELTA vuelve a meterse en su envoltorio. Por un nombre provisional: el envoltorio puede
+    // llamarse como ella («B/B» → «B»), y moverla directamente sería meterla dentro de sí misma. Su guía (si tiene)
+    // no es de SCOUT: se queda.
+    if (m.desenvuelta) {
+      const provisional = await destinoLibre(path.join(path.dirname(m.destino), `.scout-envolver-${path.basename(m.destino)}`));
+      await moverArbol(m.destino, provisional);
+      await fs.mkdir(path.dirname(m.origen), { recursive: true });
+      await moverArbol(provisional, await destinoLibre(m.origen));
       hechas++;
       continue;
     }

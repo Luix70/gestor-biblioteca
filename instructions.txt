@@ -1803,6 +1803,13 @@ de ficheros clasificado por CDU.
         · El apellido del director casa también con otra grafía cercana (mismas 4 letras, ≤ 2 cambios):
           «SOLARIS.TARKOWSKI.D1» → Solaris (1972) de Tarkovsky. Los nombres sin separadores dan también sus
           principios y finales por palabras como trozos, y «D1»/«CD2»/«DVD1» son números de disco.
+        · ENVOLTORIOS DE LO QUE SE QUEDA (usuario, 9-dic): lo que se clasifica ya dejaba atrás sus envoltorios
+          al moverse, pero lo que se QUEDA (sin certeza, contenedor) los conservaba: «M:\Female.Orgasm.Blueprint.part01\
+          Female.Orgasm.Blueprint». Ahora el seco lo marca (`desenvolver`, línea «↥ sin envoltorio: queda en …» en el
+          informe) y al ejecutar la carpeta de dentro sube al sitio del envoltorio de fuera con su nombre
+          («M:\Female.Orgasm.Blueprint») y los envoltorios vacíos se retiran (`scout·desenvolverUnidad`). Solo
+          envoltorios sin ficheros propios. Va al diario (`desenvuelta`): --deshacer la vuelve a meter (por un nombre
+          provisional, porque «B/B» se llama como su envoltorio). `--excluir` también la respeta.
     · Un año PEGADO a otras cifras ya no es una fecha: «0961193810.pdf» (un ISBN mal escrito) se leía como octubre
       de 1938 y el libro entraba como revista.
       · EDITORIAL LEÍDA POR LA VISIÓN EN LA CUBIERTA DE UN MAQUETADOR: en los ficheros de ePubLibre la cubierta lleva

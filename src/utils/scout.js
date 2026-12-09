@@ -691,6 +691,13 @@ function nombresRepiten(a, b) {
   const comunes = corto.filter((w) => largo.includes(w)).length;
   return comunes >= Math.max(1, Math.ceil(corto.length * 0.6));
 }
+/** La carpeta de DENTRO de los envoltorios de `h` («dr1.part01/Doctor X_The Return of Doctor X» → la de dentro). */
+function sinEnvoltorios(h) {
+  let u = h;
+  while (envoltorio(u) === 'colapsar') u = u.hijos[0];
+  return u;
+}
+
 /**
  * ¿Es `n` un envoltorio de una sola carpeta? 'colapsar' (la unidad es la de dentro), 'unidad' (la de dentro es
  * genérica o no repite el nombre: la unidad es esta) o null (no es un envoltorio). Sin ficheros propios: si los
@@ -1382,6 +1389,48 @@ function peliculaODocumental(a, pista) {
   return { tipo: 'documental', por: 'IMDb no la conoce y no hay pistas: documental por descarte', seguro: false };
 }
 
+/**
+ * ENVOLTORIOS de lo que SE QUEDA (usuario, 9-dic: «M:\Female.Orgasm.Blueprint.part01\Female.Orgasm.Blueprint» →
+ * «M:\Female.Orgasm.Blueprint»). Lo que se clasifica ya deja atrás sus envoltorios al moverse; lo que se queda (sin
+ * certeza, contenedor) los conservaba. Se marca `desenvolver: { envoltorio, destino }` en esas acciones: la carpeta
+ * de dentro sube al sitio del envoltorio de fuera con su propio nombre, y los envoltorios vacíos se retiran
+ * (`desenvolverUnidad`, al ejecutar). Solo envoltorios sin ficheros propios (`envoltorio` → 'colapsar').
+ */
+function marcarDesenvolver(acciones, raizNodo) {
+  const envueltaEn = new Map();
+  const recorrer = (n) => {
+    for (const h of n.hijos) {
+      if (esRaiz(h)) { recorrer(h); continue; }
+      const u = sinEnvoltorios(h);
+      if (u !== h) envueltaEn.set(u.abs, h.abs);
+    }
+  };
+  recorrer(raizNodo);
+  for (const a of acciones) {
+    if (a.tipo !== 'dejar' || a.ficheros || !envueltaEn.has(a.abs)) continue;
+    const env = envueltaEn.get(a.abs);
+    a.desenvolver = { envoltorio: env, destino: path.join(path.dirname(env), path.basename(a.abs)) };
+  }
+}
+
+/**
+ * Sube una unidad que se queda al sitio de su envoltorio y retira los envoltorios vacíos. Si el nombre ya está
+ * ocupado por otra cosa, uno libre. Devuelve { destino, envoltorios_retirados } o null si no se pudo (cambió algo).
+ */
+export async function desenvolverUnidad(a, { raiz }) {
+  const { envoltorio: env, destino } = a.desenvolver || {};
+  if (!env || !(await existe(a.abs))) return null;
+  // Lo de dentro sube primero a un nombre provisional junto al envoltorio: el destino puede llamarse COMO el
+  // envoltorio («X/X» → «X»), y hasta que este no se retire no queda libre.
+  const provisional = await destinoLibre(path.join(path.dirname(env), `.scout-desenvolver-${path.basename(a.abs)}`));
+  await moverArbol(a.abs, provisional);
+  const retirados = await retirarVaciosHaciaArriba(path.dirname(a.abs), path.dirname(env));
+  // Si el envoltorio no se pudo retirar (alguien dejó algo dentro), el nombre del destino puede seguir ocupado.
+  const final = await destinoLibre(destino);
+  await fs.rename(provisional, final);
+  return { destino: final, envoltorios_retirados: retirados };
+}
+
 /** Una acción que se queda donde está, con el porqué y (si la había) la clasificación propuesta. */
 function quedarse(base, estado, motivo, cat = null) {
   return { tipo: 'dejar', estado, abs: base.abs, rel: base.rel, ...(base.ficheros ? { ficheros: base.ficheros } : {}), motivo, bytes: base.bytes, ...(cat ? { cat } : {}) };
@@ -1397,11 +1446,6 @@ function aplicarCerteza(acciones, raizNodo) {
   const cajones = new Set();
   // La unidad de un hijo de la raíz es la carpeta de DENTRO de sus envoltorios («dr1.part01/Doctor X_The Return of
   // Doctor X»): `visitar` ya decidió sobre esa, y aquí la unidad volvía a ser la de fuera, con su nombre críptico.
-  const sinEnvoltorios = (h) => {
-    let u = h;
-    while (envoltorio(u) === 'colapsar') u = u.hijos[0];
-    return u;
-  };
   const recorrer = (n) => {
     cajones.add(n.abs);
     for (const h of n.hijos) {
@@ -2268,6 +2312,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
   await idiomasDeLasCopias(acciones, { progreso });
   await duracionDeLasObras(acciones, { progreso });
   const conCerteza = aplicarCerteza(acciones, raizNodo).map(serieDeNoFiccionADocumental);
+  marcarDesenvolver(conCerteza, raizNodo);
   acciones.length = 0;
   acciones.push(...conCerteza);
   const conDuplicados = await marcarDuplicados(acciones);
