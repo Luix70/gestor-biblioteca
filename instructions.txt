@@ -1780,6 +1780,16 @@ de ficheros clasificado por CDU.
           «Vincent Van Gogh: A Self-Portrait» (1961).
         · Re-prueba sobre lo que ya estaba en _SCOUT/_CINE (193): 25 películas (todas por IMDb), 20 documentales, 10
           cursos y 138 sin certeza.
+        · REVISIÓN DEL USUARIO DE _CINE/_DUDOSOS (142 obras únicas sin IMDb, 9-dic): «casi todo eran documentales».
+          Así que SIN IMDb Y SIN PISTAS, UNA SOLA OBRA ES DOCUMENTAL POR DESCARTE (también con duración de
+          largometraje, o cuando IMDb solo tiene un documental con ese título) → _DOCUMENTALES. Siguen aparte: la
+          marca de formación (→ _TRAINING), la materia técnica sola (se queda, ¿un curso?) y el clip < 20 min. El
+          descarte NO sirve para desempatar homónimos de IMDb (ahí la ficha puede ser de verdad una película).
+        · Para que las películas no caigan en ese descarte, IMDb prueba dos variantes más del nombre: las palabras
+          pegadas en CamelCase («RedRidingHood (2011)» → Red Riding Hood; «TheWhitePlanet (2006)» → The White Planet,
+          documental) y sin una etiqueta de idioma delante o detrás («KOREAN Fighter In The Wind (2004)», «Amelie
+          FRENCH»). Y los nombres de idioma ya no son ruido DENTRO del título: «The French Connection» se buscaba
+          como «The Connection».
     · Un año PEGADO a otras cifras ya no es una fecha: «0961193810.pdf» (un ISBN mal escrito) se leía como octubre
       de 1938 y el libro entraba como revista.
       · EDITORIAL LEÍDA POR LA VISIÓN EN LA CUBIERTA DE UN MAQUETADOR: en los ficheros de ePubLibre la cubierta lleva

@@ -1343,12 +1343,15 @@ function peliculaODocumental(a, pista) {
   if (min && min < MIN_LARGOMETRAJE) return es('documental', `dura ${min} min (formato de televisión)`);
   // Un largometraje puede ser un documental de cine («Samsara», 102 min): si IMDb tiene un documental con ese
   // título, la duración no basta para decir película.
-  if (min && (d.imdb_candidatos || []).some((x) => x.documental)) return { tipo: null, por: `dura ${min} min, pero IMDb tiene un documental con ese título` };
+  if (min && (d.imdb_candidatos || []).some((x) => x.documental)) return { tipo: 'documental', por: `dura ${min} min, pero IMDb tiene un documental con ese título`, seguro: false };
   if (RE_RIPEO_TV.test(texto)) return es('documental', 'grabado de la televisión');
-  // Un largometraje que IMDb no conoce no es, por durar 75 min o más, una película: puede ser un documental de cine,
-  // el DVD de un curso o una película con el nombre críptico («LitFoxs.1941.AH»). Se queda para mirarlo (9-dic).
-  if (min) return { tipo: null, por: `dura ${min} min, pero IMDb no la conoce (¿documental, curso, nombre críptico?)` };
-  return { tipo: null, por: 'sin pistas de documental ni duración legible' };
+  // Sin pistas, lo que IMDb no conoce es DOCUMENTAL por descarte: IMDb tiene casi todos los largometrajes de ficción,
+  // y lo que no casa es tele, cine documental o divulgación. Medido el 9-dic: de las 142 obras únicas sin IMDb que se
+  // apartaron a _CINE/_DUDOSOS para mirarlas a mano, «casi todo eran documentales» (usuario); de las 24 que se
+  // quedaron en _CINE, todas las había confirmado IMDb. (`seguro:false`: vale para la obra sin IMDb, no para
+  // desempatar homónimos de IMDb, donde la ficha puede ser de verdad una película.)
+  if (min) return { tipo: 'documental', por: `dura ${min} min y IMDb no la conoce: documental por descarte`, seguro: false };
+  return { tipo: 'documental', por: 'IMDb no la conoce y no hay pistas: documental por descarte', seguro: false };
 }
 
 /** Una acción que se queda donde está, con el porqué y (si la había) la clasificación propuesta. */

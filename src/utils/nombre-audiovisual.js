@@ -239,9 +239,22 @@ export function parsearNombreAudiovisual(nombre) {
  * espacios, el final desde un artículo («Jacques.Cousteau.The.Silent.World» → «The Silent World»).
  * @returns {{titulo:string, anio:number|null, resto:string, completo:boolean}[]} sin repetidos, el nombre entero primero
  */
-const RUIDO_VARIANTE = new Set([...TECNICOS, 'criterion', 'collection', 'edition', 'edicion', 'version', 'rip', 'drip',
-  'ws', 'fs', 'disc', 'disk', 'cd', 'dvd', 'part', 'parte', 'avaxhome', 'ru', 'ah', 'se', 'www', 'com']);
+// Los nombres de IDIOMA no son ruido dentro de un título («The French Connection», «The Italian Job», «The English
+// Patient»): como palabras técnicas se quitaban y quedaba «The Connection». Se quitan solo como etiqueta del ripeo,
+// delante o detrás del título (`RE_IDIOMA_DELANTE`/`RE_IDIOMA_DETRAS`), y como variante, no en el nombre entero.
+const PALABRAS_IDIOMA = new Set(['spanish', 'castellano', 'espanol', 'español', 'english', 'ingles', 'inglés', 'french',
+  'german', 'italian', 'catalan', 'català', 'latino']);
+const RUIDO_VARIANTE = new Set([...[...TECNICOS].filter((w) => !PALABRAS_IDIOMA.has(w)), 'criterion', 'collection',
+  'edition', 'edicion', 'version', 'rip', 'drip', 'ws', 'fs', 'disc', 'disk', 'cd', 'dvd', 'part', 'parte', 'avaxhome',
+  'ru', 'ah', 'se', 'www', 'com']);
 const ARTICULOS = new Set(['the', 'la', 'le', 'les', 'el', 'los', 'las', 'der', 'die', 'das', 'il', 'lo']);
+// Etiqueta de idioma delante o detrás del título de un ripeo («KOREAN Fighter In The Wind», «Amelie FRENCH»).
+const IDIOMAS_ETIQUETA = 'korean|japanese|chinese|mandarin|cantonese|french|german|italian|spanish|castellano|espanol|'
+  + 'english|latino|catalan|russian|swedish|danish|norwegian|finnish|dutch|polish|czech|hungarian|turkish|greek|hindi|'
+  + 'thai|portuguese|vose|vos|vo|vostfr|subbed|dubbed|multi|dual';
+const RE_IDIOMA_DELANTE = new RegExp(`^(?:${IDIOMAS_ETIQUETA})\\s+(?=\\S)`, 'i');
+const RE_IDIOMA_DETRAS = new RegExp(`(?:\\s+(?:${IDIOMAS_ETIQUETA}))+$`, 'i');
+
 export function variantesDeTitulo(nombre) {
   let s = String(nombre || '')
     .replace(/\.(avi|mkv|mp4|m4v|mpe?g|mov|wmv|flv|iso|img|rar|zip|7z|vob|ts|m2ts)$/i, '')
@@ -278,6 +291,15 @@ export function variantesDeTitulo(nombre) {
   anadir(todo, { completo: true });
   // Con guiones internos como espacios: «Trans-Europ-Express» → «Trans Europ Express».
   if (/\p{L}-\p{L}/u.test(todo)) anadir(todo.replace(/(\p{L})-(?=\p{L})/gu, '$1 '), { completo: true });
+  // Palabras pegadas en CamelCase: «RedRidingHood (2011)» → «Red Riding Hood», «TheWhitePlanet» → «The White Planet»
+  // (9-dic: iban a _CINE/_DUDOSOS sin casar con IMDb; una minúscula seguida de mayúscula es una frontera de palabra).
+  if (/\p{Ll}\p{Lu}/u.test(todo)) anadir(todo.replace(/(\p{Ll})(?=\p{Lu})/gu, '$1 '), { completo: true });
+  // Un idioma delante del título es una etiqueta del ripeo, no parte del título: «KOREAN Fighter In The Wind (2004)».
+  // Solo DELANTE (y como variante): «The French Connection» lleva el idioma dentro del título.
+  const idioma = todo.match(RE_IDIOMA_DELANTE);
+  if (idioma) anadir(todo.slice(idioma[0].length), { completo: true });
+  const sinIdiomaDetras = todo.replace(RE_IDIOMA_DETRAS, '');
+  if (sinIdiomaDetras !== todo) anadir(sinIdiomaDetras, { completo: true });
   const separador = conEspacios ? /\s+-\s+|\.\s*|[()[\]{},;]|_-_/ : /[()[\]{},;]|\s+-\s+/;
   const trozos = s.split(separador).map((t) => t && t.trim()).filter(Boolean);
   for (const trozo of trozos) {
