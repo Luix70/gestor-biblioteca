@@ -35,6 +35,7 @@ import { moverArbol, destinoLibre, huella } from './mover-arbol.js';
 import { NOMBRE_GUIA, leerGuia } from './guia-ingesta.js';
 import { clasificarCarpetaVideo, parsearNombreAudiovisual, pistasDeClase, esMuestra, agruparVideosSueltos, marcaFormacion, materiaTecnica, variantesDeTitulo } from './nombre-audiovisual.js';
 import { identificarAudiovisual, identificarPorId, claveTitulo, tipoScoutDe } from './buscador-imdb.js';
+import { disponibleTmdb, buscarEnTmdb, fichaTmdb, tituloCasaTmdb, guardarCacheTmdb } from './buscador-tmdb.js';
 import { idiomasDeVideos, idiomaDePista, duracionDeVideo } from './pistas-video.js';
 import { musicaOAudiolibro, esLibretoDeDisco } from './musica-o-audiolibro.js';
 import { clasificarPorNombre, datosDelNombre } from './revista-por-nombre.js';
@@ -998,6 +999,30 @@ function pesosVideo(c) {
 const TIPOS_CON_IMDB = new Set(['pelicula', 'documental', 'serie']);
 
 /**
+ * ¿Está el APELLIDO de un director en el resto de un nombre? Palabra entera, o una grafía cercana cuando el apellido
+ * es largo: la transliteración cambia de un idioma a otro («SOLARIS.TARKOWSKI.D1» frente a «Andrei Tarkovsky»,
+ * «Eisenstein»/«Eizenshtein»). Cercana = mismas 4 primeras letras y como mucho 2 cambios; con 6 letras o más.
+ */
+function apellidoEnNombre(apellido, resto) {
+  const palabras = String(resto || '').split(' ').filter(Boolean);
+  if (palabras.includes(apellido)) return true;
+  if (apellido.length < 6) return false;
+  return palabras.some((w) => w.length >= 6 && w.slice(0, 4) === apellido.slice(0, 4) && distanciaEdicion(w, apellido) <= 2);
+}
+/** Distancia de edición (Levenshtein) entre dos palabras cortas. */
+function distanciaEdicion(a, b) {
+  let previa = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const fila = [i];
+    for (let j = 1; j <= b.length; j++) {
+      fila[j] = Math.min(previa[j] + 1, fila[j - 1] + 1, previa[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    previa = fila;
+  }
+  return previa[b.length];
+}
+
+/**
  * IMDb por los TROZOS de un nombre (`nombre-audiovisual·variantesDeTitulo`). Un trozo suelto («Vampyr», «Heroes»)
  * casa fácil con un homónimo, así que el acierto se acepta solo CORROBORADO por lo que NO es el trozo:
  *   - un director de la ficha está en el resto del nombre («Vampyr» + «Dreyer»; «The Silent World» + «Cousteau»), o
@@ -1014,8 +1039,7 @@ function imdbPorVariantes(nombre, anioDatos) {
     let r = null;
     try { r = identificarAudiovisual(v.titulo, { anio }); } catch { r = null; }
     if (!r) continue;
-    const resto = ` ${v.resto} `;
-    const conDirector = (ficha) => apellidos(ficha).some((a) => resto.includes(` ${a} `));
+    const conDirector = (ficha) => apellidos(ficha).some((a) => apellidoEnNombre(a, v.resto));
     const anioCasa = (ficha) => anio && ficha?.anio && Math.abs(ficha.anio - anio) <= 1;
     // Entre homónimos, el que tiene a su director en el nombre (y, si hay año, ese año).
     const porDirector = r.candidatos.filter((c) => conDirector(c) && (!anio || !c.anio || anioCasa(c)));
@@ -1080,13 +1104,15 @@ function contrastarConImdb(tipoNombre, pesos, datos, indicios = [], rDado = null
   const f = r.ficha;
   // corto/especial de IMDb se archivan como película (no hay categoría propia); el género Documentary ya los hizo documental.
   const tipo = r.tipo === 'corto' || r.tipo === 'especial' ? 'pelicula' : r.tipo;
-  const resumen = `IMDb: «${f.titulo}»${f.anio ? ` (${f.anio})` : ''} ${f.tipo_imdb}${f.generos.length ? ` · ${f.generos.join(', ')}` : ''}${f.idioma_original ? ` · idioma original ${f.idioma_original.join(', ')}` : ''} · ${f.imdb}`;
+  // Una ficha que solo tiene TMDB (la obra no está en la IMDb local) se rotula como tal y lleva su id de TMDB.
+  const fuente = f.imdb ? 'IMDb' : 'TMDB';
+  const resumen = `${fuente}: «${f.titulo}»${f.anio ? ` (${f.anio})` : ''} ${f.tipo_imdb}${f.generos.length ? ` · ${f.generos.join(', ')}` : ''}${f.idioma_original ? ` · idioma original ${f.idioma_original.join(', ')}` : ''} · ${f.imdb || `tmdb ${f.tmdb}`}`;
   if (tipoNombre === 'serie' && tipo !== 'serie') {
     // Capítulos numerados que IMDb tiene como UNA obra («Stanley_Kubricks_Boxes1…5» = «Stanley Kubrick's Boxes»,
     // tvMovie documental de 2008): sigue siendo una serie de capítulos (así la ve el usuario), pero con los datos
     // de IMDb en la guía si la identificación es segura; si no, solo como indicio.
     if (!r.seguro) return { pesos, datos, indicios: [...indicios, `${resumen} — dudoso, no cambia la serie`] };
-    return { pesos, datos: { ...datos, imdb: f.imdb, imdb_tipo: f.tipo_imdb, titulo_imdb: f.titulo, anio: f.anio || datos.anio,
+    return { pesos, datos: { ...datos, imdb: f.imdb, tmdb: f.tmdb, imdb_tipo: f.tipo_imdb, titulo_imdb: f.titulo, anio: f.anio || datos.anio,
       generos: f.generos.length ? f.generos : undefined, minutos: f.minutos, nota_imdb: f.nota, directores: f.directores,
       idioma_original: f.idioma_original, documental: r.documental || undefined }, indicios: [...indicios, `${resumen} — en IMDb es una obra; aquí, en capítulos`] };
   }
@@ -1110,6 +1136,7 @@ function contrastarConImdb(tipoNombre, pesos, datos, indicios = [], rDado = null
     idioma_original: f.idioma_original,
     anio: f.anio || datos.anio,
     imdb: f.imdb,
+    tmdb: f.tmdb,
     imdb_tipo: f.tipo_imdb,
     generos: f.generos.length ? f.generos : undefined,
     minutos: f.minutos,
@@ -1270,6 +1297,7 @@ function certeza(a) {
       }
     }
     if (a.cat.datos?.imdb) return { ok: true, por: `IMDb ${a.cat.datos.imdb}` };
+    if (a.cat.datos?.tmdb) return { ok: true, por: `TMDB ${a.cat.datos.tmdb}` };
     // Una serie probada por su estructura (SxxEyy, capítulos numerados con el mismo nombre). «El nombre de la carpeta
     // se repite en los vídeos» NO basta: «2001.A.Space.Odyssey.Bonus» son los extras de una película (lote 1, 7-dic).
     if (tipo === 'serie' && (c.indicios || []).some((x) => /SxxEyy|capítulos numerados/.test(x))) return { ok: true, por: 'episodios numerados' };
@@ -2236,6 +2264,7 @@ export async function decidir(raizNodo, { docs = true, av = true, obraConocida =
   descartablesSueltos(raizNodo, acciones);
   juntarPartesDeUnaObra(acciones);
   await notasDeRipeo(acciones);
+  await tmdbParaLasObras(acciones, { progreso });
   await idiomasDeLasCopias(acciones, { progreso });
   await duracionDeLasObras(acciones, { progreso });
   const conCerteza = aplicarCerteza(acciones, raizNodo).map(serieDeNoFiccionADocumental);
@@ -2335,6 +2364,117 @@ async function idiomasDeLasCopias(acciones, { progreso = null } = {}) {
 }
 
 /**
+ * TMDB para lo que la IMDb local no identificó con seguridad (`buscador-tmdb.js`; sin `TMDB_API_TOKEN` no hace nada).
+ * Su buscador es difuso y conoce los títulos en otros idiomas, así que traduce nombres torcidos a una obra:
+ * «Alucarda, la hija de las tinieblas Innocents from Hell - (1977)», «SOLARIS.TARKOWSKI.D1». Si TMDB da el id de IMDb y
+ * está en la IMDb local, la ficha es la de IMDb (como siempre); si no, la de TMDB.
+ *
+ * Mismo rigor que `imdbPorVariantes`, porque TMDB devuelve SIEMPRE algo parecido: el título del candidato (principal,
+ * original o alternativo) tiene que ser IGUAL a una variante del nombre, y además
+ *   - un director suyo está en el resto del nombre, o
+ *   - para el nombre ENTERO: con año, es el único igual de ese año (±1); sin año, el único igual y de 2+ palabras.
+ * Con IMDb DUDOSO (homónimos), TMDB solo puede elegir a UNO de esos candidatos (su id de IMDb tiene que estar entre ellos).
+ */
+async function tmdbParaLasObras(acciones, { progreso = null } = {}) {
+  if (!disponibleTmdb()) return;
+  const TIPOS = new Set(['pelicula', 'documental', 'serie']);
+  const candidatas = acciones.filter((a) => a.tipo === 'clasificar' && a.cat && !a.cat.datos?.imdb && !a.cat.datos?.tmdb
+    && (TIPOS.has(a.cat.tipo) || (a.cat.tipo === 'indefinido' && a.cat.datos?.obra_unica)));
+  if (!candidatas.length) return;
+  const p = progreso?.(candidatas.length, 'TMDB para las obras sin IMDb seguro');
+  for (const a of candidatas) {
+    p?.paso(path.basename(a.abs));
+    // El nombre de la unidad: la carpeta, o el vídeo si la unidad son ficheros sueltos.
+    const nombreUnidad = a.ficheros?.length ? (a.ficheros.find((f) => esVideo(f)) || a.ficheros[0]) : path.basename(a.abs);
+    const nombres = [...new Set([nombreUnidad, a.cat.datos?.titulo].filter(Boolean))];
+    let hallado = null;
+    try { hallado = await identificarEnTmdb(nombres, a.cat.datos?.anio || null); } catch { hallado = null; }
+    if (!hallado) continue;
+    let { ficha } = hallado;
+    // Con homónimos en IMDb, TMDB solo desempata entre ELLOS.
+    const dudosos = a.cat.datos?.imdb_candidatos;
+    if (dudosos?.length && !dudosos.some((c) => c.imdb === ficha.imdb)) continue;
+    // Traductor: con el id de IMDb, la ficha de la IMDb local (con el idioma original de TMDB si Wikidata no lo tiene).
+    let r = null;
+    if (ficha.imdb) {
+      try { r = identificarPorId(ficha.imdb); } catch { r = null; }
+      if (r) {
+        r = { ...r, ficha: { ...r.ficha, tmdb: ficha.tmdb, idioma_original: r.ficha.idioma_original || ficha.idioma_original } };
+      }
+    }
+    if (!r) r = { tipo: tipoScoutDe(ficha), documental: ficha.generos.includes('Documentary'), ficha, candidatos: [ficha], seguro: true };
+    const tipoBase = a.cat.tipo === 'serie' ? 'serie' : TIPOS.has(a.cat.tipo) ? a.cat.tipo : 'pelicula';
+    const { imdb_candidatos: _fuera, ...datos } = a.cat.datos || {};
+    const im = contrastarConImdb(tipoBase, { [tipoBase]: 1 }, datos,
+      [...(a.cat.indicios || []), `TMDB: «${hallado.titulo}» es «${ficha.titulo}»${ficha.anio ? ` (${ficha.anio})` : ''} (${hallado.por})`], r);
+    const nueva = clasificacion(im.pesos, { indicios: im.indicios, datos: im.datos, conclusion: tituloConAnio(im.datos), via: a.cat.via });
+    a.cat = { ...nueva, guia: a.cat.guia };
+  }
+  guardarCacheTmdb();
+  p?.fin();
+}
+
+/**
+ * Busca en TMDB las variantes de unos nombres (`variantesDeTitulo`) y devuelve la primera identificación
+ * corroborada: { ficha, titulo, por } o null. Pide como mucho 6 variantes por nombre y 4 fichas por variante.
+ */
+async function identificarEnTmdb(nombres, anioDatos) {
+  const vistas = new Set();
+  for (const nombre of nombres) {
+    const variantes = variantesDeTitulo(nombre).filter((v) => {
+      const k = claveTitulo(v.titulo);
+      if (!k || vistas.has(k)) return false;
+      vistas.add(k);
+      return true;
+    }).slice(0, 6);
+    for (const v of variantes) {
+      const anio = v.anio || anioDatos;
+      const encontrados = await buscarEnTmdb(v.titulo, { anio });
+      if (!encontrados.length) continue;
+      // Los de título igual ya en la lista; si no hay, los 3 primeros pueden serlo por un título alternativo (otro
+      // idioma), que solo viene en la ficha.
+      const iguales = encontrados.filter((c) => tituloCasaTmdb(c, v.titulo));
+      const aMirar = (iguales.length ? iguales : encontrados.slice(0, 3)).slice(0, 4);
+      const fichas = [];
+      for (const c of aMirar) {
+        const f = await fichaTmdb(c.medio, c.tmdb);
+        if (f && tituloCasaTmdb(f, v.titulo)) fichas.push(f);
+      }
+      if (!fichas.length) continue;
+      const anioCasa = (f) => anio && f.anio && Math.abs(f.anio - anio) <= 1;
+      const conDirector = (f) => (f.directores || []).some((d) => {
+        const ap = claveTitulo(d).split(' ').pop();
+        return ap && ap.length >= 3 && apellidoEnNombre(ap, v.resto);
+      });
+      const porDirector = fichas.filter((f) => conDirector(f) && (!anio || !f.anio || anioCasa(f)));
+      if (porDirector.length === 1) {
+        return { ficha: porDirector[0], titulo: v.titulo, por: `su director, ${porDirector[0].directores.join(', ')}, está en el nombre` };
+      }
+      // OTRO TÍTULO de la misma obra en el resto del nombre: dos trozos que casan, cada uno por su lado, con la misma
+      // ficha («Alucarda, la hija de las tinieblas Innocents from Hell - (1977)»: «Alucarda» + «Innocents from Hell»,
+      // su título en inglés). Solo títulos de 2+ palabras (uno de una palabra aparece en cualquier nombre).
+      const resto = ` ${v.resto} `;
+      const otroTitulo = (f) => [f.titulo, f.titulo_original, ...(f.titulos_alternativos || [])]
+        .map((t) => claveTitulo(t))
+        .find((k) => k && k !== claveTitulo(v.titulo) && k.split(' ').length >= 2 && resto.includes(` ${k} `));
+      const porOtroTitulo = fichas.filter((f) => otroTitulo(f) && (!anio || !f.anio || anioCasa(f)));
+      if (porOtroTitulo.length === 1) {
+        return { ficha: porOtroTitulo[0], titulo: v.titulo, por: `otro título suyo, «${otroTitulo(porOtroTitulo[0])}», está en el nombre` };
+      }
+      // Sin director, solo el nombre ENTERO (como en IMDb: un trozo corto tiene homónimos todos los años).
+      if (!v.completo) continue;
+      if (anio) {
+        const delAnio = fichas.filter(anioCasa);
+        if (delAnio.length === 1) return { ficha: delAnio[0], titulo: v.titulo, por: `título igual y año ${delAnio[0].anio}` };
+      } else if (fichas.length === 1 && iguales.length <= 1 && claveTitulo(v.titulo).split(' ').length >= 2) {
+        return { ficha: fichas[0], titulo: v.titulo, por: 'el único con ese título' };
+      }
+    }
+  }
+  return null;
+}
+
+/**
  * DURACIÓN de las obras únicas que IMDb no identificó: decide entre película y documental (`peliculaODocumental`).
  * Se lee solo la cabecera del vídeo más grande (MKV, MP4, AVI): unos KB por unidad, también a través de la red.
  */
@@ -2345,7 +2485,7 @@ async function duracionDeLasObras(acciones, { progreso = null } = {}) {
   // Con IMDb DUDOSO (homónimos) la duración puede desempatar; una obra en partes no (cada fichero es un trozo).
   // Solo para UNA obra (un vídeo y sus satélites): en un conjunto, el vídeo más grande es un capítulo.
   const dudosa = (a) => a.cat?.datos?.imdb_candidatos?.length > 1 && a.cat.datos.obra_unica;
-  const candidatas = acciones.filter((a) => a.tipo === 'clasificar' && !a.cat?.datos?.imdb && !(a.cat?.datos?.partes >= 2)
+  const candidatas = acciones.filter((a) => a.tipo === 'clasificar' && !a.cat?.datos?.imdb && !a.cat?.datos?.tmdb && !(a.cat?.datos?.partes >= 2)
     && (sinImdb(a) || dudosa(a)));
   const p = progreso?.(candidatas.length, 'Duración de las obras sin IMDb seguro');
   for (const a of candidatas) {

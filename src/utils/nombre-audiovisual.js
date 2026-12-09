@@ -269,7 +269,8 @@ export function variantesDeTitulo(nombre) {
   // Limpia un trozo: fuera el ruido técnico, los años y lo que no son letras.
   const esRuido = (w) => {
     const k = w.toLowerCase().replace(/[^a-z0-9]/g, '');
-    return !k || RUIDO_VARIANTE.has(k) || esAño(k);
+    // «D1», «CD2», «DVD1», «Disc3»: el número de disco de un ripeo («SOLARIS.TARKOWSKI.D1»).
+    return !k || RUIDO_VARIANTE.has(k) || esAño(k) || /^(d|cd|dvd|dis[ck])\d{1,2}$/.test(k);
   };
   const limpiar = (t) => String(t || '').replace(/_+/g, ' ').split(/\s+/).filter((w) => !esRuido(w))
     .join(' ').replace(/^[\s,;:.'’-]+|[\s,;:.'’-]+$/g, '').trim();
@@ -312,6 +313,15 @@ export function variantesDeTitulo(nombre) {
   const palabrasTodo = todo.split(/\s+/);
   for (let i = 2; i < palabrasTodo.length - 1; i++) {
     if (ARTICULOS.has(palabrasTodo[i].toLowerCase())) anadir(palabrasTodo.slice(i).join(' '));
+  }
+  // Principios y finales por PALABRAS, para los nombres sin separadores («SOLARIS.TARKOWSKI.D1» → «SOLARIS» +
+  // resto «tarkowski»): son trozos, así que solo valen corroborados por el director en el resto. Primero los más
+  // largos (más específicos); hasta 8 palabras, para no multiplicar las búsquedas.
+  if (palabrasTodo.length >= 2 && palabrasTodo.length <= 8) {
+    for (let k = palabrasTodo.length - 1; k >= 1; k--) {
+      anadir(palabrasTodo.slice(0, k).join(' '));
+      anadir(palabrasTodo.slice(palabrasTodo.length - k).join(' '));
+    }
   }
   return salida;
 }

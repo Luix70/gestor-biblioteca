@@ -1790,6 +1790,19 @@ de ficheros clasificado por CDU.
           documental) y sin una etiqueta de idioma delante o detrás («KOREAN Fighter In The Wind (2004)», «Amelie
           FRENCH»). Y los nombres de idioma ya no son ruido DENTRO del título: «The French Connection» se buscaba
           como «The Connection».
+        · TMDB (9-dic, `utils/buscador-tmdb.js`, token `TMDB_API_TOKEN` en .env = el «API Read Access Token» de
+          themoviedb.org → Settings → API; sin token no cambia nada): segunda autoridad audiovisual, DETRÁS de la
+          IMDb local, para las obras que esta no identificó con seguridad (pasada `scout·tmdbParaLasObras`, antes de
+          leer duraciones). Su buscador es difuso y conoce los títulos en otros idiomas; si da el id de IMDb y está en
+          la IMDb local, la ficha es la de IMDb (TMDB hace de traductor); si no, la de TMDB (`datos.tmdb`,
+          «movie/582143»), que la certeza acepta como la de IMDb. Mismo rigor que con IMDb: título IGUAL (principal,
+          original o alternativo) y corroborado por el director en el nombre, por OTRO título suyo en el nombre
+          («Alucarda, la hija de las tinieblas Innocents from Hell (1977)») o, solo el nombre entero, por el año o
+          por ser el único con ese título. Con homónimos en IMDb solo puede elegir a uno de ellos. Caché en
+          `logs/scout/cache-tmdb.json` (un repaso repetido no vuelve a preguntar).
+        · El apellido del director casa también con otra grafía cercana (mismas 4 letras, ≤ 2 cambios):
+          «SOLARIS.TARKOWSKI.D1» → Solaris (1972) de Tarkovsky. Los nombres sin separadores dan también sus
+          principios y finales por palabras como trozos, y «D1»/«CD2»/«DVD1» son números de disco.
     · Un año PEGADO a otras cifras ya no es una fecha: «0961193810.pdf» (un ISBN mal escrito) se leía como octubre
       de 1938 y el libro entraba como revista.
       · EDITORIAL LEÍDA POR LA VISIÓN EN LA CUBIERTA DE UN MAQUETADOR: en los ficheros de ePubLibre la cubierta lleva
