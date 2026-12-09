@@ -2418,7 +2418,8 @@ async function idiomasDeLasCopias(acciones, { progreso = null } = {}) {
  * original o alternativo) tiene que ser IGUAL a una variante del nombre, y además
  *   - un director suyo está en el resto del nombre, o
  *   - para el nombre ENTERO: con año, es el único igual de ese año (±1); sin año, el único igual y de 2+ palabras.
- * Con IMDb DUDOSO (homónimos), TMDB solo puede elegir a UNO de esos candidatos (su id de IMDb tiene que estar entre ellos).
+ * Con IMDb DUDOSO (homónimos), TMDB solo puede elegir a UNO de esos candidatos (su id de IMDb tiene que estar entre ellos)
+ * y por algo más que «el único con ese título» (director, otro título suyo, año). Y un vídeo solo nunca es una serie.
  */
 async function tmdbParaLasObras(acciones, { progreso = null } = {}) {
   if (!disponibleTmdb()) return;
@@ -2432,12 +2433,15 @@ async function tmdbParaLasObras(acciones, { progreso = null } = {}) {
     // El nombre de la unidad: la carpeta, o el vídeo si la unidad son ficheros sueltos.
     const nombreUnidad = a.ficheros?.length ? (a.ficheros.find((f) => esVideo(f)) || a.ficheros[0]) : path.basename(a.abs);
     const nombres = [...new Set([nombreUnidad, a.cat.datos?.titulo].filter(Boolean))];
+    // Con homónimos en IMDb, TMDB solo desempata entre ELLOS, y no vale «es el único con ese título»: que TMDB tenga
+    // uno solo dice solo que TMDB no tiene los otros (Lost.Tomb, 9-dic: IMDb dudaba entre la serie china de 2015 y el
+    // telefilme de 2002; TMDB solo conocía la serie y la dio por buena).
+    const dudosos = a.cat.datos?.imdb_candidatos;
+    const homonimosImdb = (dudosos?.length || 0) > 1;
     let hallado = null;
-    try { hallado = await identificarEnTmdb(nombres, a.cat.datos?.anio || null); } catch { hallado = null; }
+    try { hallado = await identificarEnTmdb(nombres, a.cat.datos?.anio || null, { homonimosImdb }); } catch { hallado = null; }
     if (!hallado) continue;
     let { ficha } = hallado;
-    // Con homónimos en IMDb, TMDB solo desempata entre ELLOS.
-    const dudosos = a.cat.datos?.imdb_candidatos;
     if (dudosos?.length && !dudosos.some((c) => c.imdb === ficha.imdb)) continue;
     // Traductor: con el id de IMDb, la ficha de la IMDb local (con el idioma original de TMDB si Wikidata no lo tiene).
     let r = null;
@@ -2448,6 +2452,10 @@ async function tmdbParaLasObras(acciones, { progreso = null } = {}) {
       }
     }
     if (!r) r = { tipo: tipoScoutDe(ficha), documental: ficha.generos.includes('Documentary'), ficha, candidatos: [ficha], seguro: true };
+    // UN SOLO VÍDEO no es una serie: una serie son episodios. Lost.Tomb era un único «Lost_Tomb.avi» de 700 MB y
+    // TMDB lo hacía la serie de 12 episodios. (Al revés sí: una película de IMDb troceada en capítulos sigue siendo
+    // esa obra.) Una miniserie en varias partes (The Character of Physical Law, 6 vídeos) no es un vídeo solo.
+    if (r.tipo === 'serie' && (await contarVideos(a)) <= 1) continue;
     const tipoBase = a.cat.tipo === 'serie' ? 'serie' : TIPOS.has(a.cat.tipo) ? a.cat.tipo : 'pelicula';
     const { imdb_candidatos: _fuera, ...datos } = a.cat.datos || {};
     const im = contrastarConImdb(tipoBase, { [tipoBase]: 1 }, datos,
@@ -2460,10 +2468,25 @@ async function tmdbParaLasObras(acciones, { progreso = null } = {}) {
 }
 
 /**
+ * Cuántos vídeos tiene una unidad: los ficheros sueltos que la forman, o los de su carpeta (a cualquier profundidad).
+ * Solo se cuenta para las que TMDB quiere hacer serie, así que el recorrido por la red es raro y corto.
+ */
+async function contarVideos(a) {
+  if (a.ficheros?.length) return a.ficheros.filter((f) => esVideo(f)).length;
+  try {
+    const entradas = await fs.readdir(a.abs, { recursive: true });
+    return entradas.filter((f) => esVideo(f)).length;
+  } catch {
+    return 0;
+  }
+}
+
+/**
  * Busca en TMDB las variantes de unos nombres (`variantesDeTitulo`) y devuelve la primera identificación
  * corroborada: { ficha, titulo, por } o null. Pide como mucho 6 variantes por nombre y 4 fichas por variante.
+ * Con `homonimosImdb` (IMDb dudaba entre varios con ese título) no se acepta «el único con ese título» de TMDB.
  */
-async function identificarEnTmdb(nombres, anioDatos) {
+async function identificarEnTmdb(nombres, anioDatos, { homonimosImdb = false } = {}) {
   const vistas = new Set();
   for (const nombre of nombres) {
     const variantes = variantesDeTitulo(nombre).filter((v) => {
@@ -2511,7 +2534,7 @@ async function identificarEnTmdb(nombres, anioDatos) {
       if (anio) {
         const delAnio = fichas.filter(anioCasa);
         if (delAnio.length === 1) return { ficha: delAnio[0], titulo: v.titulo, por: `título igual y año ${delAnio[0].anio}` };
-      } else if (fichas.length === 1 && iguales.length <= 1 && claveTitulo(v.titulo).split(' ').length >= 2) {
+      } else if (!homonimosImdb && fichas.length === 1 && iguales.length <= 1 && claveTitulo(v.titulo).split(' ').length >= 2) {
         return { ficha: fichas[0], titulo: v.titulo, por: 'el único con ese título' };
       }
     }

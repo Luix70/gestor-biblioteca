@@ -1798,7 +1798,9 @@ de ficheros clasificado por CDU.
           «movie/582143»), que la certeza acepta como la de IMDb. Mismo rigor que con IMDb: título IGUAL (principal,
           original o alternativo) y corroborado por el director en el nombre, por OTRO título suyo en el nombre
           («Alucarda, la hija de las tinieblas Innocents from Hell (1977)») o, solo el nombre entero, por el año o
-          por ser el único con ese título. Con homónimos en IMDb solo puede elegir a uno de ellos. Caché en
+          por ser el único con ese título. Con homónimos en IMDb solo puede elegir a uno de ellos, y no por «el
+          único con ese título» (que TMDB tenga uno solo dice solo que no tiene los otros); y UN SOLO vídeo nunca
+          es una serie (Lost.Tomb, 9-dic: un «Lost_Tomb.avi» de 87 min hecho la serie china de 2015). Caché en
           `logs/scout/cache-tmdb.json` (un repaso repetido no vuelve a preguntar).
         · El apellido del director casa también con otra grafía cercana (mismas 4 letras, ≤ 2 cambios):
           «SOLARIS.TARKOWSKI.D1» → Solaris (1972) de Tarkovsky. Los nombres sin separadores dan también sus
