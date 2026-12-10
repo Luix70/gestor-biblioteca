@@ -44,7 +44,7 @@ import { editarDocumento } from './editar-doc.js';
 import { resolverPersona } from './resolver-persona.js';
 import { indexarDoc } from './indice-busqueda.js';
 import { regenerarSidecarsDoc } from './registro.js';
-import { mismoTituloLibro } from './titulo-libro.js';
+import { mismoTituloLibro, tituloDesmentidoPorNombre } from './titulo-libro.js';
 import { datosDeIsbnAjeno, aplicarRetirada, nombresDeAutores, FIRMA_RECLASIFICAR } from './isbn-ajeno.js';
 import { editorialCoherenteConISBN } from './editorial-por-prefijo.js';
 import { datosDeObraDeCandidatas } from './datos-de-obra.js';
@@ -688,7 +688,10 @@ export async function reidentificarDoc(db, doc, { aplicar = false, usarApis = tr
     // Scientific (2002)») es malo aunque CONTENGA el bueno: lo que lleva de más es serie, autor, editorial y año, así
     // que el «no degradar» no aplica (8-oct).
     const esElNombreDelFichero = !!doc.nombre_archivo && normLite(String(doc.titulo || '')) === normLite(String(doc.nombre_archivo).replace(/\.[^.]+$/, ''));
-    const tituloMalo = tituloDebil(doc) || esTituloArtefacto(String(doc.titulo || '')) || esElNombreDelFichero;
+    // DESMENTIDO: la autoridad por este ISBN dice otro título y el NOMBRE del fichero le da la razón a ella, no al
+    // actual (metadatos de plantilla del PDF: «Pagetit», 10-dic). Misma regla que la ingesta (motor-enriquecimiento).
+    const desmentido = tituloDesmentidoPorNombre(doc.titulo, datos.titulo, doc.nombre_archivo);
+    const tituloMalo = tituloDebil(doc) || esTituloArtefacto(String(doc.titulo || '')) || esElNombreDelFichero || desmentido;
     if (tituloMejor) {
         const actual = String(doc.titulo || '');
         const malActual = tituloMalo;

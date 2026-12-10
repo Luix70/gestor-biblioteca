@@ -210,3 +210,54 @@ export function tituloClaramenteDistinto(a, b) {
     for (const w of A) if (B.has(w)) return false;
     return true;
 }
+
+// Sin artículo inicial (RE_ARTICULO_INICIAL, arriba): un nombre de fichero suele omitirlo o mandarlo al final
+// («Believing_Primate», «Temptation to Exist, The»).
+const sinArticulo = (comparable) => comparable.replace(RE_ARTICULO_INICIAL, '');
+const conCuerpo = (c) => c.split(' ').length >= 2 || c.replace(/ /g, '').length >= 8;
+const nombreComparable = (nombreFichero) =>
+    ` ${tituloComparable(String(nombreFichero || '').replace(/\.[a-z0-9]{1,5}$/i, '').replace(/[_.]+/g, ' '))} `;
+/** Parte principal del título (antes de «:» o « - »), comparable y sin artículo inicial. */
+const principalDe = (titulo) => sinArticulo(tituloComparable(String(titulo || '').split(/\s*:\s+|\s+[-–—]\s+/)[0]));
+
+/**
+ * ¿Está el título en el NOMBRE del fichero? Su parte principal (antes de «:» o « - »), sin artículo inicial y con
+ * cuerpo suficiente para no ser casualidad (2+ palabras u 8+ letras). Con `partes`, vale cualquiera de sus partes
+ * («Química Analítica — Vol. 21: D. Harvey» está en «D. Harvey - Modern Analytical Chemistry.pdf»).
+ */
+export function tituloEnNombreFichero(titulo, nombreFichero, { partes = false } = {}) {
+    const nombre = nombreComparable(nombreFichero);
+    if (!nombre.trim()) return false;
+    const trozos = [principalDe(titulo)];
+    if (partes) {
+        for (const t of String(titulo || '').split(/\s*[:;,]\s+|\s+[-–—]\s+/)) trozos.push(sinArticulo(tituloComparable(t)));
+    }
+    return trozos.some((c) => c && conCuerpo(c) && nombre.includes(` ${c} `));
+}
+
+/**
+ * ¿Desmienten el título de la ficha la autoridad POR SU ISBN y el nombre del fichero a la vez? Dos fuentes
+ * independientes contra una: el título viene de los metadatos del fichero y es un resto de plantilla o de otro
+ * documento («Pagetit» en «Neuroscience of Psychoactive Substance Use and Dependence (WHO, 2004) WW.pdf», 10-dic).
+ * Regla única para la ingesta (motor-enriquecimiento), el cotejo (reidentificar-doc) y el detector
+ * (scripts/detectar-titulos-desmentidos.js). Prudente:
+ *   - el de la autoridad está en el nombre y el actual no (ni ninguna de sus partes);
+ *   - no es el mismo libro (`mismoTituloLibro`) ni uno contiene al otro (el actual más completo: «Metaphysics
+ *     Books Z and H» frente a «Metaphysics»; o parte del de la autoridad).
+ */
+export function tituloDesmentidoPorNombre(actual, autoridad, nombreFichero) {
+    if (!actual || !autoridad || !nombreFichero) return false;
+    if (mismoTituloLibro(actual, autoridad)) return false;
+    const principal = principalDe(autoridad);
+    if (!principal) return false;
+    // Uno contiene al otro (sin espacios: «Le Morte Darthur» / «Le morte d'Arthur»): es el mismo libro dicho de otra
+    // manera — el actual más completo («Metaphysics Books Z and H» / «Metaphysics») o parte del de la autoridad
+    // («Una pista que despista» / «Mortadelo y Filemón: Una pista que despista»).
+    const pegado = (t) => t.replace(/ /g, '');
+    // El de la autoridad CON lo que lleva entre paréntesis o corchetes («Mortadelo y Filemón: [Una pista que despista]»).
+    const pegadoEntero = (t) => String(t || '').toLowerCase().normalize('NFD').replace(RE_DIACRITICOS, '').replace(/[^a-z0-9]+/g, '');
+    const actualPegado = pegado(sinArticulo(tituloComparable(actual)));
+    if (!actualPegado || actualPegado.includes(pegado(principal))
+        || pegadoEntero(autoridad).includes(actualPegado)) return false;
+    return tituloEnNombreFichero(autoridad, nombreFichero) && !tituloEnNombreFichero(actual, nombreFichero, { partes: true });
+}

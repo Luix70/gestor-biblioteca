@@ -4,7 +4,7 @@ import { buscarPorDOI } from './utils/buscador-crossref.js';
 import { fichaArxiv } from './utils/buscador-arxiv.js';
 import { cduDeArxiv, materiasDeArxiv, tipoArxiv } from './utils/arxiv-id.js';
 import { idiomaDeTexto } from './utils/idioma-texto.js';
-import { mismoTituloLibro } from './utils/titulo-libro.js';
+import { mismoTituloLibro, tituloDesmentidoPorNombre } from './utils/titulo-libro.js';
 import { autoresConAncla } from './utils/huecos-autoridad.js';
 import { validarISBN, validarISSN, variantesISBN } from './utils/identificadores.js';
 import { esTituloArtefacto, esAutorArtefacto } from './utils/parsear-nombre.js';
@@ -311,7 +311,15 @@ export async function enriquecerMetadatos(datosBase, contexto = {}) {
     // pega el autor al título) y sobre un título/autor NO fiable (identificador, nombre-de-fichero, artefacto).
     // Solo un título/autor de FICHERO fiable y NO-CIP (p. ej. metadatos de un EPUB) se conserva (conservador).
     const tituloNoFiable = !!(validarISBN(documento.titulo) || validarISSN(documento.titulo) || esTituloArtefacto(documento.titulo));
-    if ((documento._cipTitulo || tituloNoFiable || !primerValido(documento.titulo)) && datosExtra.titulo) {
+    // Título del fichero DESMENTIDO: la autoridad se halló por el ISBN del PROPIO fichero, dice otro título, y el
+    // NOMBRE del fichero le da la razón a ella y no al de los metadatos. Dos fuentes independientes contra una: el
+    // título de los metadatos es un resto de plantilla o de otro documento. Caso 10-dic: «Pagetit» (metadatos del
+    // PDF) en «Neuroscience of Psychoactive Substance Use and Dependence (WHO, 2004) WW.pdf», ISBN del CIP →
+    // Fichero con ese mismo título; se quedaba «Pagetit» hasta que una campaña pasara por él.
+    const autoridadPorIsbnPropio = !!datosExtra.isbn && variantesISBN(datosExtra.isbn).some((v) => isbnsArchivo.has(v));
+    const tituloDesmentido = autoridadPorIsbnPropio && primerValido(documento.titulo) && primerValido(datosExtra.titulo)
+        && tituloDesmentidoPorNombre(documento.titulo, datosExtra.titulo, documento.nombre_archivo);
+    if ((documento._cipTitulo || tituloNoFiable || tituloDesmentido || !primerValido(documento.titulo)) && datosExtra.titulo) {
         if (primerValido(documento.titulo) && documento.titulo !== datosExtra.titulo)
             documento.alertas_agente.push(`Título "${String(documento.titulo).slice(0, 50)}" sustituido por el de la autoridad (más fiable que el CIP/nombre): "${String(datosExtra.titulo).slice(0, 50)}".`);
         documento.titulo = datosExtra.titulo;

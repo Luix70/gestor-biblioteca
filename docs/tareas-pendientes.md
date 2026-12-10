@@ -17,6 +17,14 @@
 
 ## 1. Scripts por ejecutar
 
+### 0.49 Títulos de metadatos desmentidos por el ISBN y el nombre del fichero (10-dic) — en el PC o el NAS + panel
+«Pagetit», «f01 1..1», «Kluwer»… quedaban como título aunque el Fichero, por el ISBN del libro, y el nombre del fichero
+dijeran el bueno (ingesta arreglada: `titulo-libro·tituloDesmentidoPorNombre` en `motor-enriquecimiento` y `reidentificar-doc`).
+- [ ] Desplegar (la ingesta en curso deja de producirlos)
+- [ ] `node scripts/detectar-titulos-desmentidos.js` — medido desde el PC el 10-dic: **57** → crea la selección
+- [ ] Panel: Selecciones → «Título desmentido por ISBN y nombre» → ⚙️ Acciones → «🔎 Extraer ISBN» con «forzar»
+- [ ] Repetir el detector: debería quedar en 0
+
 ### 0.50 SCOUT, el «comprador» (5-dic) — en el PC, sobre M: (clasifica DENTRO de la unidad, no saca nada)
 - [ ] Censo de M: (`node scripts/scout-censo.js "M:\\"`) → revisar las eventualidades con Claude y decidir su trato.
 - [ ] Probar decisiones con ejemplos reales de M: (el usuario los va proponiendo). Hechos 5-dic: Pluralsight, Cinema 4D

@@ -1651,6 +1651,18 @@ de ficheros clasificado por CDU.
         acabaron en Cuarentena/otros el 5-dic: el título del nombre de fichero no se usaba, la puerta de
         `motor-catalogo` quitaba «none» por vacío y Mongo rechazaba la ficha sin título. Ahora toman el título del
         nombre de fichero; los que ya están en Cuarentena se arreglan con «Reingestar» tras desplegar.
+    · TÍTULO DESMENTIDO POR EL ISBN Y EL NOMBRE DEL FICHERO (10-dic): el título de los metadatos de un PDF/CHM
+      mandaba sobre la autoridad aunque fuera un resto de plantilla («Pagetit», «f01 1..1», «Kluwer», «ACDSee
+      ProPrint Job», «STUDENT CONSULT: Contact us», el apellido del autor…); solo se cambiaban los que el detector
+      de artefactos reconoce, y el resto esperaba a una campaña (con la ingesta masiva, mucho tiempo). Ahora, EN LA
+      INGESTA, si la autoridad hallada por el ISBN DEL PROPIO FICHERO dice otro título y el NOMBRE del fichero le
+      da la razón a ella (y no al de los metadatos), se toma el de la autoridad. Prudente: no si son el mismo libro
+      dicho de otra manera, si uno contiene al otro («Metaphysics Books Z and H» / «Metaphysics») o si alguna
+      parte del actual está en el nombre (tomos de serie «Methods in Molecular Biology — Vol. 97: …»). Regla
+      única `titulo-libro·tituloDesmentidoPorNombre`, también en «🔎 Extraer ISBN». Los que ya entraron (57 el
+      10-dic, medidos desde el PC):
+        sudo docker exec -t gestor-biblioteca node scripts/detectar-titulos-desmentidos.js   (crea la selección)
+      y Selecciones → «Título desmentido por ISBN y nombre» → ⚙️ Acciones → «🔎 Extraer ISBN» marcando «forzar».
     · CUARENTENA → «↩ REINGESTAR TODOS» (8-dic): en la cabecera de cada categoría (salvo duplicados, que tienen su
       «Reprocesar todos», e ilegibles, que necesitan una copia sana). Devuelve en segundo plano cada depósito a la
       CARPETA DEL INBOX de la que salió (según su estado.json; si no consta, a la raíz) para que conserve el
