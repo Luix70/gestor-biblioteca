@@ -71,6 +71,21 @@ function casa(fila, { autor, titulo }) {
   return significativas(autor).filter((w) => w.length >= 3).some((w) => autores.includes(w));
 }
 
+/**
+ * Las EDICIONES del Fichero de una obra cuyo título y autor ya se conocen (p. ej. por las etiquetas ID3 de un
+ * audiolibro), con el mismo rigor que la búsqueda por nombre: todas las palabras del título en el del registro y el
+ * apellido en sus autores. Son ediciones (la impresa, otro audio…), así que el llamador solo debe tomar de ellas lo
+ * que es de la OBRA (CDU, idioma, sinopsis), nunca el ISBN ni la editorial.
+ * @returns {Promise<Array|null>} null = sin Fichero
+ */
+export async function edicionesDeLaObra(titulo, autor, { limite = 40 } = {}) {
+  const p = { titulo, autor };
+  if (significativas(titulo).length === 0 || significativas(autor).filter((w) => w.length >= 3).length === 0) return [];
+  const filas = await buscarEdicionesEnFichero(titulo, autor, { limite });
+  if (filas === null) return null;
+  return filas.filter((f) => casa(f, p));
+}
+
 const cache = new Map();
 
 /**

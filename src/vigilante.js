@@ -1165,7 +1165,9 @@ async function clasificarDirectorio(dir, esRaiz, unidades) {
             // PDF de acompañamiento ya no cae en «transmedia débil», ni una carpeta con un curso en «audiolibro».
             if (guiaCarpeta?.accion === 'audiolibro') {
                 audiolibroVistas.add(ruta);
-                unidades.push({ esAudiolibro: true, carpeta: ruta, rutas: [ruta] });
+                // porGuia: la guía dice que la carpeta ES un audiolibro → se cataloga entera, se llamen como se llamen
+                // sus discos (ver audiolibro·detectarUnidades).
+                unidades.push({ esAudiolibro: true, porGuia: true, carpeta: ruta, rutas: [ruta] });
                 continue;
             }
             if (guiaCarpeta?.accion === 'coleccion-audiolibros') {
@@ -2786,9 +2788,16 @@ async function procesarCola() {
                 if (u.esAudiolibro) {
                     console.log(`\n📀 Audiolibro «${path.basename(u.carpeta)}»: catalogando (playlist + carrusel)…`);
                     try {
-                        const ra = await ingestarAudiolibro(u.carpeta, {});
+                        const ra = await ingestarAudiolibro(u.carpeta, { unaObra: !!u.porGuia });
                         const oks = (ra.resultados || []).filter((r) => r.ok);
-                        if (ra.ok) { oks.forEach((r) => console.log(`  ✔ «${r.titulo}» · ${r.audios} pistas · ${r.imagenes} imágenes`)); tally.audiolibro = (tally.audiolibro || 0) + oks.length; procesadas++; }
+                        if (ra.ok) {
+                            oks.forEach((r) => console.log(`  ✔ «${r.titulo}» · ${r.audios} pistas · ${r.imagenes} imágenes`));
+                            // Lo que NO entró se dice: antes un éxito parcial callaba las partes descartadas («ya
+                            // catalogado»), que se quedaban en el Inbox sin que el log lo contara (14-dic).
+                            (ra.resultados || []).filter((r) => !r.ok)
+                                .forEach((r) => console.warn(`  ⚠️  «${r.titulo}»: ${r.motivo} — esa parte se queda en el Inbox`));
+                            tally.audiolibro = (tally.audiolibro || 0) + oks.length; procesadas++;
+                        }
                         else {
                             console.warn(`  ✗ audiolibro: ${(ra.resultados || [])[0]?.motivo || 'sin resultado'} (se CONSERVA el origen)`);
                             if (ra.permanente) omitidasDefinitivas.add(u.carpeta); // ya catalogado: no reintentar (evita bucle)

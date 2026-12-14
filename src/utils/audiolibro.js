@@ -20,8 +20,9 @@ import { ObjectId } from 'mongodb';
 import { conectarDB } from '../database.js';
 import { DIR_CDU, MARCA_RUTA_FIJA } from '../mantenimiento/util-mantenimiento.js';
 import { arbolCDU } from './cdu-arbol.js';
-import { buscarEnFicheroLocal } from './buscador-local.js';
+import { buscarEquivalenciaExterna } from '../clasificador-cdu.js';
 import { buscarAutoridadPorISBN } from './autoridad-isbn.js';
+import { edicionesDeLaObra } from './obra-conocida.js';
 import { decodificarCodigoBarras } from './codigo-barras.js';
 import { indexarDoc } from './indice-busqueda.js';
 import { agregarMetadatos, esAudio, leerMetadatosAudio } from './lector-audio.js';
@@ -101,6 +102,76 @@ export function parseCarpeta(nombre) {
     // Quita el año del título si quedó pegado.
     if (anio) titulo = titulo.replace(new RegExp('\\b' + anio + '\\b', 'g'), '').replace(/\s{2,}/g, ' ').trim();
     return { autor, titulo: titulo || limpio, anio: anio ? Number(anio) : null };
+}
+
+// Texto plano para comparar: minúsculas, sin acentos, solo letras y números separados por un espacio.
+const plano = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+// Separadores y año que quedan alrededor del autor: «. Robert J. Hutchinson. 2007» → «Robert J. Hutchinson».
+// (new RegExp: las clases con guion y espacio se corrompían como literales.)
+const RE_ANIO_SUELTO = new RegExp('\\b(?:19|20)\\d{2}\\b', 'g');
+const RE_BORDES = new RegExp('^[\\s.,;:()\\[\\]_–—-]+|[\\s.,;:()\\[\\]_–—-]+$', 'g');
+// Palabra de un nombre de persona: «Robert», «J.», «McCarthy», «O'Brien», «García-Márquez».
+const RE_PALABRA_NOMBRE = new RegExp("^(?:\\p{Lu}\\.?|\\p{Lu}[\\p{L}'’-]+)$", 'u');
+
+/**
+ * Autor que SIGUE al título en el nombre de la carpeta: «The Politically Incorrect Guide to the Bible. Robert J.
+ * Hutchinson. 2007» (14-dic: el audiolibro se catalogó sin autor). Partir ese nombre a ciegas es ambiguo — los
+ * puntos de las iniciales parecen separadores —, pero cuando el título ya se sabe por el ID3 y el nombre EMPIEZA por
+ * él, lo que queda detrás, sin el año ni los separadores, es el autor. Solo se acepta si parece un nombre de persona
+ * (2-5 palabras con mayúscula o iniciales); si no, null y no se inventa nada.
+ */
+export function autorTrasTitulo(nombreCarpeta, titulo) {
+    const limpio = limpiarNombreCarpeta(nombreCarpeta);
+    const delTitulo = plano(titulo).split(' ').filter(Boolean);
+    if (!delTitulo.length) return null;
+    // Se recorren las palabras del nombre (con su posición) hasta cubrir las del título, en el mismo orden.
+    const palabras = [...limpio.matchAll(/[\p{L}\p{N}]+/gu)];
+    if (palabras.length <= delTitulo.length) return null;
+    for (let i = 0; i < delTitulo.length; i++) {
+        if (plano(palabras[i][0]) !== delTitulo[i]) return null;
+    }
+    const ultima = palabras[delTitulo.length - 1];
+    const resto = limpio.slice(ultima.index + ultima[0].length)
+        .replace(RE_ANIO_SUELTO, ' ')
+        .replace(/\s{2,}/g, ' ')
+        .replace(RE_BORDES, '')
+        .trim();
+    const trozos = resto.split(/\s+/).filter(Boolean);
+    if (trozos.length < 2 || trozos.length > 5) return null;
+    return trozos.every((t) => RE_PALABRA_NOMBRE.test(t)) ? resto : null;
+}
+
+/**
+ * Datos de la OBRA desde el Fichero por título + autor, cuando la contraportada no dio un ISBN. Sin esto, todo
+ * audiolibro sin etiqueta de género caía en la CDU 82 (literatura) por defecto: «The Politically Incorrect Guide to
+ * the Bible» acabó en 8/82 (14-dic), cuando su edición impresa trae Dewey 220.1 y LCC BS480 → CDU 27.
+ * Las filas son EDICIONES (la impresa, otros audios), así que solo se toma lo que es de la obra: la CDU (la del
+ * registro, o traducida de su Dewey/LCC con la tabla determinista — sin IA y sin aprender nada en la caché), el
+ * idioma y la sinopsis. Nunca el ISBN ni la editorial: serían los de otra edición.
+ * @returns {Promise<null|{cdu, dewey, lcc, idioma, sinopsis}>}
+ */
+async function datosDeObraPorTitulo(titulo, autor) {
+    if (!titulo || !autor) return null;
+    const filas = await edicionesDeLaObra(titulo, autor).catch(() => null);
+    if (!filas?.length) return null;
+    const datos = { cdu: null, dewey: null, lcc: null, idioma: null, sinopsis: null };
+    const isbns = [...new Set(filas.map((f) => f.isbn).filter(Boolean))].slice(0, 8);
+    for (const isbn of isbns) {
+        const a = await buscarAutoridadPorISBN([isbn], { enLinea: false }).catch(() => null);
+        if (!a) continue;
+        if (!datos.cdu && /^\d/.test(String(a.cdu || ''))) datos.cdu = a.cdu;   // con clase principal
+        if (!datos.dewey && a.dewey) datos.dewey = a.dewey;
+        if (!datos.lcc && a.lcc) datos.lcc = a.lcc;
+        if (!datos.idioma && a.idioma) datos.idioma = a.idioma;
+        if (!datos.sinopsis && a.sinopsis) datos.sinopsis = a.sinopsis;
+        if (datos.cdu && datos.sinopsis) break;
+    }
+    if (!datos.cdu && datos.dewey) datos.cdu = await buscarEquivalenciaExterna('dewey', datos.dewey).catch(() => null);
+    if (!datos.cdu && datos.lcc) datos.cdu = await buscarEquivalenciaExterna('lcc', datos.lcc).catch(() => null);
+    if (!datos.idioma) datos.idioma = filas.find((f) => f.idioma)?.idioma || null;
+    return datos;
 }
 
 // CDU deducida (editable) a partir del género del ID3. Por defecto 82 (Literatura).
@@ -190,13 +261,15 @@ export async function leerISBNdeImagenes(imagenes) {
  *   · si hay audio DIRECTAMENTE en la carpeta → ella misma es UN audiolibro (con sus CDs/imágenes debajo);
  *   · si el audio solo está en subcarpetas → cada subcarpeta inmediata con audio es un audiolibro (contenedor,
  *     p. ej. «53.Audiolibros» con cuatro dentro).
+ * Con `unaObra` (la guía de la carpeta dice «audiolibro»: quien la escribió vio el árbol y decidió que es UNA obra,
+ * no una colección, que tiene su propia acción) la carpeta entera es la unidad, se llamen como se llamen sus discos.
  */
-async function detectarUnidades(dir) {
+async function detectarUnidades(dir, { unaObra = false } = {}) {
     const files = await listarFicheros(dir);
     const audios = files.filter((f) => esAudio(f.nombre));
     if (!audios.length) return [];
     const directos = audios.some((a) => !a.rel.includes('/'));
-    if (directos) return [{ carpeta: dir, nombre: path.basename(dir), files }];
+    if (directos || unaObra) return [{ carpeta: dir, nombre: path.basename(dir), files }];
     const hijos = [...new Set(audios.map((a) => a.rel.split('/')[0]))];
     // DISCOS de UNA obra (CD1/CD2/CD3, «Título CD N», «Disco 2»…): si TODAS las subcarpetas con audio son
     // discos y comparten la MISMA base (sin el sufijo de disco), es UN SOLO audiolibro repartido en CDs, no
@@ -213,8 +286,12 @@ async function detectarUnidades(dir) {
     }));
 }
 
-/** Plan de UN audiolibro a partir de sus ficheros (audios ordenados, imágenes, metadatos agregados). */
-async function planUnidad(unidad) {
+/**
+ * Plan de UN audiolibro a partir de sus ficheros (audios ordenados, imágenes, metadatos agregados).
+ * `cacheMetas` (ruta → metadatos) evita releer las etiquetas cuando el mismo fichero se planifica dos veces
+ * (al unir los discos de una obra, ver analizarAudiolibro).
+ */
+async function planUnidad(unidad, cacheMetas = new Map()) {
     const audiosF = unidad.files.filter((f) => esAudio(f.nombre))
         .sort((a, b) => a.rel.localeCompare(b.rel, 'es', { numeric: true })); // orden natural: CD1/01, CD1/02, CD2/01…
     const imagenesF = unidad.files.filter((f) => esImagen(f.nombre))
@@ -223,13 +300,17 @@ async function planUnidad(unidad) {
 
     // Metadatos: se leen TODAS las pistas (para dar título propio a cada una en la playlist) y se agregan.
     const metas = [];
-    for (const a of audiosF) metas.push(await leerMetadatosAudio(a.abs));
+    for (const a of audiosF) {
+        if (!cacheMetas.has(a.abs)) cacheMetas.set(a.abs, await leerMetadatosAudio(a.abs));
+        metas.push(cacheMetas.get(a.abs));
+    }
     const agg = agregarMetadatos(metas);
 
-    // Título/autor/año: ID3 primero, nombre de carpeta como respaldo.
+    // Título/autor/año: ID3 primero, nombre de carpeta como respaldo. Si el ID3 da el título pero no el autor, el
+    // autor puede venir DETRÁS del título en el nombre de la carpeta («Título. Autor. Año»).
     const deCarpeta = parseCarpeta(unidad.nombre);
     let titulo = agg.titulo || deCarpeta.titulo || limpiarNombreCarpeta(unidad.nombre);
-    let autor = agg.autor || deCarpeta.autor || null;
+    let autor = agg.autor || deCarpeta.autor || (agg.titulo ? autorTrasTitulo(unidad.nombre, agg.titulo) : null) || null;
     let anio = agg.anio || deCarpeta.anio || null;
     let cdu = cduDeGenero(agg.genero);
     let idioma = deducirIdioma([titulo, autor, unidad.nombre].filter(Boolean).join(' '));
@@ -256,6 +337,19 @@ async function planUnidad(unidad) {
             sinopsis = f.sinopsis || null;
             dewey = f.dewey || null;
             lcc = f.lcc || null;
+        }
+    }
+
+    // Sin ISBN en la contraportada: la OBRA por título + autor en el Fichero (CDU, idioma, sinopsis; ver
+    // datosDeObraPorTitulo). Como arriba, lo autoritativo gana a la deducción por género/acentos.
+    if (!ficheroHit && autor) {
+        const obra = await datosDeObraPorTitulo(titulo, autor);
+        if (obra) {
+            if (obra.cdu) cdu = obra.cdu;
+            if (obra.idioma) idioma = obra.idioma;
+            sinopsis = sinopsis || obra.sinopsis;
+            dewey = dewey || obra.dewey;
+            lcc = lcc || obra.lcc;
         }
     }
 
@@ -287,11 +381,29 @@ async function planUnidad(unidad) {
     };
 }
 
-/** Analiza una carpeta soltada y devuelve el PLAN (una o varias unidades-audiolibro). Sin efectos. */
-export async function analizarAudiolibro(dir) {
-    const unidades = await detectarUnidades(dir);
+/**
+ * Analiza una carpeta soltada y devuelve el PLAN (una o varias unidades-audiolibro). Sin efectos.
+ *
+ * DISCOS CON NOMBRE DE OBRA (14-dic): «PIG to the Bible - 01» … «- 07» no llevan la palabra «CD»/«Disco», así que
+ * detectarUnidades los tomaba por siete audiolibros distintos. Los siete tenían el MISMO título en el ID3, de modo
+ * que se catalogó el primero que se procesó (el 07) y los otros seis se descartaron como «ya catalogado» y se
+ * quedaron en el Inbox. El nombre no basta para saber si son discos (los tomos de una serie, «Harry Potter 1, 2…»,
+ * también se diferencian solo en el número), pero el título SÍ: obras distintas tienen títulos distintos. Si todas
+ * las unidades de la carpeta salen con el mismo título, son las partes de UNA obra → una sola unidad. Aunque el
+ * título fuese genérico y fueran obras distintas, unirlas no pierde nada; partirlas tiraba todas menos una.
+ * @param {{unaObra?: boolean}} opts  unaObra: la carpeta entera es un audiolibro (lo dice su guía)
+ */
+export async function analizarAudiolibro(dir, { unaObra = false } = {}) {
+    const cacheMetas = new Map();
+    const unidades = await detectarUnidades(dir, { unaObra });
     const planes = [];
-    for (const u of unidades) planes.push(await planUnidad(u));
+    for (const u of unidades) planes.push(await planUnidad(u, cacheMetas));
+    const clave = plano(planes[0]?.titulo);
+    if (planes.length > 1 && clave && planes.every((p) => plano(p.titulo) === clave)) {
+        const files = await listarFicheros(dir);
+        const unida = await planUnidad({ carpeta: dir, nombre: path.basename(dir), files }, cacheMetas);
+        return { dir, unidades: [unida], discosUnidos: planes.length };
+    }
     return { dir, unidades: planes };
 }
 
@@ -312,10 +424,11 @@ const DIR_PORTADAS = '.portadas';
  * Ingesta REAL: por cada audiolibro detectado copia su carpeta VERBATIM a `<cdu>/audiolibros/<carpeta>/`,
  * crea UN documento `naturaleza:'audiolibro'` (playlist + carrusel con TODAS las imágenes) y, tras VERIFICAR
  * la copia, recicla el origen. No borra ni fusiona: un re-drop del mismo título se omite (anti-duplicados).
+ * `unaObra`: la carpeta entera es UN audiolibro (su guía lo dice), ver detectarUnidades.
  */
-export async function ingestarAudiolibro(dir, { db: dbArg, reciclarOrigen = true } = {}) {
+export async function ingestarAudiolibro(dir, { db: dbArg, reciclarOrigen = true, unaObra = false } = {}) {
     const db = dbArg || await conectarDB();
-    const { unidades } = await analizarAudiolibro(dir);
+    const { unidades } = await analizarAudiolibro(dir, { unaObra });
     if (!unidades.length) return { ok: false, motivo: 'no se encontró audio que catalogar' };
 
     const bib = db.collection('biblioteca');

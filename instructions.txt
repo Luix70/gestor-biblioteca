@@ -1663,6 +1663,20 @@ de ficheros clasificado por CDU.
       10-dic, medidos desde el PC):
         sudo docker exec -t gestor-biblioteca node scripts/detectar-titulos-desmentidos.js   (crea la selección)
       y Selecciones → «Título desmentido por ISBN y nombre» → ⚙️ Acciones → «🔎 Extraer ISBN» marcando «forzar».
+    · AUDIOLIBRO EN DISCOS CON NOMBRE DE OBRA (14-dic): «The Politically Incorrect Guide to the Bible» venía en siete
+      subcarpetas «PIG to the Bible - 01» … «- 07». Como sus nombres no llevan «CD»/«Disco», se tomaron por siete
+      audiolibros; los siete tenían el mismo título en el ID3, así que se catalogó el primero que se procesó (el 07) y
+      los otros seis se descartaron como «ya catalogado» y se quedaron en el Inbox, sin que el log lo dijera. Ahora:
+      (1) si todas las unidades de una carpeta salen con el MISMO título, son discos de UNA obra → un solo audiolibro
+      (los tomos de una serie tienen títulos distintos, así que no se juntan); (2) si la guía de la carpeta dice
+      «audiolibro», la carpeta entera es uno, se llamen como se llamen sus discos; (3) si una parte no entra, el log
+      lo avisa. Además, sin ISBN en la contraportada, el audiolibro busca la OBRA en el Fichero por título + autor
+      y toma de ella la CDU (o la traduce de su Dewey/LCC con la tabla, sin IA), el idioma y la sinopsis — nunca el
+      ISBN ni la editorial, que serían de otra edición. Antes todo audiolibro sin género caía en la CDU 82
+      (literatura): este iba a 8/82 y ahora va a la 27. Y el autor que sigue al título en el nombre de la carpeta
+      («Título. Robert J. Hutchinson. 2007») se toma cuando el ID3 no lo trae.
+      Para recatalogar uno que entró partido: borrar su ficha en el panel, dejar la carpeta entera en el Inbox y
+      reiniciar el contenedor (el Vigilante recuerda en memoria lo que dio «ya catalogado» y no lo reintenta).
     · CUARENTENA → «↩ REINGESTAR TODOS» (8-dic): en la cabecera de cada categoría (salvo duplicados, que tienen su
       «Reprocesar todos», e ilegibles, que necesitan una copia sana). Devuelve en segundo plano cada depósito a la
       CARPETA DEL INBOX de la que salió (según su estado.json; si no consta, a la raíz) para que conserve el

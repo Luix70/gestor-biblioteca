@@ -25,6 +25,15 @@ dijeran el bueno (ingesta arreglada: `titulo-libro·tituloDesmentidoPorNombre` e
 - [ ] Panel: Selecciones → «Título desmentido por ISBN y nombre» → ⚙️ Acciones → «🔎 Extraer ISBN» con «forzar»
 - [ ] Repetir el detector: debería quedar en 0
 
+### 0.495 Audiolibro partido por discos: «The Politically Incorrect Guide to the Bible» (14-dic) — NAS + panel
+Solo se catalogó el disco 07 (ficha 6b1e6892655bb04393fbf7c5, CDU 82 y sin autor); los discos 01-06 se quedaron en
+el Inbox. Ingesta arreglada (`audiolibro·analizarAudiolibro` une los discos del mismo título; guía «audiolibro» = carpeta
+entera). El disco 07 ya está copiado otra vez en la carpeta del Inbox.
+- [ ] Desplegar
+- [ ] Panel: borrar la ficha 6b1e6892655bb04393fbf7c5 (su carpeta `8/82/82/audiolibros/PIG to the Bible - 07` va a la Papelera)
+- [ ] `sudo docker restart gestor-biblioteca` (olvida el «ya catalogado» que el Vigilante guarda en memoria)
+- [ ] Comprobar: una ficha, 171 pistas en 7 discos, autor Robert J. Hutchinson, CDU 27
+
 ### 0.50 SCOUT, el «comprador» (5-dic) — en el PC, sobre M: (clasifica DENTRO de la unidad, no saca nada)
 - [ ] Censo de M: (`node scripts/scout-censo.js "M:\\"`) → revisar las eventualidades con Claude y decidir su trato.
 - [ ] Probar decisiones con ejemplos reales de M: (el usuario los va proponiendo). Hechos 5-dic: Pluralsight, Cinema 4D
