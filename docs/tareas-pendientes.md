@@ -594,6 +594,17 @@ evidencia; y la descripción del código se genera con referencias (hecho el 8-o
 - [ ] **ISBN de los DjVu desde su capa de texto** (`djvutxt`): ~96 DjVu sin ISBN.
 - [ ] **Imagen Docker en Debian 11**: cuando haya que rehacer la capa de apt, apuntar apt a `archive.debian.org`.
       NO migrar a Debian 12: DSM 6.2.4 → Docker 20.10.3 bloquea `clone3` y Node no arrancaría.
+- [ ] **Espacio en Atlas — decidir estrategia en FEBRERO 2027** (medido 14-dic, aplazado por el usuario: la ingesta
+      debería bajar de ritmo). Estado: BD principal **339 MB lógicos de 512** (66 %; `biblioteca` 303 MB / 87.862
+      fichas, `autores` 28 MB / 93.976), auxiliar 108 MB. Ritmo 30 días: ~650 fichas/día ≈ 2,5 MB/día → a ese ritmo
+      se llena a finales de febrero. `adelgazar-bd.js` ya no rasca nada. Reparto medio por ficha (3,4 KB, muestra de
+      3.000): `sinopsis` 17 %, `imagenes` 16 % (ruta completa repetida), `alertas_agente` 15 %, `mantenimiento` 12 %,
+      `deshacer` 3 %. Palancas, de menos a más esfuerzo (medir primero en seco; copia `copia-base.js` + OK antes de
+      aplicar): (1) **autores huérfanos** (más autores que fichas; mirar TODAS las referencias: biblioteca,
+      contribuciones, obras, colecciones); (2) **podar `alertas_agente` y `deshacer` antiguos** (~30-50 MB; respetar las
+      alertas que lee el código, ver `alertas-informativas.js`); (3) **compactar `mantenimiento`** a solo versiones
+      (~20-30 MB); (4) **rutas de imagen relativas** a `ruta_base` (~30 MB, mucho código); (5) plan de pago de Atlas o
+      clúster propio para `biblioteca`. Primero volver a medir (`dbStats` + ritmo de los últimos 30 días).
 
 ---
 
