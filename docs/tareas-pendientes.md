@@ -40,10 +40,11 @@ entera). El disco 07 ya está copiado otra vez en la carpeta del Inbox.
 documentos reciben su audio, 15 copias idénticas a la Papelera, 53 fichas de audiolibro retiradas, el audio de 2013 05
 se recupera de la Papelera (se había perdido del árbol por el fallo de `copiarVerificado`), 0 errores.
 - [x] Copia de la base (hecha por el usuario, 14-dic)
-- [ ] Desplegar
-- [ ] `sudo docker exec -t gestor-biblioteca node scripts/adjuntar-audio-documentos.js` (ensayo en el NAS: mismo resultado)
-- [ ] `sudo docker exec -t gestor-biblioteca node scripts/adjuntar-audio-documentos.js --ejecutar`
-- [ ] Comprobar en el panel: «Hot English nº 132 (2013)» con reproductor (19 pistas) y adjunto «Audio»; la ficha vieja
+- [x] Desplegar
+- [x] `sudo docker exec -t gestor-biblioteca node scripts/adjuntar-audio-documentos.js` (ensayo en el NAS: mismo resultado)
+- [x] `sudo docker exec -t gestor-biblioteca node scripts/adjuntar-audio-documentos.js --ejecutar` (14-dic; verificado:
+      0 fichas de audio de Hot English, pistas en su sitio, nº 133/136/138 rellenados, colecciones de audio borradas)
+- [x] Comprobar en el panel: «Hot English nº 132 (2013)» con reproductor (19 pistas) y adjunto «Audio»; la ficha vieja
       6b1f10f4655bb04393fbf90a redirige a ella; las colecciones «Learn Hot English 2013/2014» ya no existen
 - [ ] Revisar la selección «Número con audio: fecha o nº a revisar (1)» (nº 120: «febrero 2012» → enero)
 - [ ] Opcional: «Hero with a Thousand Faces» (Campbell) y «The Facility Management Handbook» tienen audio aparte con
