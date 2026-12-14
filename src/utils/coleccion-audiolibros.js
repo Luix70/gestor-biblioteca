@@ -14,7 +14,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ObjectId } from 'mongodb';
 import { conectarDB } from '../database.js';
-import { DIR_CDU, MARCA_RUTA_FIJA } from '../mantenimiento/util-mantenimiento.js';
+import { DIR_CDU, MARCA_RUTA_FIJA, carpetaDeDoc } from '../mantenimiento/util-mantenimiento.js';
+import { audiolibroConMismasPistas, mismoAudio } from './audio-de-documento.js';   // ya catalogado con otro título
 import { buscarEnFicheroLocal } from './buscador-local.js';
 import { buscarAutoridadPorISBN } from './autoridad-isbn.js';
 import { cduDeGenero, deducirIdioma, etiquetaDisco, leerISBNdeImagenes, mejorTituloPista } from './audiolibro.js';
@@ -430,6 +431,31 @@ export async function ingestarColeccionAudiolibros(dir, { db: dbArg, reciclarOri
     const resultados = [];
 
     for (const c of colecciones) {
+        // YA CATALOGADO CON OTRO TÍTULO (14-dic): el anti-duplicados de abajo compara títulos dentro de la colección,
+        // y un audiolibro que entró antes SUELTO (con el título del ID3) se volvía a catalogar aquí con el de su
+        // carpeta — 15 audios de Hot English, dos fichas y dos copias en disco cada uno. Un miembro que es SOLO audio
+        // (sin PDF, vídeo ni material) y cuyas pistas son, byte a byte, las de una ficha existente, no se copia: su
+        // carpeta de origen va a la Papelera (se puede recuperar) y se sigue con los demás.
+        const repetidos = [];
+        for (const m of c.miembros) {
+            if (!m.audiolibro || m.plano || (m.pdfs || []).length || (m.videos || []).length || (m.material || []).length) continue;
+            const previo = await audiolibroConMismasPistas(db, (m.audiolibro.audios || []).map((a) => a.rel)).catch(() => null);
+            if (!previo) continue;
+            const dirMiembro = path.join(c.dir, m.nombre);
+            if (!(await mismoAudio(dirMiembro, carpetaDeDoc(previo), { bytes: true }).catch(() => false))) continue;
+            if (await reciclarCarpeta(dirMiembro, 'audiolibro-ya-catalogado')) {
+                console.log(`  ♻️  «${m.nombre}»: mismas pistas que «${previo.titulo}» (${previo._id}), ya catalogado → Papelera.`);
+                repetidos.push(m);
+            }
+        }
+        if (repetidos.length) {
+            c.miembros = c.miembros.filter((m) => !repetidos.includes(m));
+            if (!c.miembros.length) {
+                resultados.push({ coleccion: c.nombre, ok: false, permanente: true, motivo: 'todos sus audiolibros ya estaban catalogados (mismas pistas)' });
+                continue;
+            }
+        }
+
         // Anti-duplicados MIEMBRO A MIEMBRO (mismo criterio que transmedia.js). El guardián «todo o nada»
         // anterior rechazaba la colección ENTERA si ya existía con aunque fuera 1 documento → lo que FALTABA no
         // entraba NUNCA: una colección incompleta era INCOMPLETABLE. Ahora se compara el plan con lo YA
@@ -458,14 +484,15 @@ export async function ingestarColeccionAudiolibros(dir, { db: dbArg, reciclarOri
         const cdu = moda(c.miembros.map((m) => m.audiolibro?.cdu)) || '82';
         const idiomaCol = moda(c.miembros.map((m) => m.audiolibro?.idioma)) || 'es';
         const segs = arbolCDU(cdu).segmentos;
-        const carpetaCol = path.join(DIR_CDU, ...segs, 'audiolibros', c.nombre);
-        const webCol = webDe(carpetaCol);
+        let carpetaCol = path.join(DIR_CDU, ...segs, 'audiolibros', c.nombre);
+        let webCol = webDe(carpetaCol);
 
         // 1) COPIA VERBATIM + verificación (conserva el origen si el origen aún cambiaba).
         // Al COMPLETAR (la colección ya existía) NO se limpia el destino: se fusiona sobre lo que hay, para no
         // borrar las portadas derivadas ni los ficheros de los documentos ya catalogados.
-        const { integra, huella: copiado } = await copiarVerificado(c.dir, carpetaCol, { limpiarDestino: !prev });
+        const { integra, huella: copiado, destino } = await copiarVerificado(c.dir, carpetaCol, { limpiarDestino: !prev });
         if (!integra) { resultados.push({ coleccion: c.nombre, ok: false, motivo: 'copia no íntegra (origen aún cambiaba): se conserva el origen' }); continue; }
+        if (destino && destino !== carpetaCol) { carpetaCol = destino; webCol = webDe(destino); }
         await fs.writeFile(path.join(carpetaCol, MARCA_RUTA_FIJA), `coleccion-audiolibros: ${c.nombre}\n`).catch(() => {});
 
         // 2) Colección.

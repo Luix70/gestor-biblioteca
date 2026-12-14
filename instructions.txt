@@ -1677,6 +1677,40 @@ de ficheros clasificado por CDU.
       («Título. Robert J. Hutchinson. 2007») se toma cuando el ID3 no lo trae.
       Para recatalogar uno que entró partido: borrar su ficha en el panel, dejar la carpeta entera en el Inbox y
       reiniciar el contenedor (el Vigilante recuerda en memoria lo que dio «ya catalogado» y no lo reintenta).
+    · AUDIO DE UNA REVISTA (O DE UN LIBRO) DENTRO DE SU FICHA (14-dic, `utils/audio-de-documento.js`): una carpeta que
+      se llama como un documento más una marca de audio («Learn Hot English 2013 03 (audio)» junto a «Learn Hot
+      English 2013 03.pdf»; marcas: «(audio)», «audio», «mp3», «CD», al principio o al final) es el AUDIO de ese
+      documento, no un audiolibro. La ingesta la deja esperar mientras su documento siga en el Inbox y, en cuanto está
+      catalogado, la copia a «Audio/» dentro de la carpeta del documento: su ficha gana el reproductor con todas las
+      pistas (títulos del ID3), el formato «audio» y el adjunto «Audio» en «📎 Material». Si llega otra copia idéntica
+      del mismo audio, va a la Papelera; una distinta se guarda al lado como «Audio (2)». Una carpeta que contiene
+      esos audios (un año de la revista) se recorre por dentro en vez de catalogarse como colección de audiolibros.
+      Fuera de su carpeta, solo se busca el documento en la base si el nombre es distintivo (≥ 6 letras: «2013 03
+      (audio)» casaría con cualquier revista). Una guía tuya que diga otra cosa (audiolibro, transmedia…) manda.
+      · Antes se catalogaban como audiolibros sueltos: 49 de Hot English (2012-2014), 15 de ellos dos veces porque
+        el envío venía repetido y la «colección de audiolibros» solo miraba títulos. Ahora una colección de
+        audiolibros tampoco vuelve a catalogar un audiolibro que ya está con OTRO título: si sus pistas son las de
+        una ficha existente (mismos nombres y mismos bytes), su carpeta va a la Papelera.
+      · Arreglo de lo ya catalogado: `node scripts/adjuntar-audio-documentos.js` (ensayo) y `--ejecutar` EN EL NAS
+        (mueve ficheros del árbol). Retira cada ficha de audiolibro con redirección a su documento; rellena el nº de
+        la revista con el que dicen las pistas («HE 133 - trk 01») si la ficha no lo tiene; no toca un par cuyas
+        pistas contradicen al documento; y lleva a una selección los números cuya fecha no casa con su audio y su
+        nombre (nº 120 «febrero 2012», que es enero). `--par <audio>:<documento>` empareja a mano un libro y su
+        audio con nombres distintos. Si el audio falta en el árbol, lo busca en la Papelera (mismo nombre y pistas).
+      · FECHAR POR LOS VECINOS (`fechaPorVecinos`/`numeroPorVecinos`): un número que solo tiene nº se fecha con los
+        de su cabecera que tienen nº y fecha, solo si cae entre dos que avanzan al mismo paso (tantos números como
+        meses); con un número doble o un especial en medio no se adivina.
+    · COPIA AL ÁRBOL QUE YA NO BORRA LO AJENO (14-dic, `transmedia·copiarVerificado`): al COMPLETAR una colección ya
+      existente (transmedia o de audiolibros) la verificación comparaba el origen con la carpeta ENTERA, que ya tenía
+      los miembros anteriores; nunca cuadraba, la daba por «no íntegra» y BORRABA la carpeta de la colección con los
+      ficheros de los documentos ya catalogados (13-dic: se perdió del árbol el audio de Hot English 2013 05; su
+      original seguía en la Papelera). Ahora se verifica fichero a fichero solo lo copiado y, si falla, se retira solo
+      lo que esa copia añadió. Y una copia NUEVA cuyo destino ya existe con ficheros (otro documento con el mismo
+      nombre de carpeta) ya no lo borra: copia a un nombre libre al lado («X (2)»). Revisado el árbol: no hay más
+      fichas de audiolibros/transmedia/software perdidas por esto.
+    · MOVER POR CDU SE LLEVA TAMBIÉN LAS PISTAS (14-dic, `util-mantenimiento·reubicarPorCdu`): al cambiar de CDU se
+      reescribían portada e imágenes, pero no `audios[]` ni `textos[]`: un documento con audio quedaba con el
+      reproductor apuntando a la carpeta vieja. Ahora van con la carpeta (también los que la comparten o viven dentro).
     · CUARENTENA → «↩ REINGESTAR TODOS» (8-dic): en la cabecera de cada categoría (salvo duplicados, que tienen su
       «Reprocesar todos», e ilegibles, que necesitan una copia sana). Devuelve en segundo plano cada depósito a la
       CARPETA DEL INBOX de la que salió (según su estado.json; si no consta, a la raíz) para que conserve el

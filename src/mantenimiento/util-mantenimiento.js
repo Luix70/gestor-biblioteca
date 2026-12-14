@@ -335,7 +335,7 @@ export async function reubicarPorCdu(doc, nuevaCdu, { recolocar = false } = {}) 
     const db = existeVieja ? await conectarDB() : null;
     const companeros = db
         ? await db.collection('biblioteca').find({ ruta_base: doc.ruta_base, _id: { $ne: doc._id } },
-            { projection: { cdu: 1, portada: 1, imagenes: 1 } }).toArray()
+            { projection: { cdu: 1, portada: 1, imagenes: 1, audios: 1, textos: 1 } }).toArray()
         : [];
     if (companeros.length && !companeros.every((c) => String(c.cdu || '').trim() === destinoCdu)) {
         if (recolocar) return null;
@@ -386,9 +386,24 @@ export async function reubicarPorCdu(doc, nuevaCdu, { recolocar = false } = {}) 
 
     // Recalcular las rutas internas (portada/imágenes) que llevaban el prefijo viejo.
     const remap = (p) => (p && p.startsWith(rutaBaseVieja) ? rutaBaseNueva + p.slice(rutaBaseVieja.length) : p);
+    // Pistas (`audios[]`) y lecturas/versiones (`textos[]`) también llevan la ruta de la carpeta: van con ella. Antes
+    // solo se reescribían portada e imágenes, y un documento con audio que cambiaba de CDU se quedaba con las pistas
+    // apuntando a la carpeta vieja (14-dic, al adjuntar el audio de Hot English a cada número de la revista). Muchos
+    // llamadores no proyectan esos campos: si no vienen en `doc`, se leen aquí.
+    const remapLista = (lista) => (Array.isArray(lista) && lista.length ? lista.map((x) => (x?.ruta ? { ...x, ruta: remap(x.ruta) } : x)) : null);
+    let audiosDoc = doc.audios, textosDoc = doc.textos;
+    if ((audiosDoc === undefined || textosDoc === undefined) && doc._id) {
+        const dbLectura = await conectarDB();
+        const full = await dbLectura.collection('biblioteca').findOne({ _id: doc._id }, { projection: { audios: 1, textos: 1 } }).catch(() => null);
+        if (audiosDoc === undefined) audiosDoc = full?.audios;
+        if (textosDoc === undefined) textosDoc = full?.textos;
+    }
     const set = { cdu: destinoCdu, ruta_base: rutaBaseNueva };
     if (doc.portada) set.portada = remap(doc.portada);
     if (doc.imagenes?.length) set.imagenes = doc.imagenes.map(im => ({ ...im, ruta: remap(im.ruta) }));
+    const audiosNuevos = remapLista(audiosDoc), textosNuevos = remapLista(textosDoc);
+    if (audiosNuevos) set.audios = audiosNuevos;
+    if (textosNuevos) set.textos = textosNuevos;
 
     // Sin carpeta en disco (p.ej. API fuera del NAS) o mismo destino → solo BD.
     // Recolocar sin carpeta en disco (p. ej. ejecutado fuera del NAS): no se toca NADA — cambiar solo la ruta en
@@ -413,7 +428,7 @@ export async function reubicarPorCdu(doc, nuevaCdu, { recolocar = false } = {}) 
     const escaparRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const anidados = await db.collection('biblioteca').find(
         { ruta_base: { $regex: `^${escaparRegex(rutaBaseVieja)}/` } },
-        { projection: { ruta_base: 1, portada: 1, imagenes: 1 } }).toArray();
+        { projection: { ruta_base: 1, portada: 1, imagenes: 1, audios: 1, textos: 1 } }).toArray();
 
     await moverCarpetaConVerificacion(carpetaVieja, carpetaNueva, archivosEnBD);
     // Los que compartían la carpeta van con ella: su ruta, su portada y sus imágenes, al sitio nuevo.
@@ -421,12 +436,16 @@ export async function reubicarPorCdu(doc, nuevaCdu, { recolocar = false } = {}) 
         const cs = { ruta_base: rutaBaseNueva, fecha_actualizacion: new Date() };
         if (c.portada) cs.portada = remap(c.portada);
         if (c.imagenes?.length) cs.imagenes = c.imagenes.map((im) => ({ ...im, ruta: remap(im.ruta) }));
+        if (remapLista(c.audios)) cs.audios = remapLista(c.audios);
+        if (remapLista(c.textos)) cs.textos = remapLista(c.textos);
         await db.collection('biblioteca').updateOne({ _id: c._id }, { $set: cs });
     }
     for (const a of anidados) {
         const as = { ruta_base: remap(a.ruta_base), fecha_actualizacion: new Date() };
         if (a.portada) as.portada = remap(a.portada);
         if (a.imagenes?.length) as.imagenes = a.imagenes.map((im) => ({ ...im, ruta: remap(im.ruta) }));
+        if (remapLista(a.audios)) as.audios = remapLista(a.audios);
+        if (remapLista(a.textos)) as.textos = remapLista(a.textos);
         await db.collection('biblioteca').updateOne({ _id: a._id }, {
             $set: as,
             $push: { alertas_agente: `Carpeta movida junto con la de otro documento, en la que vivía: «${a.ruta_base}» → «${as.ruta_base}».` },

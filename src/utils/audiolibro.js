@@ -444,10 +444,12 @@ export async function ingestarAudiolibro(dir, { db: dbArg, reciclarOrigen = true
 
         // Destino: <árbol CDU>/audiolibros/<nombre-carpeta>/ (estructura interna verbatim).
         const segsCdu = arbolCDU(u.cdu).segmentos;
-        const carpetaDest = path.join(DIR_CDU, ...segsCdu, 'audiolibros', u.nombreCarpeta);
-        const webDest = webDe(carpetaDest);
+        let carpetaDest = path.join(DIR_CDU, ...segsCdu, 'audiolibros', u.nombreCarpeta);
 
-        const { integra, huella: copiado } = await copiarVerificado(u.carpeta, carpetaDest);
+        // Si ya hay otra carpeta con ese nombre (otro audiolibro), copiarVerificado copia a un nombre libre al lado.
+        const { integra, huella: copiado, destino } = await copiarVerificado(u.carpeta, carpetaDest);
+        carpetaDest = destino || carpetaDest;
+        const webDest = webDe(carpetaDest);
         if (!integra) { resultados.push({ titulo: u.titulo, ok: false, motivo: 'copia no íntegra (origen aún cambiaba): se conserva el origen' }); algunoConservado = true; continue; }
         await fs.writeFile(path.join(carpetaDest, MARCA_RUTA_FIJA), `audiolibro: ${u.titulo}\n`).catch(() => {});
 

@@ -34,6 +34,21 @@ entera). El disco 07 ya está copiado otra vez en la carpeta del Inbox.
 - [ ] `sudo docker restart gestor-biblioteca` (olvida el «ya catalogado» que el Vigilante guarda en memoria)
 - [ ] Comprobar: una ficha, 171 pistas en 7 discos, autor Robert J. Hutchinson, CDU 27
 
+### 0.496 Audio de Hot English (y 4 libros) dentro de su ficha (14-dic) — NAS
+49 audios de Hot English 2012-2014 catalogados como audiolibros sueltos (15 repetidos) + 4 libros con su audio aparte
+(Le Grec Ancien, Treasure Island, Pronunciation of Ancient Greek, Phonétique en dialogues). Ensayo en el PC: 38
+documentos reciben su audio, 15 copias idénticas a la Papelera, 53 fichas de audiolibro retiradas, el audio de 2013 05
+se recupera de la Papelera (se había perdido del árbol por el fallo de `copiarVerificado`), 0 errores.
+- [x] Copia de la base (hecha por el usuario, 14-dic)
+- [ ] Desplegar
+- [ ] `sudo docker exec -t gestor-biblioteca node scripts/adjuntar-audio-documentos.js` (ensayo en el NAS: mismo resultado)
+- [ ] `sudo docker exec -t gestor-biblioteca node scripts/adjuntar-audio-documentos.js --ejecutar`
+- [ ] Comprobar en el panel: «Hot English nº 132 (2013)» con reproductor (19 pistas) y adjunto «Audio»; la ficha vieja
+      6b1f10f4655bb04393fbf90a redirige a ella; las colecciones «Learn Hot English 2013/2014» ya no existen
+- [ ] Revisar la selección «Número con audio: fecha o nº a revisar (1)» (nº 120: «febrero 2012» → enero)
+- [ ] Opcional: «Hero with a Thousand Faces» (Campbell) y «The Facility Management Handbook» tienen audio aparte con
+      otro nombre; si es su material: `--par <audio>:<documento>` (ids en el informe de Claude del 14-dic)
+
 ### 0.50 SCOUT, el «comprador» (5-dic) — en el PC, sobre M: (clasifica DENTRO de la unidad, no saca nada)
 - [ ] Censo de M: (`node scripts/scout-censo.js "M:\\"`) → revisar las eventualidades con Claude y decidir su trato.
 - [ ] Probar decisiones con ejemplos reales de M: (el usuario los va proponiendo). Hechos 5-dic: Pluralsight, Cinema 4D

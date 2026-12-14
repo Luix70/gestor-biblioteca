@@ -20,7 +20,8 @@ import { tomarTurno, intentarTurno, estadoTurno, conTurno } from './utils/turno-
 import { reciclar, reciclarCarpeta } from './utils/papelera.js';
 import { retirarCarpeta } from './utils/borrado-seguro.js';
 import { esCarpetaTransmedia, esTransmediaFuerte, ingestarTransmedia, ingestarSoftware, ingestarIntacta, ingestarLibroConMaterial } from './utils/transmedia.js';
-import { esCarpetaAudiolibro, ingestarAudiolibro } from './utils/audiolibro.js';
+import { esCarpetaAudiolibro, ingestarAudiolibro, analizarAudiolibro } from './utils/audiolibro.js';
+import { destinoDeCarpetaAudio, contieneAudiosDeDocumento, adjuntarAudio } from './utils/audio-de-documento.js'; // el audio de un número/libro va a SU ficha
 import { esColeccionAudiolibros, ingestarColeccionAudiolibros } from './utils/coleccion-audiolibros.js';
 import { esAudio } from './utils/lector-audio.js';
 import { esDocumentoLeible } from './utils/criba-material.js';   // fuente ÚNICA de «qué es un documento» // FUENTE ÚNICA de extensiones de audio (ampliada: Audible .aax/.aa, etc.)
@@ -494,6 +495,8 @@ const audiolibroVistas = new Set();
 // Carpetas ya detectadas como COLECCIÓN de audiolibros (pegajoso): varios audiolibros → una colección con
 // un doc por libro (+ PDFs/vídeos miembros). Se comprueba tras transmedia-fuerte y antes del audiolibro suelto.
 const colAudioVistas = new Set();
+// Carpetas de audio que esperan a que se catalogue su documento hermano (se anuncia una vez).
+const audiosEsperandoDoc = new Set();
 // Carpetas que dieron un resultado DEFINITIVO de duplicado (transmedia «ya existe la colección», audiolibro
 // «ya catalogado»): se DEJAN de reintentar para no entrar en bucle (se reprocesarían en cada escaneo). El
 // origen se conserva en el Inbox (con .noborrar); el usuario decide qué hacer. Se olvida al desaparecer.
@@ -700,7 +703,7 @@ async function listarUnidades() {
     // Estas tres guardan también carpetas ANIDADAS («College Books/Turbulent Skies»): compararlas con las del primer
     // nivel las olvidaba en cada escaneo, y el «no se reintenta» volvía a intentarse cada 10 s. Se olvida lo que ya
     // no existe en disco (se sacó del Inbox).
-    for (const conjunto of [omitidasDefinitivas, omitidasGuia, noCatalogablesAvisadas]) {
+    for (const conjunto of [omitidasDefinitivas, omitidasGuia, noCatalogablesAvisadas, audiosEsperandoDoc]) {
         for (const dir of conjunto) if (!dirsActuales.has(dir) && !(await rutaExiste(dir))) conjunto.delete(dir);
     }
     for (const dir of carpetasAplazadas.keys()) if (!dirsActuales.has(dir) && !(await rutaExiste(dir))) carpetasAplazadas.delete(dir);
@@ -819,7 +822,7 @@ export async function planificarInbox() {
     //    rastro — el usuario ve la carpeta catalogada y no sabe que 3 libros no han entrado. Solo se auditan
     //    las carpetas que se catalogan FICHERO A FICHERO: en transmedia/software/intacta/audiolibro la
     //    carpeta se conserva ENTERA, así que ahí nada se queda fuera.
-    const preservada = (u) => u.esTransmedia || u.esSoftware || u.esIntacta || u.esLibroMaterial || u.esColeccionAudio || u.esAudiolibro;
+    const preservada = (u) => u.esTransmedia || u.esSoftware || u.esIntacta || u.esLibroMaterial || u.esColeccionAudio || u.esAudiolibro || u.esAudioDeDocumento;
     // Los ficheros «usados» se cuentan de TODAS las unidades, no solo de las de esa carpeta: la auditoría es
     // RECURSIVA, así que al mirar una carpeta padre se topa con ficheros que pertenecen a unidades de sus
     // HIJAS. Con un conjunto por-carpeta se denunciaban como «no entran» 72 libros que sí se catalogan —
@@ -1016,6 +1019,8 @@ function describirUnidad(u) {
     if (u.esTransmedia) return { ...base, tipo: 'transmedia', titulo: nombre(u.carpeta), documentos: null, efecto: 'estructura preservada (ruta_fija): un documento por cada fichero legible + el resto como material.' };
     if (u.esColeccionAudio) return { ...base, tipo: 'colección de audiolibros', titulo: nombre(u.carpeta), documentos: null, contarAudio: u.carpeta,
         efecto: 'una colección con un documento por libro (el audio manda).' };
+    if (u.esAudioDeDocumento) return { ...base, tipo: 'audio de un documento', titulo: nombre(u.carpeta), documentos: 0, contarAudio: u.carpeta,
+        efecto: `se adjunta a «${u.doc?.titulo || '?'}» (carpeta «Audio/» + reproductor en su ficha); no crea ficha propia.` };
     if (u.esAudiolibro) return { ...base, tipo: 'audiolibro', titulo: nombre(u.carpeta), documentos: 1, contarAudio: u.carpeta,
         efecto: '1 documento con playlist; las pistas se conservan (ruta_fija).' };
     if (u.esImagenes) return { ...base, tipo: 'libro escaneado', titulo: nombre(u.carpeta) || nombre(u.rutas?.[0]), documentos: 1, efecto: `1 documento a partir de ${(u.rutas || []).length} imágenes.` };
@@ -1112,6 +1117,22 @@ async function clasificarDirectorio(dir, esRaiz, unidades) {
                     console.log(`  ⏭️  ${e.name}: OMITIR (guía${porque}) — no se cataloga.`);
                 }
                 continue;
+            }
+            // AUDIO DE UN DOCUMENTO (14-dic): «Learn Hot English 2013 03 (audio)» junto a «Learn Hot English 2013 03.pdf»
+            // es el audio de ESE número, no un audiolibro. Espera a que su documento se catalogue y se le adjunta (dentro
+            // de su ficha: reproductor + carpeta «Audio/»). Antes se catalogaban como audiolibros sueltos (49 de Hot
+            // English, 15 de ellos dos veces). Una guía tuya que diga otra cosa (audiolibro, transmedia…) manda.
+            const guiaPropia = guiaCarpeta?.accion && guiaCarpeta.accion !== 'normal' && guiaCarpeta.perfil?.origen !== 'agente';
+            if (!guiaPropia) {
+                const adj = await destinoDeCarpetaAudio(await conectarDB(), ruta).catch(() => ({ estado: 'no' }));
+                if (adj.estado === 'esperar') {
+                    if (!audiosEsperandoDoc.has(ruta)) { audiosEsperandoDoc.add(ruta); console.log(`  🎧 ${e.name}: audio de un documento — ${adj.motivo}.`); }
+                    continue;
+                }
+                if (adj.estado === 'adjuntar') {
+                    unidades.push({ esAudioDeDocumento: true, carpeta: ruta, rutas: [ruta], doc: adj.doc });
+                    continue;
+                }
             }
             if (guiaCarpeta?.accion === 'intacta') {
                 // INTACTA = «esto es UNA COSA: consérvala íntegra y déjame un registro». NO es transmedia (eso
@@ -1244,6 +1265,14 @@ async function clasificarDirectorio(dir, esRaiz, unidades) {
             // trata como un mini-Inbox y se RECURRE, para NO dejar que la autodetección agresiva (transmedia /
             // colección de audiolibros) se trague todo el bloque e ignore las guías internas. Cada hijo se
             // detecta/guía por su cuenta (obra, software, audiolibro, colección, doc suelto…).
+            // Una carpeta que GUARDA audios de documentos (el año de Hot English, o lo que queda de él cuando sus PDF
+            // ya entraron) se recorre por dentro: si no, la cascada de abajo se la tragaba entera como «colección de
+            // audiolibros» (13-dic).
+            if (!guiaPropia && await contieneAudiosDeDocumento(await conectarDB(), ruta).catch(() => false)) {
+                dropsADisolver.add(ruta);
+                await clasificarDirectorio(ruta, false, unidades);
+                continue;
+            }
             if (await tieneDescendientesGuiados(ruta)) {
                 dropsADisolver.add(ruta); // buzón que se disuelve al vaciarse (sus hijos se catalogan aparte)
                 await clasificarDirectorio(ruta, false, unidades);
@@ -2781,6 +2810,30 @@ async function procesarCola() {
                             else aplazarCarpeta(u.carpeta, rt.motivo);
                         }
                     } catch (err) { console.error(`  ✗ transmedia falló: ${err.message} (se CONSERVA el origen)`); aplazarCarpeta(u.carpeta, err.message); }
+                    continue;
+                }
+                // AUDIO DE UN DOCUMENTO: la carpeta se copia (verificada) a «Audio/» dentro de la carpeta del documento,
+                // que gana la lista de pistas; el origen va a la Papelera. Una copia idéntica de un audio ya adjunto va
+                // directa a la Papelera. Ver utils/audio-de-documento.js.
+                if (u.esAudioDeDocumento) {
+                    console.log(`\n🎧 Audio de «${u.doc.titulo}»: adjuntando «${path.basename(u.carpeta)}»…`);
+                    try {
+                        if (!(await carpetaEstable(u.carpeta))) { console.log('  ⏳ aún copiándose — se espera.'); continue; }
+                        // Títulos de pista ricos (ID3), disco y duración: los mismos que tendría un audiolibro.
+                        const plan = await analizarAudiolibro(u.carpeta, { unaObra: true }).catch(() => null);
+                        const pistas = plan?.unidades?.[0]?.audios?.map((a) => ({ rel: a.rel, titulo: a.titulo, grupo: a.grupo, duracion: a.duracion })) || null;
+                        const r = await adjuntarAudio(await conectarDB(), u.doc, u.carpeta, { pistas, mover: false, ejecutar: true });
+                        if (r.ok) {
+                            const que = r.accion === 'duplicado' ? 'copia idéntica de su audio → Papelera'
+                                : r.accion === 'segunda-copia' ? `otra copia distinta, guardada en «${path.basename(r.destino)}»`
+                                    : `${r.pistas} pistas en «${path.basename(r.destino)}»`;
+                            console.log(`  ✔ ${que} · ${u.doc.ruta_base}`);
+                            tally.audioDocumento = (tally.audioDocumento || 0) + 1; procesadas++;
+                        } else {
+                            console.warn(`  ✗ audio de documento: ${r.motivo} (se CONSERVA el origen)`);
+                            aplazarCarpeta(u.carpeta, r.motivo);
+                        }
+                    } catch (err) { console.error(`  ✗ audio de documento falló: ${err.message} (se CONSERVA el origen)`); aplazarCarpeta(u.carpeta, err.message); }
                     continue;
                 }
                 // AUDIOLIBRO PURO: copia verbatim + 1 documento (playlist + carrusel) por audiolibro; recicla el

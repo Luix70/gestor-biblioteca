@@ -23,6 +23,11 @@ function dirReciclaje() {
     return path.isAbsolute(v) ? v : path.resolve(RAIZ, v);
 }
 
+/** La carpeta de la Papelera, para quien tenga que BUSCAR algo reciclado (p. ej. un audio que falta en el árbol). */
+export function dirPapelera() {
+    return dirReciclaje();
+}
+
 function nombreSeguro(s) {
     return String(s || '')
         .replace(/[<>:"/\\|?*'\n\r]+/g, '_').replace(/\s+/g, '_').replace(/_+/g, '_')

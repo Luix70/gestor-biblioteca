@@ -22,6 +22,7 @@ import { resolverCabecera } from './colecciones.js';
 import { calcularHashArchivo } from './hash-archivo.js';
 import { indexarDoc } from './indice-busqueda.js';
 import { reciclarCarpeta } from './papelera.js';
+import { destinoLibre } from './mover-arbol.js';
 import { rasterizarPaginas } from './rasterizar-pdf.js';
 import { resolverPersona } from './resolver-persona.js';
 import { esAudio } from './lector-audio.js'; // FUENTE ÚNICA de extensiones de audio (ampliada: Audible .aax/.aa, etc.)
@@ -401,23 +402,67 @@ async function copiarArbolResiliente(origen, destino) {
  *   (.portadas/) ni los ficheros de los documentos que ya existen. `huella` ignora lo oculto, así que la
  *   verificación sigue cuadrando.
  */
+/**
+ * Copia `origen` a `destino` y VERIFICA que llegó entero (cada fichero del origen, con su tamaño). Devuelve
+ * `{integra, huella, destino}` — `destino` es donde se copió DE VERDAD (ver abajo) y `huella` la del origen copiado.
+ *
+ * · limpiarDestino=true (destino NUEVO): si ya existe una carpeta con ficheros con ese nombre, NO es de esta copia —
+ *   es la de otro documento que se llama igual, o lo que dejó un intento que se cayó— y NUNCA se borra: se copia a
+ *   un nombre libre al lado («X (2)»). Antes se borraba con `fs.rm` sin mirar.
+ * · limpiarDestino=false (COMPLETAR una colección que ya existe): se fusiona sobre lo que hay y se verifica SOLO lo
+ *   copiado. Si no cuadra, se retira solo lo que esta copia añadió. Antes se comparaba el origen con la carpeta
+ *   ENTERA (que ya tenía los miembros anteriores): nunca cuadraba, se daba por «no íntegra» y se borraba el destino
+ *   entero, con los ficheros de los documentos ya catalogados (13-dic, «Learn Hot English 2013»: se perdió del árbol
+ *   el audio de 2013 05; su original seguía en la Papelera).
+ */
 export async function copiarVerificado(origen, destino, { limpiarDestino = true } = {}) {
-    if (limpiarDestino) await fs.rm(destino, { recursive: true, force: true }).catch(() => {}); // parcial de un intento anterior
-    await fs.mkdir(path.dirname(destino), { recursive: true });
-    await copiarArbolResiliente(origen, destino);
-    const [orig, dest] = await Promise.all([huella(origen), huella(destino)]);
+    let final = destino;
+    if (limpiarDestino && (await huella(destino)).n > 0) final = await destinoLibre(destino);
+    const previos = limpiarDestino ? new Set() : new Set((await listaRelativa(final)).map((f) => f.rel));
+    await fs.mkdir(path.dirname(final), { recursive: true });
+    await copiarArbolResiliente(origen, final);
+    const deOrigen = await listaRelativa(origen);
+    const orig = { n: deOrigen.length, bytes: deOrigen.reduce((t, f) => t + f.bytes, 0) };
     // ORIGEN VACÍO O DESAPARECIDO ⇒ NUNCA íntegra. Sin esta guarda, `0 === 0` daba `integra:true`: una copia de
     // NADA se daba por buena y el llamante catalogaba documentos apuntando a una carpeta VACÍA (y reciclaba un
     // origen que ya no estaba). Caso real: colecciones ANIDADAS —la padre recicla su carpeta entera y, al tocarle
     // a la hija, su origen ya no existe—; `copiarArbolResiliente` se traga el ENOENT en silencio (por diseño:
     // resiste a que una entrada desaparezca a mitad) y la verificación no lo veía. De ahí los mp3 inalcanzables.
-    if (orig.n === 0) {
-        await fs.rm(destino, { recursive: true, force: true }).catch(() => {});
-        return { integra: false, huella: dest, vacio: true };
+    let integra = orig.n > 0;
+    if (integra) {
+        for (const f of deOrigen) {
+            const st = await fs.stat(path.join(final, f.rel)).catch(() => null);
+            if (!st || st.size !== f.bytes) { integra = false; break; }
+        }
     }
-    const integra = orig.n === dest.n && orig.bytes === dest.bytes;
-    if (!integra) await fs.rm(destino, { recursive: true, force: true }).catch(() => {}); // no dejar la parcial
-    return { integra, huella: dest };
+    if (!integra) {
+        if (limpiarDestino) {
+            await fs.rm(final, { recursive: true, force: true }).catch(() => {}); // era nueva: solo tiene lo de esta copia
+        } else {
+            for (const f of await listaRelativa(final)) {
+                if (!previos.has(f.rel)) await fs.rm(path.join(final, f.rel), { force: true }).catch(() => {});
+            }
+        }
+        return { integra: false, huella: orig, destino: final, vacio: orig.n === 0 };
+    }
+    return { integra: true, huella: orig, destino: final };
+}
+
+/** Ficheros de un árbol (rutas relativas, sin los ignorados) con su tamaño. Vacío si no existe. */
+async function listaRelativa(dir) {
+    const out = [];
+    const pila = [''];
+    while (pila.length) {
+        const rel = pila.pop();
+        let ents; try { ents = await fs.readdir(path.join(dir, rel), { withFileTypes: true }); } catch { continue; }
+        for (const e of ents) {
+            if (ignorar(e.name)) continue;
+            const r = rel ? path.join(rel, e.name) : e.name;
+            if (e.isDirectory()) pila.push(r);
+            else { try { out.push({ rel: r, bytes: (await fs.stat(path.join(dir, r))).size }); } catch { /* desapareció */ } }
+        }
+    }
+    return out;
 }
 export async function huella(dir) {
     let n = 0, bytes = 0;
@@ -482,15 +527,16 @@ export async function ingestarTransmedia(dirOrigen, { db: dbArg, reciclarOrigen 
 
     // Destino: <árbol CDU>/transmedia/<nombre-colección>/… (una sola rama; la estructura interna se preserva).
     const segsCdu = arbolCDU(plan.cdu).segmentos;
-    const carpetaColeccion = path.join(DIR_CDU, ...segsCdu, 'transmedia', plan.nombreColeccion);
-    const webColeccion = webDe(carpetaColeccion);
+    let carpetaColeccion = path.join(DIR_CDU, ...segsCdu, 'transmedia', plan.nombreColeccion);
+    let webColeccion = webDe(carpetaColeccion);
 
     // 1) COPIA VERBATIM + verificación (nunca se borra el origen si la copia no quedó íntegra; si el origen
     //    seguía copiándose, orig≠dest → falla, se limpia la parcial y se reintenta en el próximo escaneo).
     // Al COMPLETAR una colección existente NO se limpia el destino: se fusiona, para no borrar las portadas
     // derivadas (.portadas/) ni los ficheros de los documentos ya catalogados.
-    const { integra, huella: copiado } = await copiarVerificado(plan.raiz, carpetaColeccion, { limpiarDestino: !colPrevia });
+    const { integra, huella: copiado, destino } = await copiarVerificado(plan.raiz, carpetaColeccion, { limpiarDestino: !colPrevia });
     if (!integra) return { ok: false, motivo: 'la copia al árbol CDU no cuadró (el origen aún cambiaba): se CONSERVA el origen y se limpió la copia parcial' };
+    if (destino && destino !== carpetaColeccion) { carpetaColeccion = destino; webColeccion = webDe(destino); }
     // Marcador que protege TODO el subárbol de Integridad/Conformador (no podar/mover/reciclar).
     await fs.writeFile(path.join(carpetaColeccion, MARCA_RUTA_FIJA), `transmedia: ${plan.nombreColeccion}\n`).catch(() => {});
 
@@ -696,8 +742,8 @@ async function primeraImagenDe(raizAbs) {
 async function ingestarBloqueVerbatim(dirOrigen, { db: dbArg, reciclarOrigen = true, naturaleza, cdu, rama, nombreDefecto } = {}) {
     const db = dbArg || await conectarDB();
     const nombre = path.basename(dirOrigen).trim() || nombreDefecto;
-    const carpetaDestino = path.join(DIR_CDU, ...arbolCDU(cdu).segmentos, rama, nombre);
-    const webBase = webDe(carpetaDestino);
+    let carpetaDestino = path.join(DIR_CDU, ...arbolCDU(cdu).segmentos, rama, nombre);
+    let webBase = webDe(carpetaDestino);
 
     // Anti-duplicado: si ya hay un documento con esta ruta_base, no re-catalogar (evita duplicar un re-drop).
     const previa = await db.collection('biblioteca').findOne({ naturaleza, ruta_base: webBase }, { projection: { _id: 1 } });
@@ -706,9 +752,11 @@ async function ingestarBloqueVerbatim(dirOrigen, { db: dbArg, reciclarOrigen = t
     const totales = await huella(dirOrigen);
     if (!totales.n) return { ok: false, motivo: 'carpeta vacía: nada que catalogar' };
 
-    // 1) Copia verbatim + verificación (nunca se borra el origen si no quedó íntegra).
-    const { integra, huella: copiado } = await copiarVerificado(dirOrigen, carpetaDestino);
+    // 1) Copia verbatim + verificación (nunca se borra el origen si no quedó íntegra). Una carpeta de otro con el
+    //    mismo nombre no se pisa: copiarVerificado usa un nombre libre al lado y lo devuelve.
+    const { integra, huella: copiado, destino } = await copiarVerificado(dirOrigen, carpetaDestino);
     if (!integra) return { ok: false, motivo: 'la copia al árbol CDU no cuadró (el origen aún cambiaba): se conserva el origen' };
+    if (destino && destino !== carpetaDestino) { carpetaDestino = destino; webBase = webDe(destino); }
     await fs.writeFile(path.join(carpetaDestino, MARCA_RUTA_FIJA), `${naturaleza}: ${nombre}\n`).catch(() => {});
 
     // 2) UN documento (+ portada = 1ª imagen del bloque, si hay). El software es su propio tipo_recurso; el
@@ -804,13 +852,14 @@ async function ingestarLibroHtml(dirOrigen, { db: dbArg, reciclarOrigen = true, 
     const cdu = modernizarCDU(String(aut?.cdu || '').trim()) || perfil.materia_cdu || '000';
 
     // 2) Copia verbatim + verificación (nunca se borra el origen si no quedó íntegra).
-    const carpetaDestino = path.join(DIR_CDU, ...arbolCDU(cdu).segmentos, 'libros', nombreCarpeta);
-    const webBase = webDe(carpetaDestino);
+    let carpetaDestino = path.join(DIR_CDU, ...arbolCDU(cdu).segmentos, 'libros', nombreCarpeta);
+    let webBase = webDe(carpetaDestino);
     const previa = await db.collection('biblioteca').findOne({ ruta_base: webBase }, { projection: { _id: 1 } });
     if (previa) return { ok: false, permanente: true, motivo: `ya catalogado «${nombreCarpeta}»` };
     const totales = await huella(dirOrigen);
-    const { integra, huella: copiado } = await copiarVerificado(dirOrigen, carpetaDestino);
+    const { integra, huella: copiado, destino } = await copiarVerificado(dirOrigen, carpetaDestino);
     if (!integra) return { ok: false, motivo: 'la copia al árbol CDU no cuadró (el origen aún cambiaba): se conserva el origen' };
+    if (destino && destino !== carpetaDestino) { carpetaDestino = destino; webBase = webDe(destino); }
     await fs.writeFile(path.join(carpetaDestino, MARCA_RUTA_FIJA), `libro-html: ${nombreCarpeta}\n`).catch(() => {});
 
     // 3) El documento. Autores/editorial como referencias (puerta única de cada entidad).
