@@ -147,14 +147,17 @@ export function evaluarCalidadExtraccion(n) {
 
 /**
  * Extrae con la plantilla completa a partir de imágenes (Buffers). Devuelve { crudo, normalizado, calidad }.
+ * SIN RAZONAMIENTO por defecto (18-dic): el borrador interno de Gemini 2.5 Flash eran ~3.100 tokens por libro, el 80 %
+ * de lo que costaba la llamada de pago, para una tarea de TRANSCRIBIR lo que se ve. `{ sinRazonar: false }` lo
+ * devuelve (comparativa: scripts/comparar-razonamiento.js).
  * @param {Array<{data:Buffer, mimeType?:string}>} imagenes
  */
-export async function extraerConPlantilla(imagenes) {
+export async function extraerConPlantilla(imagenes, { sinRazonar = true } = {}) {
     const partes = (imagenes || [])
         .filter((i) => i && i.data)
         .map(({ data, mimeType }) => ({ base64: data.toString('base64'), mimeType: mimeType || 'image/jpeg' }));
     if (!partes.length) return { crudo: null, normalizado: null, calidad: { puntuacion: 0, merecePena: false, señales: [] } };
-    const crudo = extraerJSON(await conVision({ prompt: PROMPT_VISION_COMPLETO, imagenes: partes }));
+    const crudo = extraerJSON(await conVision({ prompt: PROMPT_VISION_COMPLETO, imagenes: partes, sinRazonar }));
     const normalizado = normalizarExtraccionVision(crudo);
     const calidad = evaluarCalidadExtraccion(normalizado);
     return { crudo, normalizado, calidad };

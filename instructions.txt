@@ -1718,6 +1718,14 @@ de ficheros clasificado por CDU.
       o ninguno. Ahora un 500/502/503/504 o «high demand/overloaded» reintenta el MISMO proveedor 2 veces (3 s y 6 s,
       `VISION_REINTENTOS_SATURADO` / `VISION_ESPERA_SATURADO_MS` en config.js) y no lo enfría; medido: al segundo
       intento respondió 11 de 12. El log lo dice: «⏳ IA[…] saturada (503 saturado — …); reintento 1/2 en 3 s».
+    · «COMPLETAR A FONDO» SIN RAZONAMIENTO (18-dic, `plantilla-vision·extraerConPlantilla({ sinRazonar = true })`): la
+      lectura de páginas pide a Gemini Flash que NO escriba su borrador interno («razonamiento»), que se cobra como
+      salida. Medido con 20 candidatos reales de la campaña y la clave de pago (`scripts/comparar-razonamiento.js`,
+      no escribe nada en la base): con razonamiento 0,65 céntimos y 7,2 s por libro, calidad media 57; sin él 0,22
+      céntimos y 2,0 s, calidad 63, mismos títulos/autores/roles/ISBN en los 20. 8.000 libros todos de pago: ~17 €
+      en vez de ~52 €. OJO: desde diciembre gemini-2.5-flash ya no razona si no se le pide (0 tokens de
+      razonamiento por defecto; en oct-nov eran 2.500-3.900 por libro); ahora queda fijado en el código, no al
+      criterio de Google. `conVision` y `visionCon` aceptan `sinRazonar`.
     · CUARENTENA → «↩ REINGESTAR TODOS» (8-dic): en la cabecera de cada categoría (salvo duplicados, que tienen su
       «Reprocesar todos», e ilegibles, que necesitan una copia sana). Devuelve en segundo plano cada depósito a la
       CARPETA DEL INBOX de la que salió (según su estado.json; si no consta, a la raíz) para que conserve el

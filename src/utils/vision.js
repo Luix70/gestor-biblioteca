@@ -338,9 +338,11 @@ async function ordenIntento(filtro = null) {
 
 /**
  * Llama a la visión con rotación. Devuelve el TEXTO de la respuesta (usa extraerJSON para parsear).
- * @param {{prompt:string, imagenes?:Array<{base64:string,mimeType?:string}>, json?:boolean}} opts
+ * `sinRazonar`: en los modelos que «razonan» (Gemini Flash), sin ese borrador interno previo a la respuesta, que se
+ * cobra como salida (~80 % del coste de una lectura de páginas) — para transcribir lo que se ve no hace falta.
+ * @param {{prompt:string, imagenes?:Array<{base64:string,mimeType?:string}>, json?:boolean, sinRazonar?:boolean}} opts
  */
-export async function conVision({ prompt, imagenes = [], json = true, soloGemini = false } = {}) {
+export async function conVision({ prompt, imagenes = [], json = true, soloGemini = false, sinRazonar = false } = {}) {
     // soloGemini: para tareas que exigen leer DÍGITOS con exactitud (códigos de barras) → solo Gemini
     // (free→paid), que es el preciso. Así un 429 cae a Gemini de PAGO en vez de pararse en una lectura
     // ERRÓNEA de Groq/OpenRouter (que "responden" con dígitos mal y cortan la rotación).
@@ -357,7 +359,7 @@ export async function conVision({ prompt, imagenes = [], json = true, soloGemini
     for (const c of orden) {
         const t0 = Date.now();
         try {
-            const txt = await llamar(c, { prompt, imagenes, json });
+            const txt = await llamar(c, { prompt, imagenes, json, sinRazonar });
             ultimoOk = c.id;
             // Éxito (verbose): QUIÉN resolvió la visión — clave/proveedor, tier (free/paid), modelo y ms.
             console.log(`   ✓ Visión[${c.id}] (${c.tier} · ${c.modelo}) respondió en ${Date.now() - t0} ms.`);
@@ -509,11 +511,11 @@ export async function proveedoresDeVision() {
  * Llama a UNA clave concreta, sin rotación ni ajustes del panel (scripts/comparar-vision.js: mide un proveedor aunque
  * esté apagado). Devuelve { texto, ms } o lanza.
  */
-export async function visionCon(id, { prompt, imagenes = [], json = true } = {}) {
+export async function visionCon(id, { prompt, imagenes = [], json = true, sinRazonar = false } = {}) {
     const c = candidatos().find((x) => x.id === id);
     if (!c) throw new Error(`proveedor desconocido: ${id}`);
     const t0 = Date.now();
-    const texto = await llamar(c, { prompt, imagenes, json });
+    const texto = await llamar(c, { prompt, imagenes, json, sinRazonar });
     return { texto, ms: Date.now() - t0 };
 }
 
