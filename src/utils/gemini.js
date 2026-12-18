@@ -12,7 +12,7 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { tierPermitido, errorSinIA, anotarSinIA, esFalloDeServicio } from './politica-ia.js';
 import { anotarUsoIA, anotarLlamadaPago, tareaDePrompt } from './uso-ia.js';   // contador de uso de IA (llamadas, tokens, coste)
-import { geminiPermitida } from './vision.js';   // interruptores del panel (vision.js no importa este módulo: sin ciclo)
+import { geminiPermitida, reintentarSiSaturada } from './vision.js';   // interruptores del panel (vision.js no importa este módulo: sin ciclo)
 
 // Cooldown de una clave GRATIS tras un 429, PROPORCIONAL a la cuota: CORTO si es límite por-minuto (RPM/TPM,
 // se recupera en ~1 min), LARGO solo si es la cuota DIARIA (RPD, agotada hasta mañana). Antes era fijo 5 min
@@ -86,7 +86,8 @@ export async function conGemini(opcionesModelo, fn) {
             model.generateContent = async (...args) => {
                 let r;
                 try {
-                    r = await generar(...args);
+                    // Modelo saturado (503 «high demand»): reintento de la MISMA clave antes de pasar a la siguiente.
+                    r = await reintentarSiSaturada(() => generar(...args), `Gemini ${etiqueta}`);
                 } catch (e) {
                     // Una de PAGO que falla, al detalle con su causa (402 sin saldo, 429…).
                     if (etiqueta !== 'free') anotarLlamadaPago({ proveedor: 'gemini-paid', modelo: opcionesModelo?.model || null,

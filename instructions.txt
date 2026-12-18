@@ -1711,6 +1711,13 @@ de ficheros clasificado por CDU.
     · MOVER POR CDU SE LLEVA TAMBIÉN LAS PISTAS (14-dic, `util-mantenimiento·reubicarPorCdu`): al cambiar de CDU se
       reescribían portada e imágenes, pero no `audios[]` ni `textos[]`: un documento con audio quedaba con el
       reproductor apuntando a la carpeta vieja. Ahora van con la carpeta (también los que la comparten o viven dentro).
+    · IA SATURADA: SE REINTENTA ANTES DE ROTAR (18-dic, `vision·reintentarSiSaturada`, también en `gemini·conGemini`):
+      el «falló (503)» de Gemini gratis no es cuota (eso es 429): es «This model is currently experiencing high
+      demand», un pico de demanda pasajero de Google (1.074 veces del 3 al 18-dic, en las dos claves y en los dos
+      modelos). Antes se saltaba al instante al siguiente proveedor, que con OpenRouter y z.ai agotados era la de pago
+      o ninguno. Ahora un 500/502/503/504 o «high demand/overloaded» reintenta el MISMO proveedor 2 veces (3 s y 6 s,
+      `VISION_REINTENTOS_SATURADO` / `VISION_ESPERA_SATURADO_MS` en config.js) y no lo enfría; medido: al segundo
+      intento respondió 11 de 12. El log lo dice: «⏳ IA[…] saturada (503 saturado — …); reintento 1/2 en 3 s».
     · CUARENTENA → «↩ REINGESTAR TODOS» (8-dic): en la cabecera de cada categoría (salvo duplicados, que tienen su
       «Reprocesar todos», e ilegibles, que necesitan una copia sana). Devuelve en segundo plano cada depósito a la
       CARPETA DEL INBOX de la que salió (según su estado.json; si no consta, a la raíz) para que conserve el

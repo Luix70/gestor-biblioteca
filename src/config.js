@@ -37,6 +37,12 @@ export const AJUSTES = {
     // REINTENTOS = cuántas veces reintentar con backoff ante 429/502/503/504 o error de red (respeta Retry-After).
     HTTP_MIN_INTERVALO_MS: 200,
     HTTP_REINTENTOS: 3,
+    // IA SATURADA (utils/vision.js): un 500/502/503/504 o «high demand / overloaded» NO es cuota, es un pico de
+    // demanda pasajero del modelo (Gemini gratis lo da a menudo: «This model is currently experiencing high
+    // demand»). Se reintenta el MISMO proveedor N veces con espera creciente (ms × intento) antes de pasar al
+    // siguiente. Medido 18-dic: tras un 503, el reintento al segundo respondió 11 de 12 veces.
+    VISION_REINTENTOS_SATURADO: 2,
+    VISION_ESPERA_SATURADO_MS: 3000,
     // Registro de actividad (accesos/búsquedas/aperturas/descargas): días que se conserva cada evento antes de
     // caducar solo (índice TTL en registro_actividad.ts). Cambiarlo re-aplica el TTL al ejecutar setup-mongo.
     REGISTRO_TTL_DIAS: 365,

@@ -198,9 +198,50 @@ const esCuota = (e) => {
 const esSinSaldo = (e) => (e?.status || e?.response?.status) === 402
     || /prepayment|credits are depleted|payment required/i.test(String(e?.message || '') + ' ' + String(e?.response?.data?.error?.message || ''));
 const COOLDOWN_SIN_SALDO_MS = 60 * 60000;
+
+// SATURADO (500/502/503/504, «high demand», «overloaded»): el modelo está desbordado AHORA, pero no es cuota
+// tuya ni culpa de lo pedido. Gemini gratis lo devuelve a rachas («This model is currently experiencing high
+// demand. Spikes in demand are usually temporary»): 1.074 veces del 3 al 18-dic, y cada vez se saltaba al
+// siguiente proveedor — que con OpenRouter y z.ai también agotados era la de PAGO o ninguno. Un reintento al
+// cabo de unos segundos suele bastar, así que se reintenta el mismo proveedor antes de rotar (sin enfriarlo).
+const esSaturado = (e) => {
+    if (esCuota(e) || esSinSaldo(e)) return false;
+    const s = Number(e?.status || e?.response?.status || 0);
+    const m = String(e?.message || '') + ' ' + String(e?.response?.data?.error?.message || '');
+    return [500, 502, 503, 504].includes(s) || /high demand|overloaded|service unavailable|try again later/i.test(m);
+};
+const REINTENTOS_SATURADO = Number(process.env.VISION_REINTENTOS_SATURADO ?? 2);
+const ESPERA_SATURADO_MS = Number(process.env.VISION_ESPERA_SATURADO_MS) || 3000;
+const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// El mensaje del proveedor, de una línea y corto (sin la URL que antepone el SDK de Google).
+const mensajeDe = (e) => String(e?.response?.data?.error?.message || e?.message || '')
+    .replace(/^\[GoogleGenerativeAI Error\]:.*?\[\d{3}[^\]]*\]\s*/, '')
+    .replace(/\s+/g, ' ')
+    .slice(0, 160);
+
 const motivo = (e) => esSinSaldo(e) ? '402 SIN SALDO: créditos de prepago agotados — recarga en https://ai.studio/projects'
-    : esCuota(e) ? `429 cuota — ${(e?.response?.data?.error?.message || e?.message || '').replace(/\s+/g, ' ').slice(0, 160)}`
+    : esCuota(e) ? `429 cuota — ${mensajeDe(e)}`
+    : esSaturado(e) ? `${e?.status || e?.response?.status || ''} saturado — ${mensajeDe(e)}`.trim()
     : (e?.response?.status || e?.status || (e?.message || '').slice(0, 120));
+
+/**
+ * Ejecuta `fn` (una llamada a la IA) y, si el modelo responde SATURADO, la repite tras una espera creciente
+ * (3 s, 6 s…) hasta VISION_REINTENTOS_SATURADO veces. Cuota, saldo o un error de lo pedido salen a la primera
+ * (los trata la rotación). Compartido con gemini.js·conGemini.
+ */
+export async function reintentarSiSaturada(fn, etiqueta = 'IA') {
+    for (let intento = 1; ; intento++) {
+        try {
+            return await fn();
+        } catch (e) {
+            if (!esSaturado(e) || intento > REINTENTOS_SATURADO) throw e;
+            const espera = ESPERA_SATURADO_MS * intento;
+            console.warn(`   ⏳ IA[${etiqueta}] saturada (${motivo(e)}); reintento ${intento}/${REINTENTOS_SATURADO} en ${espera / 1000} s.`);
+            await dormir(espera);
+        }
+    }
+}
 
 /**
  * Una llamada a un proveedor. Envoltorio de llamarProveedor que deja en el detalle de la IA de PAGO
@@ -209,7 +250,7 @@ const motivo = (e) => esSinSaldo(e) ? '402 SIN SALDO: créditos de prepago agota
  */
 async function llamar(c, opciones) {
     try {
-        return await llamarProveedor(c, opciones);
+        return await reintentarSiSaturada(() => llamarProveedor(c, opciones), c.id);
     } catch (e) {
         if (c.tier === 'paid' && c.prov.tipo !== 'ocr-texto') {
             const detalle = String(e?.response?.data?.error?.message || e?.message || '').replace(/\s+/g, ' ');
