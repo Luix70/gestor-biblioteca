@@ -11,6 +11,8 @@
  * «El monstruo subatómico» / «Isaac Asimov» o «El fin de la eternidad» / «The End of Eternity» siguen siendo
  * distintos (el segundo, otro idioma: se revisa a mano).
  */
+import { ladoDeAutores } from './parsear-nombre.js';
+
 const RE_DIACRITICOS = new RegExp('[\\u0300-\\u036f]', 'g');
 const RE_PARENTESIS = new RegExp('\\([^()]*\\)|\\[[^\\]]*\\]', 'g');
 
@@ -235,6 +237,26 @@ export function tituloEnNombreFichero(titulo, nombreFichero, { partes = false } 
     return trozos.some((c) => c && conCuerpo(c) && nombre.includes(` ${c} `));
 }
 
+/** Clave de un nombre de persona sin importar el orden («Chadwick, Henry» = «Henry Chadwick»). */
+const clavePersona = (nombre) => tituloComparable(String(nombre || '').replace(/[,.]/g, ' ')).split(' ').filter(Boolean).sort().join(' ');
+
+/**
+ * ¿El título es en realidad el AUTOR? Igual (sin importar el orden de nombre y apellidos) a uno de `autores` (los
+ * de la autoridad son fiables), o a lo de antes del primer « - » del nombre del fichero CUANDO eso es el autor según
+ * la misma regla con que se lee el nombre (`parsear-nombre·ladoDeAutores`): en «¿Por qué es divertido el sexo? - Jared
+ * Diamond.epub» lo de delante es el título, y que coincida no dice nada.
+ * Caso 22-dic: la ingesta leía «Autor - Título» como «Título - Autor» (2.336 fichas en un mes).
+ */
+export function tituloEsElAutor(titulo, { nombreFichero = '', autores = [] } = {}) {
+    const t = clavePersona(titulo);
+    if (!t || !t.includes(' ')) return false;            // un nombre de persona tiene 2+ palabras
+    if (autores.some((a) => clavePersona(a) === t)) return true;
+    const nombre = String(nombreFichero || '').replace(/\.[a-z0-9]{1,5}$/i, '');
+    const i = nombre.indexOf(' - ');
+    if (i <= 0 || clavePersona(nombre.slice(0, i)) !== t) return false;
+    return ladoDeAutores(nombre.slice(0, i), nombre.slice(i + 3)) === 'primero';
+}
+
 /**
  * ¿Desmienten el título de la ficha la autoridad POR SU ISBN y el nombre del fichero a la vez? Dos fuentes
  * independientes contra una: el título viene de los metadatos del fichero y es un resto de plantilla o de otro
@@ -245,9 +267,14 @@ export function tituloEnNombreFichero(titulo, nombreFichero, { partes = false } 
  *   - no es el mismo libro (`mismoTituloLibro`) ni uno contiene al otro (el actual más completo: «Metaphysics
  *     Books Z and H» frente a «Metaphysics»; o parte del de la autoridad).
  */
-export function tituloDesmentidoPorNombre(actual, autoridad, nombreFichero) {
+export function tituloDesmentidoPorNombre(actual, autoridad, nombreFichero, { autores = [] } = {}) {
     if (!actual || !autoridad || !nombreFichero) return false;
     if (mismoTituloLibro(actual, autoridad)) return false;
+    // El título actual es el AUTOR («Henry Chadwick - East and West…pdf» leído al revés): está en el nombre, pero como
+    // autor. Basta con que el de la autoridad esté también en el nombre (y no sea, a su vez, el autor).
+    if (tituloEsElAutor(actual, { nombreFichero, autores })) {
+        return tituloEnNombreFichero(autoridad, nombreFichero) && !tituloEsElAutor(autoridad, { nombreFichero, autores });
+    }
     const principal = principalDe(autoridad);
     if (!principal) return false;
     // Uno contiene al otro (sin espacios: «Le Morte Darthur» / «Le morte d'Arthur»): es el mismo libro dicho de otra

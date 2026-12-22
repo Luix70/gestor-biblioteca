@@ -240,7 +240,10 @@ function extraerColeccion(base) {
     const out = { coleccion_nombre: null, coleccion_numero: null, editorial: null, resto: base, esEpl: false };
 
     // Firma ePubLibre/Lectulandia: marca de revisión final "(rX.X)" (con o sin "[idEPL]" delante).
-    const revMarker = /\s*\[\d+\]\s*\(r[\d.]+\)\s*$|\s*\(r[\d.]+\)\s*$/i;
+    // La revisión puede llevar el nick de quien la hizo («(r1.0 diegoan)», «(r1.2 EPL)») y detrás la lengua («[EN]»):
+    // sin reconocerlo, «Zizek, Slavoj - Contragolpe absoluto [66904] (r1.0 diegoan)» caía en la regla genérica
+    // (título - autor) y el libro se llamaba «Zizek, Slavoj» (medido 22-dic: miles de fichas así).
+    const revMarker = new RegExp(String.raw`\s*(?:\[\d+\]\s*)?\(r\d+(?:\.\d+)*(?:\s+[^()]{1,30})?\)(?:\s*\[[A-Za-z]{2,3}\])?\s*$`, 'i');
     let resto = base;
     let firmaRev = false;
     if (revMarker.test(resto)) { firmaRev = true; resto = resto.replace(revMarker, '').trim(); }
@@ -287,6 +290,124 @@ function parecenAutores(segmento) {
     // Varias personas separadas por coma, «&» o «and»/«y», cada una de 2-3 palabras con mayúscula.
     const personas = s.split(/\s*(?:,|&|\band\b|\by\b)\s*/).filter(Boolean);
     return personas.length >= 2 && personas.every((p) => /^(\p{Lu}[\p{L}'’.-]*\s?){1,3}$/u.test(p.trim()));
+}
+
+// ── ¿De qué lado del « - » van los autores? ────────────────────────────────────────────────────────────────
+// Partículas de apellido que van en minúscula dentro de un nombre («Lloyd de Beer», «Ludwig van Beethoven»).
+const PARTICULAS = new Set(['de', 'del', 'la', 'las', 'los', 'van', 'von', 'der', 'den', 'da', 'das', 'do', 'dos', 'di', 'du', 'le', 'y', 'e', 'bin', 'ibn', 'al', 'el', 'ten', 'ter', 'st', 'jr', 'sr']);
+// Una palabra de nombre propio: mayúscula inicial (con apóstrofo/guion: «O'Brien», «Saint-Exupéry», «al-Bāʿūniyyah»),
+// una inicial («E.», «J», «Ch.») o una partícula.
+const esPalabraDeNombre = (w) => PARTICULAS.has(w.toLowerCase().replace(/\.$/, ''))
+    || /^(?:al-|el-|ibn-)?[\p{Lu}ʿʾ][\p{L}\p{M}'’ʿʾ.-]*$/u.test(w);
+// El «_» de algunos paquetes sustituye a la coma o al punto que el sistema de ficheros no admitía: «Clancy_ Tom» =
+// «Clancy, Tom»; «Lovecraft_ H. P_» = «Lovecraft, H. P.».
+const sinGuionBajo = (t) => String(t || '').replace(/_\s/g, ', ').replace(/_$/, '.');
+// Palabras que no forman parte de un nombre de persona (delatan un título): «Odyssey, The», «…, Sixth Edition».
+const RE_NO_ES_NOMBRE = /^(?:the|of|and|for|to|in|on|an?|introduction|guide|handbook|theory|principles|methods|history|edition|volume|vol|part|book|series|tomo|libro|pages)$/i;
+// Un nombre no empieza por artículo («Los Dientes Del Tigre I», «La casa…»).
+const RE_ARTICULO_INICIAL = /^(?:el|la|los|las|le|les|il|lo|the|a|an|der|die|das)$/i;
+// Una persona: 2-5 palabras de nombre, al menos dos con mayúscula, ninguna palabra delatora de título.
+function esPersona(texto) {
+    const t = String(texto || '').trim().replace(/\s+/g, ' ');
+    if (!t || /\d/.test(t)) return false;
+    const w = t.split(' ');
+    if (w.length < 2 || w.length > 5 || !w.every(esPalabraDeNombre) || RE_ARTICULO_INICIAL.test(w[0])) return false;
+    if (w.filter((x) => /^\p{Lu}/u.test(x)).length < 2) return false;
+    return !w.some((x) => RE_NO_ES_NOMBRE.test(x));
+}
+// «Apellido, Nombre» («Gardner, Martin», «Castillo de la Cuesta, Rafael del», «Tiptree Jr., James»).
+function esApellidoNombre(texto) {
+    const m = String(texto || '').trim().match(/^([^,]{2,40}),\s*([^,]{1,40})$/);
+    if (!m) return false;
+    const ape = m[1].trim().split(/\s+/), nom = m[2].trim().split(/\s+/);
+    const todas = [...ape, ...nom];
+    // El apellido: 1-2 palabras sin contar partículas («Castillo de la Cuesta», «Tiptree Jr.»); con 3 era un título
+    // («Beginning Web Development, Silverlight», «Calculus Without Limits, Almost»).
+    const sinParticulas = ape.filter((w) => !PARTICULAS.has(w.toLowerCase().replace(/\.$/, '')));
+    if (sinParticulas.length > 2) return false;
+    return ape.length <= 4 && nom.length <= 4 && todas.every(esPalabraDeNombre) && !todas.some((x) => RE_NO_ES_NOMBRE.test(x))
+        && !RE_ARTICULO_INICIAL.test(ape[0]) && /^\p{Lu}/u.test(ape[0]) && /^\p{Lu}/u.test(nom[0]);
+}
+/**
+ * Fuerza con la que un segmento parece AUTOR(ES): 3 = inequívoco (una inicial, «Apellido, Nombre», «Et Al»),
+ * 2 = lista de personas sin iniciales («Stephen Hodkinson, Anton Powell»: también podría ser «Data Science and Big
+ * Data»), 1 = una persona de 2-5 palabras («Henry Chadwick»: lo mismo podría ser «Machine Learning»), 0 = no.
+ */
+function fuerzaDeAutores(segmento) {
+    // Sin paréntesis ni corchetes («(2003)», «[Retail]»): no dicen de qué lado va la persona. «Clancy_ Tom»: el «_» es
+    // la coma que el sistema de ficheros no admitía en algunos paquetes («Apellido_ Nombre»).
+    const s = sinGuionBajo(String(segmento || '').replace(/\s*[[(][^\])]*[\])]/g, ' ')).trim().replace(/\s+/g, ' ');
+    if (!s || s.length > 160 || /\d/.test(s)) return 0;
+    if (/\bet\.?\s*al\.?$/i.test(s)) return 3;
+    // Varias personas: «A & B», «A; B», «A and B», «A, B, C» (cada una persona o «Apellido, Nombre»).
+    // «and»/«y» solo separan personas si además hay comas o «&» («A, B and C»): sin ellas, «Solar PV and Wind Energy
+    // Conversion Systems» o «Nervous System and Sensory Organs» pasaban por dos personas.
+    const conListaClara = /[,&;]/.test(s);
+    const porY = s.split(conListaClara ? /\s*(?:&|;|\band\b|\by\b)\s*/ : /\s*(?:&|;)\s*/).filter(Boolean);
+    const unidades = porY.flatMap((p) => (esApellidoNombre(p) ? [p] : p.split(/\s*,\s*/)));
+    const todasPersonas = unidades.every((u) => esPersona(u) || esApellidoNombre(u));
+    if (!todasPersonas) return 0;
+    if (unidades.some(esApellidoNombre)) return 3;
+    if (RE_INICIAL.test(s) || /\s\p{Lu}$/u.test(s) || /^\p{Lu}\s/u.test(s)) return 3;   // «Alan E. Bernstein», «Dales G»
+    return unidades.length >= 2 ? 2 : 1;
+}
+/** ¿El segmento tiene forma de TÍTULO? («East and West. The Making…», «The Jesuits [Retail]», 4+ palabras.) */
+function formaDeTitulo(segmento) {
+    const s = String(segmento || '').trim();
+    if (/[[(](?:retail|ebook|scan|ocr)[\])]/i.test(s)) return true;
+    if (/\p{Ll}[.?!]\s+\p{Lu}/u.test(s) || /:\s*\p{Lu}/u.test(s)) return true;   // título. Subtítulo / título: subtítulo
+    if (/^(?:the|a|an|el|la|los|las|le|les|il|der|die|das)\s/i.test(s)) return true;
+    return s.replace(/[[(][^\])]*[\])]/g, ' ').trim().split(/\s+/).length >= 4;
+}
+/**
+ * Con «A - B», ¿los autores van en A (`'primero'`) o no se sabe (null → la regla genérica, título - autor)? Solo se
+ * invierte con una señal clara, y cuanto más dudoso es A como persona, más clara tiene que ser B como título:
+ *   · A inequívoco (inicial, «Apellido, Nombre», «Et Al») y B sin forma de persona;
+ *   · A lista de personas y B con forma de título (no «Data Science and Big Data Analy - Nieizv_»);
+ *   · A una sola persona solo con «A - B» (un único guion) y B con señal FUERTE de título de este formato: la marca
+ *     [Retail]/(Retail) o «Título. Subtítulo» («Henry Chadwick - East and West. The Making…»). Así
+ *     «Mobile Communications Engineering - Theory and Applications» o «Introductory Computational Physics -
+ *     A. Klein…» siguen siendo título - lo demás.
+ * Medido el 22-dic contra los autores guardados de 40.899 nombres «A - B» (ver CLAUDE.md).
+ */
+export function ladoDeAutores(a, b) {
+    const fa = fuerzaDeAutores(a), fb = fuerzaDeAutores(b);
+    if (fb > 0) return null;
+    const s = sinGuionBajo(String(b || '').trim());
+    // B sin un título dentro («932 pages, 2010»): nada que poner de título.
+    const palabrasB = s.replace(/[[(][^\])]*[\])]/g, ' ').match(/\p{L}{2,}/gu) || [];
+    if (!palabrasB.filter((w) => !/^(?:pages|pp|p[aá]gs?|ed|edition|vol)$/i.test(w)).length) return null;
+    // B ya trae una persona con iniciales («… - Thomas E. Skidmore, Peter H. Smith (2005)», «… Brusatte S.L.»): los
+    // autores están en B aunque vengan con año o editorial.
+    if (/(?:^|[\s,.])\p{Lu}\.\s?(?:\p{Lu}\.\s?)*\p{Lu}\p{Ll}/u.test(s) || /\p{Lu}\p{Ll}+\s+\p{Lu}\.(?:\p{Lu}\.)*(?:\s|$|[,(])/u.test(s)) return null;
+    if (fa === 3) return 'primero';
+    if (fa === 2 && formaDeTitulo(s)) return 'primero';
+    if (fa === 1 && !s.includes(' - ')) {
+        const conMarca = /[[(](?:retail|ebook)[\])]/i.test(s);
+        // «Título. Subtítulo»: punto tras una palabra de 3+ letras en minúscula (no una abreviatura: «Elem. Math.»).
+        const conSubtitulo = /\p{Ll}{3}[.?!]\s+\p{Lu}\p{Ll}/u.test(s);
+        if (conMarca || conSubtitulo) return 'primero';
+    }
+    return null;
+}
+/**
+ * Título de un nombre «Autor - Título. Subtítulo (Serie) (2003) [Retail]»: fuera lo que va entre paréntesis o
+ * corchetes AL FINAL (marca del ripeo, año, serie, editorial: no son el título) y el subtítulo tras el punto se une
+ * con «: », como hace `parsearConPieDeImprenta` («East and West: The Making of a Rift in the Church»).
+ */
+function limpiarTituloAutorPrimero(texto) {
+    let t = String(texto || '').trim();
+    const RE_GRUPO_FINAL = /\s*[[(][^\])]*[\])]\s*$/;
+    while (RE_GRUPO_FINAL.test(t) && t.replace(RE_GRUPO_FINAL, '').trim().length >= 3) t = t.replace(RE_GRUPO_FINAL, '').trim();
+    t = t.replace(/_\s/g, ': ').replace(/[._\s]+$/, '');
+    // Solo el PRIMER «palabra. Mayúscula» (no una abreviatura: «St. Patrick», «B.C.»).
+    return t.replace(/(\p{Ll}{3})\.\s+(?=\p{Lu}\p{Ll})/u, '$1: ').trim();
+}
+/** Autores de un segmento «A & B», «Apellido, Nombre & Apellido2, Nombre2», «A, B, C». */
+function separarAutores(segmento) {
+    return String(segmento || '').split(/\s*(?:&|;|\band\b)\s*/).filter(Boolean)
+        .flatMap((p) => (esApellidoNombre(p) ? [p.trim()] : p.split(/\s*,\s*/).map((x) => x.trim())))
+        .filter(Boolean);
 }
 
 /**
@@ -477,6 +598,15 @@ export function parsearNombre(nombreArchivo) {
     if (partes.length === 2 && RE_EDICION_FINAL.test(partes[1].trim()) && parecenAutores(tituloCand)
         && !esAutorArtefacto(tituloCand)) {
         return { titulo: partes[1].trim().replace(RE_EDICION_FINAL, ''), autores: [tituloCand], esFechada: false, ...colExtra };
+    }
+    // «Autor - Título» sin firma ePubLibre ni pie de imprenta («Henry Chadwick - East and West. The Making of a Rift
+    // in the Church (…).pdf», «Markus Friedrich - The Jesuits [Retail].pdf»): el lado de la persona se decide por su
+    // FORMA (ver `ladoDeAutores`). Caso 22-dic: la regla genérica daba «Henry Chadwick» como título a 2.336 fichas en
+    // un mes, que además no se unían con su otra versión (otro título).
+    if (partes.length >= 2 && ladoDeAutores(tituloCand, partes.slice(1).join(' - ')) === 'primero') {
+        const titulo = limpiarTituloAutorPrimero(partes.slice(1).join(' - '));
+        const autores = separarAutores(tituloCand).filter((a) => !esAutorArtefacto(a));
+        return { titulo, autores, esFechada: false, ...colExtra };
     }
     // Autores tras el 1er " - ", descartando los que sean ARTEFACTO (números, fechas, marcas de agua…).
     const autores = (partes.length > 1

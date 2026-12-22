@@ -1743,6 +1743,23 @@ de ficheros clasificado por CDU.
       el .noborrar que se puso por ese DRM. En el panel se trata como «ilegibles»: enlaces 🔎 para buscar otra copia,
       «⤓ Reemplazar» para subirla SIN DRM (queda «lista») y «▶ Procesar»; sin «Reingestar» (daría lo mismo). Los que
       ya estaban en el Inbox se mueven solos en el primer escaneo tras desplegar.
+    · TÍTULO = AUTOR (22-dic): con nombres «Autor - Título» sin firma de ePubLibre ni pie de imprenta («Henry
+      Chadwick - East and West. The Making of a Rift in the Church (2003).pdf») la ingesta tomaba el autor como
+      título. Ahora el nombre se lee por la FORMA de cada lado (`parsear-nombre·ladoDeAutores`): el autor va
+      delante si lo de delante es claramente una persona (una inicial, «Apellido, Nombre», «Et Al», una lista de
+      nombres) y lo de detrás no; o si es un nombre de 2-5 palabras y lo de detrás tiene marca [Retail] o
+      «Título. Subtítulo». En la duda sigue valiendo «Título - Autor». El título pierde lo que lleva entre
+      paréntesis/corchetes al final (año, serie, [Retail]) y el subtítulo se une con «: ». Las revisiones de
+      ePubLibre con nick («(r1.0 diegoan)») y el «_» como coma («Clancy_ Tom») se reconocen.
+      · RED DE SEGURIDAD: si aun así llega el autor como título y el Fichero, por el ISBN del propio fichero, trae
+        un título que está en el nombre del fichero, manda el del Fichero (motor-enriquecimiento).
+      · LO YA CATALOGADO: `node scripts/reparar-titulo-autor.js` (en seco; `--ejecutar` aplica). Medido desde el PC
+        el 22-dic: 917 fichas se arreglan (594 con el título del Fichero, 323 con el del nombre; 388 además con
+        los autores corregidos) y 131 revistas van a la selección «Título = autor por revisar» (cabeceras
+        inventadas con el nombre de los autores: hay que rehacerlas a mano o con «🧹 Reidentificar desde el
+        contenido»).
+      · FUSIÓN DE VERSIONES: un grupo cuyo título es el autor ya no se une solo («Andy Clark» ×4: libros
+        distintos con un ISBN mal puesto). Tampoco los grupos de 5 o más fichas.
     · UNA FICHA POR LIBRO: LOS FORMATOS Y ESCANEOS SON VERSIONES (22-dic, decisión del usuario,
       `utils/fusionar-versiones.js`): el PDF, el EPUB y el MOBI del mismo libro (mismo ISBN y mismo título), u otro
       escaneo, ya no son tres fichas con los mismos datos. Queda UNA; los ficheros de las demás pasan a su carpeta y
@@ -1768,6 +1785,7 @@ de ficheros clasificado por CDU.
         3.205 del mismo formato) con 6.593 fichas sobrantes, ~21 MB de la base principal; 624 por revisar; 732
         de títulos distintos con el mismo ISBN.
       · «🔗 Fusionar versiones» (selección del panel) ya acepta formatos distintos.
+      · El título se compara sin el artículo inicial: «The King's Two Bodies» y «King's Two Bodies» son el mismo.
       · ISBN QUE LLEGA DESPUÉS DE LA INGESTA (22-dic): si un libro recibe o cambia su ISBN más tarde (campañas
         «Recuperar ISBN» y «Resolver ediciones», el Conformador, «🔎 Extraer ISBN», «¿Cuál es tu edición?», una
         edición a mano), la campaña «Versiones del mismo libro» (gratis, activa por defecto, cada 15 min) lo mira

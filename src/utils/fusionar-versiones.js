@@ -44,6 +44,7 @@ import { mejorCdu, fuenteCduDoc, aplicarCduConPrioridad } from './prioridad-cdu.
 import { esMaterialDerivado } from './identificar-edicion.js';
 import { otroDocEnCarpeta } from './carpeta-en-uso.js';
 import { crearSeleccion, anadirDocs } from './selecciones.js';
+import { tituloEsElAutor } from './titulo-libro.js';
 
 /** ISBN comparable: SIEMPRE en 13 dígitos (un ISBN-10 y su ISBN-13 son el mismo libro). */
 export const isbnComparable = (v) => { const x = v ? validarISBN(v) : null; return x ? (isbn10a13(x) || x) : null; };
@@ -55,23 +56,19 @@ const NATURALEZAS_COMPUESTAS = new Set(['libro-html', 'libro-material', 'materia
 // ── Clasificar un grupo ────────────────────────────────────────────────────────────────────────────────
 
 const RE_DIAC = new RegExp(String.raw`[̀-ͯ]`, 'g');
-/** Título principal comparable (sin subtítulo, acentos ni signos). */
+// Artículo inicial, que unos ficheros llevan y otros no («The King's Two Bodies» / «King's Two Bodies», 22-dic).
+const RE_ARTICULO = /^(?:the|a|an|el|la|los|las|lo|un|una|le|les|l'|il|der|die|das|ein|eine)\s+|^l'/;
+/** Título principal comparable (sin artículo inicial, subtítulo, acentos ni signos). */
 const tituloBase = (s) => String(s || '').toLowerCase().normalize('NFD').replace(RE_DIAC, '')
-    .split(/\s[:.\-–—(]\s?|:\s/)[0].replace(/[^a-z0-9]/g, '');
+    .split(/\s[:.\-–—(]\s?|:\s/)[0].trim().replace(/[’‘]/g, "'").replace(RE_ARTICULO, '').replace(/[^a-z0-9]/g, '');
 const mismoTitulo = (a, b) => {
     const x = tituloBase(a), y = tituloBase(b);
     if (!x || !y) return false;
     const n = Math.min(15, x.length, y.length);
     return x.slice(0, n) === y.slice(0, n);
 };
-/** ¿El título del documento es la parte del AUTOR de su nombre de fichero («Carl Sagan - Cosmos.pdf» → «Carl Sagan»)? */
-const tituloEsAutorDelNombre = (d) => {
-    const nombre = String(d.nombre_archivo || '');
-    const i = nombre.indexOf(' - ');
-    if (i < 0) return false;
-    const t = tituloBase(d.titulo), a = tituloBase(nombre.slice(0, i));
-    return !!t && t === a;
-};
+/** ¿El título del documento es el AUTOR de su nombre de fichero («Carl Sagan - Cosmos.pdf» → «Carl Sagan»)? */
+const tituloEsAutorDelNombre = (d) => tituloEsElAutor(d.titulo, { nombreFichero: d.nombre_archivo });
 // Indicio de TOMO/volumen en el nombre de fichero o el título («Vol. 3», «Tomo II», «Book 2», «Part 1»).
 const RE_TOMO = new RegExp(String.raw`\b(?:vol(?:ume|umen)?|tomo|t|book|libro|part|parte|band)\.?\s*(\d{1,3}|[ivxlc]{1,6})\b`, 'i');
 const tomoDe = (d) => {

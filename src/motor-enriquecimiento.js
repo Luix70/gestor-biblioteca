@@ -318,7 +318,8 @@ export async function enriquecerMetadatos(datosBase, contexto = {}) {
     // Fichero con ese mismo título; se quedaba «Pagetit» hasta que una campaña pasara por él.
     const autoridadPorIsbnPropio = !!datosExtra.isbn && variantesISBN(datosExtra.isbn).some((v) => isbnsArchivo.has(v));
     const tituloDesmentido = autoridadPorIsbnPropio && primerValido(documento.titulo) && primerValido(datosExtra.titulo)
-        && tituloDesmentidoPorNombre(documento.titulo, datosExtra.titulo, documento.nombre_archivo);
+        && tituloDesmentidoPorNombre(documento.titulo, datosExtra.titulo, documento.nombre_archivo,
+            { autores: [...(documento.autores || []), ...(datosExtra.autores || [])].filter((x) => typeof x === 'string') });
     if ((documento._cipTitulo || tituloNoFiable || tituloDesmentido || !primerValido(documento.titulo)) && datosExtra.titulo) {
         if (primerValido(documento.titulo) && documento.titulo !== datosExtra.titulo)
             documento.alertas_agente.push(`Título "${String(documento.titulo).slice(0, 50)}" sustituido por el de la autoridad (más fiable que el CIP/nombre): "${String(datosExtra.titulo).slice(0, 50)}".`);

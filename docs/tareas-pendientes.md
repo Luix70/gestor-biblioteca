@@ -17,6 +17,16 @@
 
 ## 1. Scripts por ejecutar
 
+### 0.47 Título = autor (22-dic) — en el NAS
+La ingesta leía «Autor - Título» al revés («Henry Chadwick» como título). Ingesta arreglada (parsear-nombre +
+motor-enriquecimiento). En seco desde el PC: **917 fichas** se arreglan y 131 revistas van a revisión.
+- [ ] Desplegar
+- [ ] Copia de la base
+- [ ] `sudo docker exec -t gestor-biblioteca node scripts/reparar-titulo-autor.js` — en seco; crea «Título = autor por revisar»
+- [ ] Con OK: `… --ejecutar`; repetir en seco: solo deberían quedar las de revisión
+- [ ] Después, `fusionar-versiones.js --ejecutar` (o la campaña, si ya está activa) une las que ahora tienen el mismo título
+- [ ] Panel: «Título = autor por revisar» (revistas con la cabecera inventada)
+
 ### 0.48 Una ficha por libro: formatos y escaneos como versiones (22-dic) — en el NAS (mueve ficheros, retira fichas)
 El PDF, el EPUB y el MOBI del mismo libro (mismo ISBN y título) eran fichas separadas. Ingesta arreglada (paso 5d:
 la versión nueva se adjunta a la ficha existente). En seco desde el PC el 22-dic: **5.708 grupos seguros** (2.503 de formatos
