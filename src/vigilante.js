@@ -586,6 +586,31 @@ export async function carpetaEstable(dir) {   // la usa también preproceso.js
     return ahora - previo.desde >= CARPETA_ESTABLE_MS;
 }
 
+// Una carpeta de primer nivel SIN NINGÚN FICHERO visible —solo nuestras marcas (.inspeccion-ia.json, _guia.json…) o
+// subcarpetas vacías— no se está copiando: es el CASCARÓN de un drop ya catalogado entero. carpetaEstable la daba por
+// «aún copiándose» (nFicheros = 0) para siempre: «1. Prehistory», 18→22-dic, el mismo aviso cada 9 s. Para no
+// confundirla con una copia que acaba de crear sus carpetas, todo su árbol (carpetas y marcas) debe llevar quieto
+// CASCARON_QUIETO_MS. Con un testigo .noborrar en cualquier punto se respeta.
+const CASCARON_QUIETO_MS = 10 * 60000;
+async function esCascaronDeDrop(dir) {
+    const quieto = Date.now() - CASCARON_QUIETO_MS;
+    const pila = [dir];
+    while (pila.length) {
+        const actual = pila.pop();
+        let st, entradas;
+        try { st = await fs.stat(actual); entradas = await fs.readdir(actual, { withFileTypes: true }); } catch { return false; }
+        if (st.mtimeMs > quieto) return false;
+        for (const e of entradas) {
+            const p = path.join(actual, e.name);
+            if (e.isDirectory()) { if (!ignorarEntrada(e.name)) pila.push(p); continue; }
+            if (e.name === TESTIGO) return false;
+            if (!ignorarEntrada(e.name) && e.name !== NOMBRE_GUIA) return false;   // un fichero de verdad
+            try { if ((await fs.stat(p)).mtimeMs > quieto) return false; } catch { /* desaparecido */ }
+        }
+    }
+    return true;
+}
+
 /**
  * Construye las unidades de trabajo del Inbox:
  *   - cada subcarpeta se agrupa por su cuenta (imágenes juntas = un libro),
@@ -710,8 +735,13 @@ async function listarUnidades() {
 
     // Unidades de CARPETA que ya fallaron sin remedio (libro + material sin libro, software duplicado…): la comprobación
     // de clasificarDirectorio solo mira el primer nivel, así que una anidada se volvía a intentar en cada escaneo.
+    // Y los ficheros ya OMITIDOS en esta sesión (DRM, formato sin tratamiento): se quedan en el Inbox a propósito, pero
+    // no son trabajo. Contarlos como unidades tenía al Vigilante girando sin fin —procesarUnidad los devolvía al
+    // instante como «omitido», eso contaba como procesado y se volvía a listar— y, con el Inbox «con trabajo», el
+    // mantenimiento cedía el turno para siempre (22-dic: dos .azw con DRM).
     return unidades.filter((u) => !(u.carpeta && (u.rutas || []).length === 1 && u.rutas[0] === u.carpeta
-        && (omitidasDefinitivas.has(u.carpeta) || estaAplazada(u.carpeta))));
+        && (omitidasDefinitivas.has(u.carpeta) || estaAplazada(u.carpeta))))
+        .filter((u) => !((u.rutas || []).length && u.rutas.every((r) => _omitidos.has(r))));
 }
 
 // ══════════════════════════════ DRY-RUN: el PLAN, sin tocar nada ══════════════════════════════
@@ -1056,6 +1086,14 @@ async function clasificarDirectorio(dir, esRaiz, unidades) {
             // una subcarpeta rechazada se reintentaría —y avisaría— en cada pasada.
             if (omitidasDefinitivas.has(ruta) || estaAplazada(ruta)) continue;
             if (esRaiz) {
+                // Cascarón de un drop ya catalogado (sin ningún fichero): se retira ya; si no, esperaría «copiándose»
+                // para siempre (la poda de después de un lote no llega si en esa pasada no se catalogó nada).
+                if (!modoPlan && await esCascaronDeDrop(ruta)) {
+                    const r = await retirarCarpeta(ruta, 'inbox-cascaron-vacio');
+                    if (r === 'borrada-vacia') console.log(`  🗑️  «${e.name}»: ya no queda nada dentro (solo marcas) → retirada del Inbox.`);
+                    else if (r === 'reciclada') console.log(`  ♻️  «${e.name}»: sin nada que catalogar → Papelera.`);
+                    continue;
+                }
                 if (!(await carpetaEstable(ruta))) {
                     console.log(`  ⏳ ${e.name}: carpeta aún copiándose — se espera a que termine (no se procesa a medias).`);
                     continue;
@@ -2910,7 +2948,8 @@ async function procesarCola() {
                 }
                 const out = await procesarUnidad(u);
                 if (out) tally[out] = (tally[out] || 0) + 1;
-                procesadas++;
+                // Un OMITIDO (DRM…) no es avance: si contara, una pasada solo de omitidos volvería a listar sin fin.
+                if (out !== 'omitido') procesadas++;
                 await new Promise(res => setTimeout(res, PAUSA_MS)); // ritmo
             }
             totalProcesadas += procesadas;

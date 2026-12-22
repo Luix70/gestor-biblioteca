@@ -1726,6 +1726,17 @@ de ficheros clasificado por CDU.
       en vez de ~52 €. OJO: desde diciembre gemini-2.5-flash ya no razona si no se le pide (0 tokens de
       razonamiento por defecto; en oct-nov eran 2.500-3.900 por libro); ahora queda fijado en el código, no al
       criterio de Google. `conVision` y `visionCon` aceptan `sinRazonar`.
+    · EL VIGILANTE YA NO GIRA EN VACÍO (22-dic, `vigilante.js`): dos fallos encadenados lo tuvieron dando vueltas desde
+      el 22-dic 00:31 (cada ~9 s, «Procesando 2 unidad(es)… 1. Prehistory: carpeta aún copiándose»):
+      1) dos .azw/.azw3 con DRM, OMITIDOS a propósito (se quedan en el Inbox con .noborrar), seguían contándose como
+         unidades; procesarUnidad los devolvía al instante como «omitido», eso contaba como procesado y se volvía a
+         listar sin salir nunca del bucle. Mientras tanto la ingesta tenía el turno pesado tomado y el Inbox parecía
+         «con trabajo», así que el Conformador, las campañas y los pasos pesados de PreProceso no corrían. Ahora lo
+         omitido en la sesión no se lista como unidad y un «omitido» no cuenta como avance.
+      2) «1. Prehistory», ya catalogada entera, se quedó solo con su marca `.inspeccion-ia.json`: sin ningún fichero,
+         carpetaEstable la daba por «aún copiándose» para siempre y la poda nunca llegaba. Ahora una carpeta de primer
+         nivel sin ningún fichero (solo marcas o subcarpetas vacías), quieta ≥ 10 min y sin .noborrar, se retira en el
+         momento (`esCascaronDeDrop` → `retirarCarpeta`: lo que no sea solo metadatos iría a la Papelera).
     · CUARENTENA → «↩ REINGESTAR TODOS» (8-dic): en la cabecera de cada categoría (salvo duplicados, que tienen su
       «Reprocesar todos», e ilegibles, que necesitan una copia sana). Devuelve en segundo plano cada depósito a la
       CARPETA DEL INBOX de la que salió (según su estado.json; si no consta, a la raíz) para que conserve el
