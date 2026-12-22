@@ -787,7 +787,7 @@ async function ingestarRecursoInterno({ rutas, contexto = {} }) {
             const { anexarComoVersionEnIngesta } = await import('./utils/fusionar-versiones.js');
             version = await anexarComoVersionEnIngesta(await conectarDB(), resultado._id);
             if (version?.fusionado) console.log(`   🔗 «${documento.titulo}»: otra versión de un libro ya catalogado → adjuntada a su ficha ${version.principal}.`);
-            else if (version?.motivo) console.log(`   🔗 «${documento.titulo}»: mismo ISBN y título que otro, pero no se une solo (${version.motivo}) → «Versiones por revisar».`);
+            else if (version?.revisar) console.log(`   🔗 «${documento.titulo}»: mismo ISBN y título que otro, pero no se une solo (${version.motivo}) → «Versiones por revisar».`);
         } catch (e) { console.warn(`[Servicio] versiones: ${e.message}`); }
     }
     if (version?.fusionado) {

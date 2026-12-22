@@ -447,47 +447,98 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
     return resumen;
 }
 
-// ── GEMELO EN LA INGESTA: la versión nueva se adjunta a la ficha que ya existe ───────────────────────────
+// ── GEMELO EN LA INGESTA (y en el mantenimiento): la versión nueva se adjunta a la ficha que ya existe ────────
 
 /**
- * Tras catalogar `id` (recién insertado, fichero ya copiado), ¿es OTRA VERSIÓN de un libro que ya estaba (mismo
- * ISBN y título: otro formato u otro escaneo)? Si el grupo es SEGURO se fusiona en la ficha existente —que conserva
- * su id, su carpeta, tu valoración y sus etiquetas NFC— y el nuevo queda como versión. Si no es seguro, los apunta
- * en la selección «Versiones por revisar» para decidir a mano. Nunca lanza.
+ * ¿`id` es OTRA VERSIÓN de un libro que ya está catalogado (mismo ISBN y título: otro formato u otro escaneo)? Si el
+ * grupo es SEGURO se fusiona; si no, se apuntan en la selección «Versiones por revisar» para decidir a mano. Nunca lanza.
  *
- * `VERSIONES_AL_INGERIR=0` lo desactiva (cada fichero vuelve a tener su ficha).
- * @returns {Promise<null | { fusionado: boolean, principal?: string, motivo?: string }>}
+ * Lo usan dos caminos, que solo difieren en QUIÉN queda de principal:
+ *   · la ingesta (`anexarComoVersionEnIngesta`): `id` acaba de entrar → principal = la ficha que ya estaba (la más
+ *     antigua), que conserva su id, su carpeta, tu valoración y sus etiquetas NFC;
+ *   · la campaña «Versiones del mismo libro» (`fusionarVersionesDeDoc`): `id` acaba de RECIBIR (o cambiar) su ISBN
+ *     después de la ingesta —campaña, Conformador, «Extraer ISBN», «¿Cuál es tu edición?», edición a mano— → principal
+ *     por la regla general (más trabajo humano → más completa → fichero mayor → más antigua), como el script.
+ * @returns {Promise<null | { fusionado: boolean, principal?: string, motivo?: string, revisar?: boolean }>}
  */
-export async function anexarComoVersionEnIngesta(db, id) {
-    if (process.env.VERSIONES_AL_INGERIR === '0') return null;
+async function fusionarConSusVersiones(db, id, { principalElPrevio }) {
     try {
         const col = db.collection('biblioteca');
-        const nuevo = await col.findOne({ _id: new ObjectId(String(id)) }, { projection: PROY_GRUPO });
-        if (!nuevo || nuevo.tipo_recurso !== 'libro' || !nuevo.isbn || nuevo.obra || !nuevo.nombre_archivo) return null;
-        const previos = await col.find(
-            { _id: { $ne: nuevo._id }, isbn: { $in: variantesDe(nuevo.isbn) }, tipo_recurso: 'libro' },
+        const doc = await col.findOne({ _id: new ObjectId(String(id)) }, { projection: PROY_GRUPO });
+        if (!doc || doc.tipo_recurso !== 'libro' || !doc.isbn || doc.obra || !doc.nombre_archivo) return null;
+        const otros = await col.find(
+            { _id: { $ne: doc._id }, isbn: { $in: variantesDe(doc.isbn) }, tipo_recurso: 'libro' },
             { projection: PROY_GRUPO },
         ).toArray();
-        if (!previos.length) return null;
+        if (!otros.length) return null;
         // Solo los que tienen el MISMO título: con otro título no es el mismo libro (ISBN compartido o mal puesto) y
         // eso no se resuelve aquí.
-        const mismos = previos.filter((d) => mismoTitulo(d.titulo, nuevo.titulo));
+        const mismos = otros.filter((d) => mismoTitulo(d.titulo, doc.titulo));
         if (!mismos.length) return null;
-        const grupo = [...mismos, nuevo];
+        const grupo = [...mismos, doc];
         const c = clasificarGrupo(grupo, { tamanos: await tamanosDe(grupo) });
         if (c.clase !== 'seguro') {
             await apuntarParaRevisar(db, grupo.map((d) => d._id), c.motivo);
-            return { fusionado: false, motivo: c.motivo };
+            return { fusionado: false, revisar: true, motivo: c.motivo };
         }
-        // Principal: el que ya estaba (el más antiguo si había varios sin fusionar entre sí).
-        const principal = [...mismos].sort((a, b) => new Date(a.fecha_ingreso || 0) - new Date(b.fecha_ingreso || 0))[0];
-        const r = await fusionarDocumentos(db, grupo.map((d) => d._id), { principalId: principal._id });
+        // En la ingesta, el principal es el que ya estaba (el más antiguo si había varios sin fusionar entre sí).
+        const principalId = principalElPrevio
+            ? [...mismos].sort((a, b) => new Date(a.fecha_ingreso || 0) - new Date(b.fecha_ingreso || 0))[0]._id
+            : null;
+        const r = await fusionarDocumentos(db, grupo.map((d) => d._id), { principalId });
         if (!r.ok) return { fusionado: false, motivo: r.motivo };
-        return { fusionado: r.retirados.includes(String(nuevo._id)), principal: r.principal.id, motivo: c.motivo, versiones: r.versiones };
+        return { fusionado: true, principal: r.principal.id, retirados: r.retirados, motivo: c.motivo, versiones: r.versiones };
     } catch (e) {
         console.warn(`   ⚠ [versiones] ${id}: ${e.message}`);
         return null;
     }
+}
+
+/**
+ * Ingesta (servicio-ingesta, paso 5d): tras catalogar `id` (recién insertado, fichero ya copiado). `fusionado` es true
+ * solo si el NUEVO quedó como versión de la ficha previa. `VERSIONES_AL_INGERIR=0` lo desactiva.
+ */
+export async function anexarComoVersionEnIngesta(db, id) {
+    if (process.env.VERSIONES_AL_INGERIR === '0') return null;
+    const r = await fusionarConSusVersiones(db, id, { principalElPrevio: true });
+    if (r?.fusionado) r.fusionado = (r.retirados || []).includes(String(id));
+    return r;
+}
+
+/** Mantenimiento: `id` recibió o cambió su ISBN después de la ingesta. Ver la campaña «versiones» (campanas.js). */
+export function fusionarVersionesDeDoc(db, id) {
+    return fusionarConSusVersiones(db, id, { principalElPrevio: false });
+}
+
+// ── MARCA DE AGUA de la campaña «Versiones del mismo libro» ───────────────────────────────────────────────────
+// La campaña mira los libros con ISBN MODIFICADOS después de la marca (fecha_actualizacion; todo el que pone un ISBN
+// la sube: editarDocumento, aplicarCambio del Conformador, reidentificarDoc, enriquecer-a-fondo…). No necesita un
+// campo por ficha (Atlas va justo): una sola marca en `ajustes`. La marca NO existe hasta que el atraso se ha fusionado
+// entero con «scripts/fusionar-versiones.js --ejecutar» (con copia y tu OK): antes de eso la campaña no hace nada, para
+// no ir fusionando el atraso a escondidas.
+const AJUSTE_MARCA = 'versiones';
+
+/** La marca actual `{ fecha, id }` o null si el atraso aún no se ha fusionado. */
+export async function marcaVersiones(db) {
+    const a = await db.collection('ajustes').findOne({ _id: AJUSTE_MARCA }).catch(() => null);
+    return a?.marca?.fecha ? { fecha: new Date(a.marca.fecha), id: a.marca.id || null } : null;
+}
+
+/** Fija la marca (el script, al acabar el atraso; la campaña, al avanzar). */
+export async function fijarMarcaVersiones(db, fecha, id = null, extra = {}) {
+    await db.collection('ajustes').updateOne(
+        { _id: AJUSTE_MARCA },
+        { $set: { marca: { fecha: new Date(fecha), id: id ? new ObjectId(String(id)) : null }, ...extra } },
+        { upsert: true },
+    );
+}
+
+/** Filtro de los libros con ISBN modificados después de la marca (orden estable por fecha + _id). */
+export function filtroTrasMarca(marca) {
+    const tras = marca.id
+        ? { $or: [{ fecha_actualizacion: { $gt: marca.fecha } }, { fecha_actualizacion: marca.fecha, _id: { $gt: marca.id } }] }
+        : { fecha_actualizacion: { $gt: marca.fecha } };
+    return { tipo_recurso: 'libro', isbn: { $exists: true, $nin: [null, ''] }, ...tras };
 }
 
 /** Añade documentos a la selección «Versiones por revisar» (la crea si no existe). */

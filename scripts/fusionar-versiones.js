@@ -22,6 +22,11 @@
  *   … --solo-formatos      solo los grupos de formatos distintos (PDF + EPUB…)
  *   … --mismo-formato      solo los grupos del mismo formato (otro escaneo…)
  *   … --sin-selecciones    no crea selecciones
+ *   … --marcar-al-dia      no une nada: solo activa la campaña «Versiones del mismo libro» desde ahora
+ *
+ * Al acabar un --ejecutar COMPLETO (sin --isbn/--limite/--solo-formatos/--mismo-formato) fija la marca de esa campaña,
+ * que a partir de ahí une sola los ISBN que se pongan o cambien DESPUÉS de la ingesta (campañas, Conformador, «Extraer
+ * ISBN», «¿Cuál es tu edición?», edición a mano). Antes de esa marca la campaña no hace nada (el atraso es de este script).
  *
  * ⚠ Antes de --ejecutar: COPIA DE SEGURIDAD de la base de datos (node scripts/copia-base.js). Reanudable: lo unido
  * ya no forma grupo.
@@ -30,7 +35,7 @@ import 'dotenv/config';
 import '../src/utils/log-script.js';   // marca de tiempo en pantalla + registro en logs/scripts (estándar)
 import '../src/config.js';
 import { conectarDB } from '../src/database.js';
-import { gruposDeVersiones, clasificarGrupo, tamanosDe, fusionarDocumentos } from '../src/utils/fusionar-versiones.js';
+import { gruposDeVersiones, clasificarGrupo, tamanosDe, fusionarDocumentos, marcaVersiones, fijarMarcaVersiones } from '../src/utils/fusionar-versiones.js';
 import { crearSeleccion, reemplazarDocs } from '../src/utils/selecciones.js';
 import { progreso } from '../src/utils/progreso-cli.js';
 
@@ -44,6 +49,14 @@ const ISBN = arg('--isbn');
 const LIMITE = parseInt(arg('--limite'), 10) || Infinity;
 
 const db = await conectarDB();
+const INICIO = new Date();   // la marca de la campaña: lo modificado DURANTE esta pasada se vuelve a mirar
+
+// --marcar-al-dia: solo enciende la campaña «Versiones del mismo libro» (marca = ahora) sin unir el atraso.
+if (args.includes('--marcar-al-dia')) {
+    await fijarMarcaVersiones(db, INICIO, null, { origen: 'marcar-al-dia' });
+    console.log(`\n✅ Marca fijada (${INICIO.toISOString()}): la campaña mirará solo los ISBN puestos o cambiados desde ahora.\n`);
+    process.exit(0);
+}
 const nFormatos = (g) => new Set(g.docs.map((d) => (d.formatos || [])[0] || '')).size;
 let grupos = await gruposDeVersiones(db, { isbn: ISBN });
 if (SOLO_FORMATOS) grupos = grupos.filter((g) => nFormatos(g) > 1);
@@ -132,6 +145,12 @@ for (const g of lista) {
     } catch (e) { st.fallos++; p2.nota(`   ⛔ ${g._id.isbn}: ${e.message}`); }
 }
 const dur = p2.fin();
+// Atraso entero hecho (sin filtros ni límite) → la campaña «Versiones del mismo libro» toma el relevo desde aquí.
+const PASADA_COMPLETA = !ISBN && LIMITE === Infinity && !SOLO_FORMATOS && !MISMO_FORMATO;
+if (PASADA_COMPLETA && !(await marcaVersiones(db))) {
+    await fijarMarcaVersiones(db, INICIO, null, { origen: 'fusionar-versiones --ejecutar' });
+    console.log('\n🎯 Campaña «Versiones del mismo libro» activada: desde ahora une sola los ISBN que se pongan después de la ingesta.');
+}
 console.log('\n=== RESUMEN ===');
 console.log(`  grupos unidos                    : ${st.unidos}`);
 console.log(`  fichas retiradas                 : ${st.retirados}  (archivadas en biblioteca_fusionados; su id redirige)`);

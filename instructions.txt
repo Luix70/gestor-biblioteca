@@ -1767,6 +1767,13 @@ de ficheros clasificado por CDU.
         3.205 del mismo formato) con 6.593 fichas sobrantes, ~21 MB de la base principal; 624 por revisar; 732
         de títulos distintos con el mismo ISBN.
       · «🔗 Fusionar versiones» (selección del panel) ya acepta formatos distintos.
+      · ISBN QUE LLEGA DESPUÉS DE LA INGESTA (22-dic): si un libro recibe o cambia su ISBN más tarde (campañas
+        «Recuperar ISBN» y «Resolver ediciones», el Conformador, «🔎 Extraer ISBN», «¿Cuál es tu edición?», una
+        edición a mano), la campaña «Versiones del mismo libro» (gratis, activa por defecto, cada 15 min) lo mira
+        y, si hay otra ficha con el mismo ISBN y título, las une con las mismas reglas (o las apunta en «Versiones
+        por revisar»). Mira los libros con ISBN modificados después de una MARCA guardada en `ajustes`, sin campo
+        nuevo por ficha. No empieza hasta que el atraso se ha unido: la marca la pone `fusionar-versiones.js
+        --ejecutar` al acabar una pasada COMPLETA (o `--marcar-al-dia`, que la enciende sin unir nada).
     · CUARENTENA → «↩ REINGESTAR TODOS» (8-dic): en la cabecera de cada categoría (salvo duplicados, que tienen su
       «Reprocesar todos», e ilegibles, que necesitan una copia sana). Devuelve en segundo plano cada depósito a la
       CARPETA DEL INBOX de la que salió (según su estado.json; si no consta, a la raíz) para que conserve el

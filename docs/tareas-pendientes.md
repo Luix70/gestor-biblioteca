@@ -25,7 +25,9 @@ distintos), 6.593 fichas sobrantes, ~21 MB; 624 grupos por revisar y 732 de «IS
 - [ ] Copia de la base (`D:\Bibliobak\CopiaBase.ps1`) y del disco
 - [ ] `sudo docker exec -t gestor-biblioteca node scripts/fusionar-versiones.js` — en seco: grupos, ahorro y selecciones
 - [ ] Con OK: `… --ejecutar --limite 20`, revisar unas fichas en el panel (selector «📄 Texto», «🗂️ Archivos»)
-- [ ] `… --ejecutar` (el resto); repetir en seco: SEGUROS debería quedar en 0
+- [ ] `… --ejecutar` (el resto); repetir en seco: SEGUROS debería quedar en 0. Al acabar esta pasada COMPLETA se
+      enciende sola la campaña «Versiones del mismo libro» (ISBN puestos después de la ingesta); comprobar en el panel
+      que aparece con sus pendientes
 - [ ] Panel: «Versiones por revisar» → «🔗 Fusionar versiones» en los que sean el mismo libro
 
 ### 0.49 Títulos de metadatos desmentidos por el ISBN y el nombre del fichero (10-dic) — en el PC o el NAS + panel

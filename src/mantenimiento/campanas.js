@@ -48,6 +48,7 @@ import { recuperarOriginalesDeFichero } from '../utils/titulo-original.js';
 import { palabrasAnadidas } from '../utils/titulo-libro.js';
 import { indexarDoc } from '../utils/indice-busqueda.js';
 import { regenerarSidecarsDoc, FILTRO_SIDECARS_DESACTUALIZADOS } from '../utils/registro.js';
+import { fusionarVersionesDeDoc, marcaVersiones, fijarMarcaVersiones, filtroTrasMarca } from '../utils/fusionar-versiones.js';
 import { precalentarEquivalencias, contarEquivalenciasPendientes, resolverCDU } from '../clasificador-cdu.js';
 import { editarDocumento } from '../utils/editar-doc.js';
 import { resolverEditorial as resolverEditorialComun } from '../utils/resolver-editorial.js';
@@ -680,6 +681,46 @@ export const CAMPANAS = [
                 if (onProgreso) onProgreso(procesados, docs.length);
             }
             const pendientes = await db.collection('biblioteca').countDocuments(FILTRO_SIDECARS_DESACTUALIZADOS);
+            return { procesados, cambios, pendientes };
+        },
+    },
+
+    {
+        id: 'versiones',
+        etiqueta: 'Versiones del mismo libro',
+        coste: 'gratis',
+        descripcion: 'UNA FICHA POR LIBRO también cuando el ISBN llega DESPUÉS de la ingesta (Recuperar ISBN, Resolver ediciones, el Conformador, «🔎 Extraer ISBN», «¿Cuál es tu edición?», una edición a mano): si el libro que acaba de recibir o cambiar su ISBN tiene otra ficha con el mismo ISBN y título (otro formato u otro escaneo), las une como hace la ingesta —todos los ficheros se conservan como versiones, los datos se suman, la ficha retirada se archiva y su id redirige—. Si no es seguro (tomos, ISBN dudoso, páginas muy distintas…), las apunta en «Versiones por revisar». Sin IA ni APIs. No empieza hasta que el atraso se ha unido con «scripts/fusionar-versiones.js --ejecutar» (o «--marcar-al-dia»).',
+        version: 1,
+        loteDefecto: 200,
+        cadenciaDefecto: 15,
+        activaDefecto: true, // gratis, y es la misma regla que ya aplica la ingesta
+        especial: true,      // no se sella por ficha: avanza una MARCA (fecha_actualizacion + _id) guardada en `ajustes`
+        async pendientes(db) {
+            const marca = await marcaVersiones(db);
+            if (!marca) return 0;   // el atraso aún no se ha unido: no es trabajo de la campaña
+            return db.collection('biblioteca').countDocuments(filtroTrasMarca(marca));
+        },
+        async ejecutarLote(db, { limite, onProgreso }) {
+            const marca = await marcaVersiones(db);
+            if (!marca) return { procesados: 0, cambios: 0, pendientes: 0 };
+            const col = db.collection('biblioteca');
+            const docs = await col.find(filtroTrasMarca(marca), { projection: { _id: 1, fecha_actualizacion: 1 } })
+                .sort({ fecha_actualizacion: 1, _id: 1 }).limit(limite).toArray();
+            let procesados = 0, cambios = 0;
+            for (const d of docs) {
+                // Una ficha que ya se ha retirado en esta misma tanda (era versión de otra) simplemente no aparece.
+                const r = await fusionarVersionesDeDoc(db, d._id);
+                if (r?.fusionado) {
+                    cambios++;
+                    console.log(`   🔗 [versiones] ${d._id}: unida con otra versión del mismo libro → ficha ${r.principal}.`);
+                }
+                procesados++;
+                // La marca avanza con cada ficha mirada: una tanda cortada no repite lo ya visto. La ficha principal de
+                // una fusión sube su fecha_actualizacion y se vuelve a mirar en la próxima tanda (ya sin compañeras).
+                await fijarMarcaVersiones(db, d.fecha_actualizacion, d._id);
+                if (onProgreso) onProgreso(procesados, docs.length, cambios);
+            }
+            const pendientes = await col.countDocuments(filtroTrasMarca((await marcaVersiones(db)) || marca));
             return { procesados, cambios, pendientes };
         },
     },
