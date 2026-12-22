@@ -31,7 +31,7 @@ export function progreso(total, etiqueta = 'Procesando') {
     };
     return {
         /** Avanza uno (o `n`) y muestra, si se da, qué se está tratando. */
-        paso(texto = '', n = 1) { hechos += n; ultimo = String(texto || '').slice(0, 50); pintar(); },
+        paso(texto = '', n = 1) { hechos += n; ultimo = String(texto || '').replace(/\s+/g, ' ').slice(0, 50); pintar(); },   // un salto de línea en un título rompía la línea
         /** Escribe una línea RELEVANTE (resultado, error) sin romper la de progreso. */
         nota(texto) { process.stdout.write(`\r\x1b[K${texto}\n`); pintar(true); },
         /** Borra la línea de progreso y devuelve el tiempo total. */

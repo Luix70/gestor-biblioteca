@@ -19,7 +19,8 @@
 
 ### 0.48 Una ficha por libro: formatos y escaneos como versiones (22-dic) — en el NAS (mueve ficheros, retira fichas)
 El PDF, el EPUB y el MOBI del mismo libro (mismo ISBN y título) eran fichas separadas. Ingesta arreglada (paso 5d:
-la versión nueva se adjunta a la ficha existente). Medido el 22-dic: 6.140 grupos, 7.395 fichas sobrantes, ~23 MB.
+la versión nueva se adjunta a la ficha existente). En seco desde el PC el 22-dic: **5.708 grupos seguros** (2.503 de formatos
+distintos), 6.593 fichas sobrantes, ~21 MB; 624 grupos por revisar y 732 de «ISBN compartido».
 - [ ] Desplegar (la ingesta deja de crear fichas repetidas)
 - [ ] Copia de la base (`D:\Bibliobak\CopiaBase.ps1`) y del disco
 - [ ] `sudo docker exec -t gestor-biblioteca node scripts/fusionar-versiones.js` — en seco: grupos, ahorro y selecciones

@@ -1763,8 +1763,9 @@ de ficheros clasificado por CDU.
         frena: otro escaneo a otra resolución también es una versión.
       · LO YA CATALOGADO: `node scripts/fusionar-versiones.js` (en seco: grupos, ahorro estimado, selecciones),
         `--ejecutar` une los seguros (antes, COPIA DE LA BASE). `--solo-formatos` / `--mismo-formato` para ir por
-        partes, `--limite N` para probar. Medido el 22-dic: 6.140 grupos con el mismo ISBN y título, 7.395 fichas
-        sobrantes, ~23 MB de la base principal (~6 %).
+        partes, `--limite N` para probar. En seco el 22-dic: 5.708 grupos SEGUROS (2.503 de formatos distintos,
+        3.205 del mismo formato) con 6.593 fichas sobrantes, ~21 MB de la base principal; 624 por revisar; 732
+        de títulos distintos con el mismo ISBN.
       · «🔗 Fusionar versiones» (selección del panel) ya acepta formatos distintos.
     · CUARENTENA → «↩ REINGESTAR TODOS» (8-dic): en la cabecera de cada categoría (salvo duplicados, que tienen su
       «Reprocesar todos», e ilegibles, que necesitan una copia sana). Devuelve en segundo plano cada depósito a la
