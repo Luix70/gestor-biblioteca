@@ -27,6 +27,7 @@ import { lanzarReextraccion, estadoReextraccion, cancelarReextraccion } from './
 import { lanzarPortadaSospechosa, estadoPortadaSospechosa, cancelarPortadaSospechosa } from './utils/portadas-sospechosas.js';
 import { lanzarRegenerarHash, estadoRegenerarHash, cancelarRegenerarHash } from './utils/hash-doc.js';
 import { lanzarFusion, estadoFusion } from './utils/fusionar-versiones.js';
+import { versionesDeDoc, separarVersion, eliminarFicherosDeDoc } from './utils/versiones-doc.js';
 import { coCapitulosDe, unirCapitulos, lanzarUnirCapitulos, estadoUnirCapitulos } from './utils/unir-capitulos.js';
 import { lanzarReidentificacion, estadoReidentificacion, cancelarReidentificacion, elegirEdicion } from './utils/reidentificar-doc.js';
 import { lanzarCompletarSinopsis, estadoCompletarSinopsis, cancelarCompletarSinopsis } from './utils/completar-sinopsis.js';
@@ -1005,6 +1006,10 @@ export function rutasPanel() {
             if (FORMATOS_FILTRO.includes(formato)) match.formatos = formato;
             else if (soporte === 'papel') match.formatos = 'papel';
             else if (soporte === 'digital') match.formatos = { $ne: 'papel' };
+            // Fichas con VERSIONES (varios ficheros del mismo libro: otros formatos o escaneos), para revisarlas.
+            // «multi» = solo las de VARIOS FORMATOS distintos; «versiones» = cualquiera con más de un fichero.
+            if (formato === 'versiones') match['versiones.0'] = { $exists: true };
+            else if (formato === 'multi') match['formatos.1'] = { $exists: true };
             // Ubicación: por ámbito y, dentro de él, por estantería (la estantería sin ámbito sería
             // ambigua —un «Estante 1» puede existir en varios ámbitos—, así que solo cuenta con ámbito).
             const ambito = String(req.query.ambito || '').trim();
@@ -1399,6 +1404,8 @@ export function rutasPanel() {
                 editorial_confirmada: 1,
                 coleccion: 1, coleccion_nombre: 1,   // para el distintivo «pertenece a una colección»
                 obra: 1,                             // para colapsar la obra multivolumen en una tarjeta
+                // Nº de VERSIONES (otros ficheros del mismo libro): marca «🗂️ N» en la carátula y «multi» en la etiqueta.
+                n_versiones: { $size: { $ifNull: ['$versiones', []] } },
                 // Nº de imágenes del carrusel (para el contador de la miniatura). Misma semántica que la ficha:
                 // el tamaño de `imagenes[]` si lo hay; si no, 1 cuando existe portada; 0 si no hay nada. Así el
                 // cliente pinta el badge solo cuando hay MÁS de una (una rejilla llena de «1» sería ruido).
@@ -2504,6 +2511,31 @@ export function rutasPanel() {
             if (!doc) return res.status(404).json({ ok: false, motivo: 'documento no encontrado' });
             const r2 = await eliminarDocumento(db, doc);
             res.json(r2);
+        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+    });
+
+    // VERSIONES de una ficha (otros formatos/escaneos del mismo libro, utils/versiones-doc.js): verlas, separar una a
+    // su propia ficha, o mandar ficheros concretos a la Papelera (con contraseña). Eliminar TODOS = /eliminar.
+    r.get('/documentos/:id/versiones', async (req, res) => {
+        try {
+            if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ ok: false, motivo: 'id inválido' });
+            res.json(await versionesDeDoc(await conectarDB(), req.params.id));
+        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+    });
+    r.post('/documentos/:id/versiones/separar', async (req, res) => {
+        try {
+            if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ ok: false, motivo: 'id inválido' });
+            const nombre = String(req.body?.nombre || '');
+            if (!nombre) return res.status(400).json({ ok: false, motivo: 'falta el fichero' });
+            res.json(await separarVersion(await conectarDB(), req.params.id, nombre));
+        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+    });
+    r.post('/documentos/:id/versiones/eliminar', async (req, res) => {
+        try {
+            if (!(await verificarPasswordAdmin(req.body?.password))) return res.status(403).json({ ok: false, motivo: 'contraseña de administrador incorrecta' });
+            if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ ok: false, motivo: 'id inválido' });
+            const nombres = Array.isArray(req.body?.nombres) ? req.body.nombres.map(String) : [];
+            res.json(await eliminarFicherosDeDoc(await conectarDB(), req.params.id, nombres));
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
 

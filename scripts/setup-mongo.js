@@ -158,6 +158,10 @@ async function main() {
     // Hashes de las VERSIONES unidas a una ficha (otro formato/escaneo): la ingesta los busca en cada fichero nuevo
     // (motor-catalogo · buscarDocPorHash); sin índice sería un recorrido de toda la colección por fichero.
     await asegurarIndice(biblioteca, { 'versiones.hash_contenido': 1 }, { sparse: true, name: 'idx_versiones_hash' });
+    // Carpeta de cada ficha: «¿otra ficha vive en esta carpeta o dentro?» (carpeta-en-uso · otroDocEnCarpeta, antes de
+    // reciclar una carpeta al fusionar versiones, unir capítulos, reprocesar, Integridad…). La regex anclada `^ruta/`
+    // usa el índice como prefijo; sin él examinaba las ~96.000 fichas en cada consulta (medido 22-dic: 0,4 s → 1 doc).
+    await asegurarIndice(biblioteca, { ruta_base: 1 }, { name: 'idx_ruta_base' });
     await asegurarIndice(biblioteca, { coleccion: 1 },      { sparse: true, name: 'idx_coleccion' });
 
     // Quitar índices ÚNICOS heredados de UN solo campo en isbn/issn: contradicen el modelo y FUSIONAN

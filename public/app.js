@@ -3778,7 +3778,7 @@ function pintarDoc(r, ctx) {
     _formatos: (d.formatos || []).length
       ? d.formatos.map((f) => `<span class="fmt">${esc(f)}</span>`).join('')
         + ((d.versiones || []).length
-          ? ` <span class="muted" style="font-size:12px" title="${esc((d.versiones || []).map((v) => [v.formato, v.nombre_archivo, v.paginas ? v.paginas + ' págs.' : ''].filter(Boolean).join(' · ')).join('\n'))}">· ${1 + d.versiones.length} ficheros (${d.versiones.length} versión${d.versiones.length > 1 ? 'es' : ''})</span>`
+          ? ` <span class="muted" onclick="verVersiones('${esc(d._id)}')" style="font-size:12px;cursor:pointer;text-decoration:underline dotted" title="${esc((d.versiones || []).map((v) => [v.formato, v.nombre_archivo, v.paginas ? v.paginas + ' págs.' : ''].filter(Boolean).join(' · ')).join('\n'))}&#10;(pulsa para verlas, separarlas o eliminarlas)">· ${1 + d.versiones.length} ficheros (${d.versiones.length} versión${d.versiones.length > 1 ? 'es' : ''})</span>`
           : '')
       : null,
     _estado: d.estado_verificacion
@@ -4036,6 +4036,7 @@ function pintarDoc(r, ctx) {
       <button class="fbtn admin-only" id="actEdit" title="Editar los datos a mano (y bloquear para que el Conformador no los cambie)">✏️ Editar</button>
       <button class="fbtn admin-only" id="actAsignar" title="Asignar a este documento: autor · contribuidor con rol · editorial · CDU · soporte · valoración · NSFW (el mismo diálogo que para una selección del Catálogo)">✏️ Asignar datos</button>
       <button class="fbtn" id="actArchivos" title="Explorar y descargar TODOS los archivos de este documento / su colección (también los no catalogados: vídeos, extras…)">🗂️ Archivos</button>
+      ${(d.versiones || []).length ? `<button class="fbtn" id="actVersiones" title="Este libro tiene VARIOS ficheros (otros formatos u otros escaneos unidos en una ficha): verlos y descargarlos, separar uno a su propia ficha o eliminar los que no aporten nada">🗂️ Versiones (${1 + d.versiones.length} ficheros)</button>` : ''}
       ${r.carpeta_red ? `<button class="fbtn admin-only" id="actAbrirCarpeta" title="Abrir la carpeta de este documento en el Explorador de Windows, con su fichero seleccionado. Necesita, una vez por PC, herramientas\windows\instalar-abrir-carpeta.cmd (si no está instalado, no pasa nada: la ruta queda copiada para pegarla en el Explorador).">📂 Abrir carpeta</button>
       <button class="fbtn admin-only" id="actCopiarRuta" title="Copiar la ruta de red de la carpeta (${esc(r.carpeta_red)}) para pegarla en la barra del Explorador o en Win+R">📋 Copiar ruta</button>` : ''}
       <button class="fbtn admin-only" id="actAdjuntar" title="COMPLETAR el documento con los ficheros que le faltan: el PDF/EPUB de un audiolibro que solo tiene audio, o los audios de un libro que solo tiene texto. Se adjuntan a su carpeta: el audio va a la playlist y el texto al selector del visor.">📎 Adjuntar audio/texto</button>
@@ -4220,7 +4221,8 @@ function pintarDoc(r, ctx) {
         }
       });
     const cd = $('#actDel');
-    if (cd) cd.onclick = () => fichaEliminar(d._id);
+    if (cd) cd.onclick = () => fichaEliminar(d._id, d);
+    if ($('#actVersiones')) $('#actVersiones').onclick = () => verVersiones(d._id);
     const ce2 = $('#actEdit');
     if (ce2) ce2.onclick = () => fichaEditar(d, r);
     if ($('#fminEdit')) $('#fminEdit').onclick = () => fichaEditar(d, r); // «✏️ Editar» de la cabecera
@@ -5123,7 +5125,13 @@ function modalCambiarTipo(n) {
     input.onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); $('#pwOk').click(); } else if (ev.key === 'Escape') cerrarCon(null); };
   });
 }
-async function fichaEliminar(id) {
+// Con VERSIONES (varios ficheros del mismo libro), «🗑 Eliminar» pregunta antes QUÉ: todos (la ficha entera) o
+// ficheros concretos — se abre la lista de versiones en modo eliminar.
+async function fichaEliminar(id, d = null) {
+  if ((d?.versiones || []).length) return verVersiones(id, { eliminar: true });
+  return eliminarFichaEntera(id);
+}
+async function eliminarFichaEntera(id) {
   const pw = await modalPassword({
     titulo: '🗑 Eliminar documento',
     aviso:
@@ -5144,6 +5152,100 @@ async function fichaEliminar(id) {
   } catch (e) {
     toast(e.message, 'bad');
   }
+}
+
+// ── VERSIONES de una ficha: los otros formatos y escaneos del mismo libro unidos en ella (`versiones[]`). Se ven
+//    (formato, páginas, tamaño y lo que decía su ficha antes de unirse), se descargan, se SEPARA una a su propia
+//    ficha (otra edición, otra traducción, un extracto) o se ELIMINAN ficheros concretos (Papelera; si vuelven por
+//    el Inbox se reconocen y se reciclan). Marcarlos TODOS = eliminar la ficha entera (la ruta de siempre).
+//    `eliminar:true` = abierta desde «🗑 Eliminar»: añade el botón de la ficha entera y lo explica arriba.
+async function verVersiones(id, { eliminar = false } = {}) {
+  let r;
+  try { r = await api(`/documentos/${encodeURIComponent(id)}/versiones`); } catch (e) { toast(e.message, 'bad'); return; }
+  if (!r.ok) { toast(r.motivo || 'No se pudieron leer las versiones', 'bad'); return; }
+  const admin = ROL === 'admin';
+  const fich = r.ficheros || [];
+  const rowSt = 'display:flex;gap:10px;align-items:flex-start;padding:9px 6px;border-top:1px solid var(--line)';
+  const filas = fich.map((f, i) => {
+    const datos = [String(f.formato || '').toUpperCase(), f.paginas ? `${f.paginas} págs.` : '', f.tamano ? fmtBytes(f.tamano) : ''].filter(Boolean).join(' · ');
+    // Lo que decía la ficha de esta versión antes de unirse: sirve para ver si en realidad es OTRA edición.
+    const antes = f.ficha
+      ? [f.ficha.titulo && f.ficha.titulo !== r.titulo ? `«${f.ficha.titulo}»` : '', f.ficha.editorial, f.ficha.año, f.ficha.idioma].filter(Boolean).join(' · ')
+      : '';
+    return `<div style="${rowSt}">
+      ${admin ? `<input type="checkbox" class="vsChk" data-i="${i}" style="margin-top:4px" title="Marcar para eliminar">` : ''}
+      <div style="flex:1;min-width:0">
+        <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(f.nombre)}">${iconoArchivo({ nombre: f.nombre })} ${esc(f.nombre)}</div>
+        <div class="muted" style="font-size:12px">${f.principal ? '<b>principal</b> · ' : ''}${esc(datos)}${f.existe ? '' : ' · <span style="color:var(--bad)">no está en disco</span>'}</div>
+        ${antes ? `<div class="muted" style="font-size:11px">Su ficha decía: ${esc(antes)}</div>` : ''}
+      </div>
+      ${f.existe && f.url ? `<a class="btn" href="${esc(encUrl(f.url))}" download title="Descargar este fichero" style="padding:2px 9px;font-size:12px">⬇</a>` : ''}
+      ${admin && !f.principal ? `<button class="btn vsSep" data-i="${i}" title="No es el mismo libro (otra edición, traducción, un extracto…): sacarlo a su PROPIA ficha. Si se unió desde otra ficha, se recupera aquella, con su id." style="padding:2px 9px;font-size:12px">✂️ Separar</button>` : ''}
+    </div>`;
+  }).join('');
+  const aviso = eliminar
+    ? 'Este libro tiene <b>varios ficheros</b>. Marca los que quieras eliminar (van a la Papelera), o elimina la ficha entera con todos.'
+    : 'Ficheros de este libro unidos en una sola ficha. Marca los que no aporten nada para eliminarlos, o separa uno a su propia ficha.';
+  $('#cmpModal').innerHTML = `<div class="box card" style="max-width:680px;width:94vw;max-height:90vh;overflow:auto">
+    <div class="row" style="justify-content:space-between;align-items:center"><h3 style="margin:0">🗂️ Versiones · ${fich.length} ficheros</h3><button class="btn" id="vsX">✕</button></div>
+    <div class="muted" style="font-size:12px;margin:6px 0 8px">${aviso}</div>
+    <div>${filas}</div>
+    ${admin ? `<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:12px">
+      <button class="btn bad" id="vsDelSel" disabled>🗑 Eliminar marcados</button>
+      ${eliminar ? '<button class="btn bad" id="vsDelTodo" title="Borra la ficha y TODOS sus ficheros (su carpeta va a la Papelera)">🗑 Eliminar la ficha entera</button>' : ''}
+    </div>` : ''}</div>`;
+  $('#cmpScrim').style.display = 'block';
+  $('#cmpModal').style.display = 'grid';
+  $('#vsX').onclick = cerrarCmp;
+  $('#cmpScrim').onclick = cerrarCmp;
+  if (!admin) return;
+
+  const marcados = () => $$('#cmpModal .vsChk').filter((c) => c.checked).map((c) => fich[+c.dataset.i]);
+  // El botón dice qué va a pasar: con TODOS marcados es eliminar la ficha entera.
+  $$('#cmpModal .vsChk').forEach((c) => (c.onchange = () => {
+    const n = marcados().length;
+    const b = $('#vsDelSel');
+    b.disabled = !n;
+    b.textContent = n && n === fich.length ? '🗑 Eliminar todos (la ficha entera)' : `🗑 Eliminar marcados${n ? ` (${n})` : ''}`;
+  }));
+  if ($('#vsDelTodo')) $('#vsDelTodo').onclick = () => eliminarFichaEntera(id);
+  $('#vsDelSel').onclick = async () => {
+    const sel = marcados();
+    if (!sel.length) return;
+    if (sel.length === fich.length) return eliminarFichaEntera(id);
+    const conPrincipal = sel.some((f) => f.principal);
+    const pw = await modalPassword({
+      titulo: `🗑 Eliminar ${sel.length} fichero${sel.length > 1 ? 's' : ''}`,
+      aviso: `Irán a la <b>Papelera</b>: ${sel.map((f) => `«${esc(f.nombre)}»`).join(', ')}.`
+        + (conPrincipal ? ' El fichero <b>principal</b> lo sustituye la primera versión que quede.' : '')
+        + ' La ficha se conserva con los demás. Si alguno vuelve a entrar por el Inbox, se reconocerá y se reciclará.',
+    });
+    if (pw == null) return;
+    try {
+      const res = await api(`/documentos/${encodeURIComponent(id)}/versiones/eliminar`, {
+        method: 'POST', body: JSON.stringify({ nombres: sel.map((f) => f.nombre), password: pw }),
+      });
+      if (!res.ok) { toast(res.motivo || 'No se pudo eliminar', 'bad'); return; }
+      toast(`${res.eliminados.length} fichero(s) a la Papelera${res.principal ? ` · nuevo principal: ${recortar(res.principal, 40)}` : ''}${res.conservados?.length ? ` · ${res.conservados.length} no se pudieron mover` : ''}`, res.conservados?.length ? 'warn' : 'ok');
+      verDoc(id, detalle && detalle.ctx);
+    } catch (e) { toast(e.message, 'bad'); }
+  };
+  $$('#cmpModal .vsSep').forEach((b) => (b.onclick = async () => {
+    const f = fich[+b.dataset.i];
+    const msg = `¿Separar «${f.nombre}» a su propia ficha?\n\n`
+      + (f.doc_origen ? 'Se recupera la ficha que tenía antes de unirse (con su id) y se le extrae la portada de su fichero.' : 'Se crea una ficha nueva copiando los datos de esta, con su propio fichero y portada.')
+      + '\n\nNo se volverá a unir sola a esta ficha. Revisa después sus datos (edición, ISBN…).';
+    if (!confirm(msg)) return;
+    b.disabled = true;
+    b.textContent = '⏳';
+    try {
+      const res = await api(`/documentos/${encodeURIComponent(id)}/versiones/separar`, { method: 'POST', body: JSON.stringify({ nombre: f.nombre }) });
+      if (!res.ok) { toast(res.motivo || 'No se pudo separar', 'bad'); b.disabled = false; b.textContent = '✂️ Separar'; return; }
+      cerrarCmp();
+      toast(res.restaurada ? 'Separada: recuperada su ficha anterior. Te la abro para revisarla.' : 'Separada en una ficha nueva. Te la abro para revisarla.', 'ok');
+      verDoc(res.id);
+    } catch (e) { toast(e.message, 'bad'); b.disabled = false; b.textContent = '✂️ Separar'; }
+  }));
 }
 // ════════ GESTIÓN DE IMÁGENES DEL CARRUSEL (reordenar/borrar/añadir + editor rotar/recortar/perspectiva) ════════
 // Lee un Blob/File y lo devuelve como data URL (base64) — para enviar imágenes al backend en JSON.
@@ -10218,7 +10320,7 @@ function construirSearch() {
           <label class="muted" title="Búsqueda estricta: solo resultados con la FRASE EXACTA tecleada (p. ej. «history of philosophy» adyacente y en ese orden), en vez de casar cada palabra suelta." style="font-size:11px;display:inline-flex;align-items:center;gap:5px;margin-top:5px;cursor:pointer;white-space:nowrap"><input type="checkbox" id="sqEstricto"> 🎯 Frase exacta</label></div>
         <div><label>Tipo</label><select id="sqTipo"><option value="">Todos</option><option value="libro">Libros</option><option value="revista">Revistas</option><option value="comic">Cómics</option><option value="articulo">Artículos</option><option value="capitulo">Capítulos</option><option value="apuntes">Apuntes</option><option value="software">Software</option></select></div>
         <div><label>Soporte</label><select id="sqSoporte"><option value="">Ambos</option><option value="papel">Papel</option><option value="digital">Digital</option></select></div>
-        <div><label>Formato</label><select id="sqFormato"><option value="">Todos</option><option value="pdf">PDF</option><option value="epub">EPUB</option><option value="mobi">MOBI/AZW</option><option value="cbz">CBZ</option><option value="cbr">CBR</option><option value="cb7">CB7</option><option value="djvu">DjVu</option><option value="audio">🔊 Audio</option><option value="video">🎬 Vídeo</option><option value="papel">Papel</option></select></div>
+        <div><label>Formato</label><select id="sqFormato"><option value="">Todos</option><option value="pdf">PDF</option><option value="epub">EPUB</option><option value="mobi">MOBI/AZW</option><option value="cbz">CBZ</option><option value="cbr">CBR</option><option value="cb7">CB7</option><option value="djvu">DjVu</option><option value="audio">🔊 Audio</option><option value="video">🎬 Vídeo</option><option value="papel">Papel</option><option value="versiones" title="Fichas con varios ficheros del mismo libro (otros formatos u otros escaneos)">🗂️ Con versiones</option><option value="multi" title="Fichas con varios formatos distintos (p. ej. PDF + EPUB)">🔀 Multiformato</option></select></div>
         <div><label>Ámbito</label><select id="sqAmbito"><option value="">Todos</option></select></div>
         <div><label>Estantería</label><select id="sqEstanteria" disabled><option value="">Todas</option></select></div>
         <div><label title="Filtra por la fecha en que se catalogó el documento (para localizar y SELECCIONAR una tanda: p. ej. la de una ingesta con portadas mal)">Fecha de ingreso</label>
@@ -11135,7 +11237,18 @@ function badgesTipoFormato(d) {
     : chip(`${tipoIcono(d.tipo_recurso)} ${tipoNombre(d.tipo_recurso)}`, 'rgba(120,160,255,.20)', '#9db8ff');
   // Iconos por formato: papel/audio/vídeo tienen el suyo; el resto (pdf/epub/mobi/cbz…) el genérico 💾.
   const ICONO_FMT = { papel: '📄', audio: '🔊', video: '🎬' };
-  const fmts = (d.formatos || [])
+  // Con VERSIONES (varios ficheros del mismo libro), los formatos de fichero se resumen en UNA pastilla «MULTI · N»
+  // (pulsable: abre la lista de versiones); papel/audio/vídeo, que no son un fichero de texto, siguen aparte.
+  const nVer = (d.versiones || []).length;
+  let lista = d.formatos || [];
+  let multi = '';
+  if (nVer) {
+    const NO_FICHERO = new Set(['papel', 'audio', 'video']);
+    const deFichero = lista.filter((f) => !NO_FICHERO.has(String(f).toLowerCase()));
+    lista = lista.filter((f) => NO_FICHERO.has(String(f).toLowerCase()));
+    multi = `<span onclick="verVersiones('${esc(d._id)}')" style="cursor:pointer" title="${1 + nVer} ficheros de este libro${deFichero.length ? ' (' + esc(deFichero.map((f) => String(f).toUpperCase()).join(', ')) + ')' : ''}: pulsa para verlos, separarlos o eliminarlos">${chip(`🗂️ MULTI · ${1 + nVer}`, 'rgba(40,217,168,.18)', 'var(--acc)')}</span>`;
+  }
+  const fmts = multi + lista
     .map((f) => {
       const k = String(f).toLowerCase();
       return f === 'papel'
@@ -11152,7 +11265,10 @@ function tipoFmtCompacto(d) {
   const esComic = ['comic', 'novela-grafica', 'tebeo', 'historieta', 'manga'].includes(nat);
   const ic = tipoIcono(d.tipo_recurso, esComic);
   const tipo = tipoNombre(d.tipo_recurso, esComic);
-  const fmts = (d.formatos || []).slice(0, 2).map((f) => esc(String(f))).join('·');
+  // Varios ficheros del mismo libro (versiones): «multi» en vez de los formatos (el catálogo trae `n_versiones`; la
+  // ficha, `versiones[]`).
+  const nVer = d.n_versiones ?? (d.versiones || []).length;
+  const fmts = nVer > 0 ? 'multi' : (d.formatos || []).slice(0, 2).map((f) => esc(String(f))).join('·');
   const pag = Number(d.paginas) > 0 ? ` · ${Number(d.paginas)}p` : ''; // nº de páginas (si se conoce)
   return `<span class="fmt" style="background:rgba(120,160,255,.16);color:#9db8ff">${ic} ${tipo}${fmts ? ' · ' + fmts : ''}${pag}</span>`;
 }
@@ -11218,7 +11334,12 @@ function docCard(d) {
   // arriba-derecha y la posición física abajo-izquierda). Solo si hay MÁS de una: en una rejilla de miniaturas
   // un «1» en cada tarjeta sería ruido; con >1 avisa de un vistazo de qué documentos traen carrusel.
   const numImg = d.n_imagenes > 1 ? `<span class="cnum cnum-br" title="${d.n_imagenes} imágenes">${d.n_imagenes}</span>` : '';
-  return `<div class="vol${esVol}${selDocs.has(d._id) ? ' sel' : ''}" data-doc="${esc(d._id)}"><span class="selmark">✓</span><div class="cov">${cov}${nfcTag}${posBadge(d)}${numImg}</div><div class="meta"><div class="n">${esc(recortar(d.titulo || '(sin título)', 64))} ${fmt}${volTag}${badgesDoc(d)}</div><div class="t">${esc(sub)}</div><div style="margin-top:5px">${ratingBar('documentos', d._id, d.valoracion, d.nsfw)}</div></div></div>`;
+  // VARIOS FICHEROS del mismo libro (versiones: otros formatos/escaneos), ARRIBA-IZQUIERDA (la única esquina libre;
+  // en modo selección se aparta para el círculo de marcar).
+  const multiTag = d.n_versiones > 0
+    ? `<span class="cmulti" title="${1 + d.n_versiones} ficheros de este libro (${esc((d.formatos || []).join(', '))})">🗂️ ${1 + d.n_versiones}</span>`
+    : '';
+  return `<div class="vol${esVol}${selDocs.has(d._id) ? ' sel' : ''}" data-doc="${esc(d._id)}"><span class="selmark">✓</span><div class="cov">${cov}${multiTag}${nfcTag}${posBadge(d)}${numImg}</div><div class="meta"><div class="n">${esc(recortar(d.titulo || '(sin título)', 64))} ${fmt}${volTag}${badgesDoc(d)}</div><div class="t">${esc(sub)}</div><div style="margin-top:5px">${ratingBar('documentos', d._id, d.valoracion, d.nsfw)}</div></div></div>`;
 }
 // ¿Está el catálogo ordenado por editorial? (las tarjetas y filas enseñan entonces la editorial)
 function ordenPorEditorial() {

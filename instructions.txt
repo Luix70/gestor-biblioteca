@@ -1793,6 +1793,28 @@ de ficheros clasificado por CDU.
         por revisar»). Mira los libros con ISBN modificados después de una MARCA guardada en `ajustes`, sin campo
         nuevo por ficha. No empieza hasta que el atraso se ha unido: la marca la pone `fusionar-versiones.js
         --ejecutar` al acabar una pasada COMPLETA (o `--marcar-al-dia`, que la enciende sin unir nada).
+      · VER, SEPARAR Y ELIMINAR VERSIONES (22-dic, `utils/versiones-doc.js`):
+        - «🗂️ Versiones (N ficheros)» en las acciones de la ficha (y la pastilla «MULTI · N», y «N ficheros» en
+          Formatos): lista cada fichero con formato, páginas, tamaño, si está en disco y lo que decía SU ficha antes
+          de unirse (título, editorial, año, idioma: sirve para ver si en realidad es otra edición). ⬇ lo descarga.
+        - «✂️ Separar»: esa versión vuelve a tener su propia ficha. Si se unió desde otra ficha, se RECUPERA aquella
+          (archivada en `biblioteca_fusionados`) con su id de siempre y se quita su redirección; si no, se crea una
+          copia de la principal. El fichero pasa a una carpeta propia («<carpeta>-<id6>»; el Conformador la recoloca
+          por su CDU), se le extrae la portada y queda marcada `version_separada`: ni el script, ni la campaña ni la
+          ingesta la vuelven a unir sola (un «🔗 Fusionar versiones» a mano sí).
+        - ELIMINAR: «🗑 Eliminar» de una ficha con versiones ya no borra todo a la primera: abre la lista para
+          marcar qué ficheros eliminar, o «Eliminar la ficha entera». Los marcados van a la Papelera (con contraseña);
+          si se marca el fichero PRINCIPAL, la primera versión que queda ocupa su lugar. Sus hashes pasan a
+          `hashes_anteriores`: si el mismo fichero vuelve por el Inbox, la ingesta lo reconoce y lo recicla. Marcarlos
+          todos = eliminar la ficha. Los formatos se recalculan (quitar el MOBI quita «mobi» si no queda otro).
+        - BÚSQUEDA: el filtro «Formato» tiene «🗂️ Con versiones» (fichas con más de un fichero) y «🔀 Multiformato»
+          (varios formatos distintos). Filtrar por un formato (p. ej. MOBI) encuentra también las fichas que lo
+          tienen como versión: `formatos` es la UNIÓN de los de todos sus ficheros.
+        - CARÁTULA del catálogo: «🗂️ N» arriba a la izquierda (N ficheros) y la etiqueta dice «multi» en vez del
+          formato.
+      · ÍNDICE `idx_ruta_base` (22-dic): «¿otra ficha usa esta carpeta?» (antes de reciclar una carpeta al fusionar,
+        unir capítulos, reprocesar, Integridad) recorría las ~96.000 fichas en cada consulta; con el índice examina
+        una. Creado en Atlas y en `setup-mongo.js`.
     · CUARENTENA → «↩ REINGESTAR TODOS» (8-dic): en la cabecera de cada categoría (salvo duplicados, que tienen su
       «Reprocesar todos», e ilegibles, que necesitan una copia sana). Devuelve en segundo plano cada depósito a la
       CARPETA DEL INBOX de la que salió (según su estado.json; si no consta, a la raíz) para que conserve el

@@ -140,13 +140,15 @@ export function clasificarGrupo(docs, { tamanos = null } = {}) {
 /** Campos que hacen falta para clasificar un grupo. */
 const PROY_GRUPO = { isbn: 1, titulo: 1, paginas: 1, obra: 1, nombre_archivo: 1, isbn_provisional: 1, isbn_dudoso: 1, isbn_sospechoso: 1,
     fecha_ingreso: 1, formatos: 1, coleccion_numero: 1, coleccion_numero_auto: 1, ruta_base: 1, tipo_recurso: 1, naturaleza: 1, ruta_fija: 1,
-    libro_material: 1, 'adjuntos.nombre': 1, 'audios.ruta': 1 };
+    libro_material: 1, 'adjuntos.nombre': 1, 'audios.ruta': 1, version_separada: 1 };
 
 /** Grupos de documentos con el mismo ISBN (2 o más), sea cual sea su formato. */
 export async function gruposDeVersiones(db, { isbn = null } = {}) {
     // El ISBN se agrupa en su forma de 13 dígitos (la agregación no sabe convertir un ISBN-10), así que se agrupa
     // aquí: 184968667X y 9781849686679 son el MISMO libro.
-    const filtro = { isbn: { $exists: true, $nin: [null, ''] }, tipo_recurso: 'libro' };
+    // Fuera las versiones SEPARADAS a mano de su ficha («🧬 Versiones → Separar», utils/versiones-doc.js): decidiste
+    // que van aparte, y ni el script ni la campaña ni la ingesta las vuelven a unir solas.
+    const filtro = { isbn: { $exists: true, $nin: [null, ''] }, tipo_recurso: 'libro', version_separada: { $exists: false } };
     if (isbn) filtro.isbn = { $in: variantesDe(isbn) };
     const docs = await db.collection('biblioteca').find(filtro, { projection: PROY_GRUPO }).toArray();
     const grupos = new Map();
@@ -204,7 +206,7 @@ function puntosPrincipal(d, tamano) {
 // Campos que NO se heredan: identidad y ficheros del propio documento, estado interno de mantenimiento.
 const NO_HEREDAR = new Set(['_id', 'ruta_base', 'nombre_archivo', 'hash_contenido', 'hash_fecha', 'hash_mtime', 'hash_tamano',
     'hashes_anteriores', 'imagenes', 'portada', 'fecha_ingreso', 'fecha_actualizacion', 'mantenimiento', 'mantenimiento_firma',
-    'campanas', 'alertas_agente', 'versiones', 'sidecars_fecha', 'ediciones_candidatas', 'ediciones_candidatas_fecha',
+    'campanas', 'alertas_agente', 'versiones', 'sidecars_fecha', 'version_separada', 'ediciones_candidatas', 'ediciones_candidatas_fecha',
     'archivos_originales', 'audios', 'ruta_fija', 'estado_verificacion', 'formatos', 'recuperar_isbn_intentos',
     'recuperar_isbn_ultimo_intento', 'edicion_ultimo_intento', 'textos', 'colecciones_adicionales', 'documentos_fusionados',
     'cdus_alternativas']);
@@ -235,7 +237,7 @@ export const COLECCION_FUSIONADOS = 'biblioteca_fusionados';
 const formatoDe = (n) => path.extname(String(n || '')).slice(1).toLowerCase();
 
 /** Etiqueta de un texto en el selector del visor: «PDF · 320 págs. · 12.4 MB». */
-function etiquetaTexto({ formato, paginas, tamano, principal = false, n = null }) {
+export function etiquetaTexto({ formato, paginas, tamano, principal = false, n = null }) {
     const partes = [(formato || 'fichero').toUpperCase() + (principal ? ' (principal)' : n ? ` (versión ${n})` : '')];
     if (paginas) partes.push(`${paginas} págs.`);
     if (tamano) partes.push(`${(tamano / 1048576).toFixed(1)} MB`);
@@ -473,9 +475,9 @@ async function fusionarConSusVersiones(db, id, { principalElPrevio }) {
     try {
         const col = db.collection('biblioteca');
         const doc = await col.findOne({ _id: new ObjectId(String(id)) }, { projection: PROY_GRUPO });
-        if (!doc || doc.tipo_recurso !== 'libro' || !doc.isbn || doc.obra || !doc.nombre_archivo) return null;
+        if (!doc || doc.tipo_recurso !== 'libro' || !doc.isbn || doc.obra || !doc.nombre_archivo || doc.version_separada) return null;
         const otros = await col.find(
-            { _id: { $ne: doc._id }, isbn: { $in: variantesDe(doc.isbn) }, tipo_recurso: 'libro' },
+            { _id: { $ne: doc._id }, isbn: { $in: variantesDe(doc.isbn) }, tipo_recurso: 'libro', version_separada: { $exists: false } },
             { projection: PROY_GRUPO },
         ).toArray();
         if (!otros.length) return null;
