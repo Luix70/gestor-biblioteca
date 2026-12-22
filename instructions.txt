@@ -1785,6 +1785,10 @@ de ficheros clasificado por CDU.
         3.205 del mismo formato) con 6.593 fichas sobrantes, ~21 MB de la base principal; 624 por revisar; 732
         de títulos distintos con el mismo ISBN.
       · «🔗 Fusionar versiones» (selección del panel) ya acepta formatos distintos.
+      · EL PAPEL NUNCA SE UNE (22-dic, usuario): un ejemplar en papel es un objeto físico (estantería, etiqueta NFC)
+        con su propia ficha. No se une con su PDF/EPUB ni con otro ejemplar en papel, AUNQUE TENGAN EL MISMO ISBN: ni
+        el script, ni la campaña, ni la ingesta (una captura de cámara con el ISBN de un PDF ya catalogado), ni
+        «🔗 Fusionar versiones» a mano (lo rechaza). Ni siquiera aparecen en «Versiones por revisar».
       · El título se compara sin el artículo inicial: «The King's Two Bodies» y «King's Two Bodies» son el mismo.
       · ISBN QUE LLEGA DESPUÉS DE LA INGESTA (22-dic): si un libro recibe o cambia su ISBN más tarde (campañas
         «Recuperar ISBN» y «Resolver ediciones», el Conformador, «🔎 Extraer ISBN», «¿Cuál es tu edición?», una

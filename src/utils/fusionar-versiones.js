@@ -67,6 +67,12 @@ const mismoTitulo = (a, b) => {
     const n = Math.min(15, x.length, y.length);
     return x.slice(0, n) === y.slice(0, n);
 };
+/**
+ * ¿Es un ejemplar en PAPEL? Un objeto físico, con su estantería y su etiqueta NFC: nunca se une con otro documento,
+ * ni con su PDF/EPUB ni con otro ejemplar en papel, AUNQUE TENGAN EL MISMO ISBN (usuario, 22-dic). Comparten los
+ * datos bibliográficos, pero el ejemplar es otra cosa.
+ */
+export const esPapel = (d) => (d?.formatos || []).includes('papel');
 /** ¿El título del documento es el AUTOR de su nombre de fichero («Carl Sagan - Cosmos.pdf» → «Carl Sagan»)? */
 const tituloEsAutorDelNombre = (d) => tituloEsElAutor(d.titulo, { nombreFichero: d.nombre_archivo });
 // Indicio de TOMO/volumen en el nombre de fichero o el título («Vol. 3», «Tomo II», «Book 2», «Part 1»).
@@ -83,6 +89,8 @@ const tomoDe = (d) => {
  * @returns {{ clase: 'seguro'|'revisar'|'isbn-compartido', motivo: string }}
  */
 export function clasificarGrupo(docs, { tamanos = null } = {}) {
+    // Red por si alguien pasa un grupo sin filtrar (gruposDeVersiones ya los deja fuera).
+    if (docs.some(esPapel)) return { clase: 'revisar', motivo: 'alguno es un ejemplar en papel (no se une con otros)' };
     const titulos = docs.map((d) => d.titulo);
     if (!titulos.every((t) => mismoTitulo(t, titulos[0]))) {
         return { clase: 'isbn-compartido', motivo: 'títulos distintos con el mismo ISBN: el ISBN está mal en alguno' };
@@ -147,8 +155,9 @@ export async function gruposDeVersiones(db, { isbn = null } = {}) {
     // El ISBN se agrupa en su forma de 13 dígitos (la agregación no sabe convertir un ISBN-10), así que se agrupa
     // aquí: 184968667X y 9781849686679 son el MISMO libro.
     // Fuera las versiones SEPARADAS a mano de su ficha («🧬 Versiones → Separar», utils/versiones-doc.js): decidiste
-    // que van aparte, y ni el script ni la campaña ni la ingesta las vuelven a unir solas.
-    const filtro = { isbn: { $exists: true, $nin: [null, ''] }, tipo_recurso: 'libro', version_separada: { $exists: false } };
+    // que van aparte, y ni el script ni la campaña ni la ingesta las vuelven a unir solas. Y fuera el PAPEL (ver
+    // `esPapel`).
+    const filtro = { isbn: { $exists: true, $nin: [null, ''] }, tipo_recurso: 'libro', version_separada: { $exists: false }, formatos: { $ne: 'papel' } };
     if (isbn) filtro.isbn = { $in: variantesDe(isbn) };
     const docs = await db.collection('biblioteca').find(filtro, { projection: PROY_GRUPO }).toArray();
     const grupos = new Map();
@@ -253,6 +262,8 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
     const col = db.collection('biblioteca');
     const docs = await col.find({ _id: { $in: ids.map((x) => (typeof x === 'string' ? new ObjectId(x) : x)) } }).toArray();
     if (docs.length < 2) return { ok: false, motivo: 'hacen falta al menos dos documentos' };
+    // Tampoco a mano («Fusionar versiones» del panel): un ejemplar en papel tiene su propia ficha.
+    if (docs.some(esPapel)) return { ok: false, motivo: 'uno de ellos es un ejemplar en PAPEL: no se une con otros documentos aunque tengan el mismo ISBN' };
 
     // Fichero de cada uno (para el tamaño y para moverlo).
     const fichero = new Map();
@@ -475,9 +486,9 @@ async function fusionarConSusVersiones(db, id, { principalElPrevio }) {
     try {
         const col = db.collection('biblioteca');
         const doc = await col.findOne({ _id: new ObjectId(String(id)) }, { projection: PROY_GRUPO });
-        if (!doc || doc.tipo_recurso !== 'libro' || !doc.isbn || doc.obra || !doc.nombre_archivo || doc.version_separada) return null;
+        if (!doc || doc.tipo_recurso !== 'libro' || !doc.isbn || doc.obra || !doc.nombre_archivo || doc.version_separada || esPapel(doc)) return null;
         const otros = await col.find(
-            { _id: { $ne: doc._id }, isbn: { $in: variantesDe(doc.isbn) }, tipo_recurso: 'libro', version_separada: { $exists: false } },
+            { _id: { $ne: doc._id }, isbn: { $in: variantesDe(doc.isbn) }, tipo_recurso: 'libro', version_separada: { $exists: false }, formatos: { $ne: 'papel' } },
             { projection: PROY_GRUPO },
         ).toArray();
         if (!otros.length) return null;
