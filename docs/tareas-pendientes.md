@@ -17,6 +17,16 @@
 
 ## 1. Scripts por ejecutar
 
+### 0.48 Una ficha por libro: formatos y escaneos como versiones (22-dic) — en el NAS (mueve ficheros, retira fichas)
+El PDF, el EPUB y el MOBI del mismo libro (mismo ISBN y título) eran fichas separadas. Ingesta arreglada (paso 5d:
+la versión nueva se adjunta a la ficha existente). Medido el 22-dic: 6.140 grupos, 7.395 fichas sobrantes, ~23 MB.
+- [ ] Desplegar (la ingesta deja de crear fichas repetidas)
+- [ ] Copia de la base (`D:\Bibliobak\CopiaBase.ps1`) y del disco
+- [ ] `sudo docker exec -t gestor-biblioteca node scripts/fusionar-versiones.js` — en seco: grupos, ahorro y selecciones
+- [ ] Con OK: `… --ejecutar --limite 20`, revisar unas fichas en el panel (selector «📄 Texto», «🗂️ Archivos»)
+- [ ] `… --ejecutar` (el resto); repetir en seco: SEGUROS debería quedar en 0
+- [ ] Panel: «Versiones por revisar» → «🔗 Fusionar versiones» en los que sean el mismo libro
+
 ### 0.49 Títulos de metadatos desmentidos por el ISBN y el nombre del fichero (10-dic) — en el PC o el NAS + panel
 «Pagetit», «f01 1..1», «Kluwer»… quedaban como título aunque el Fichero, por el ISBN del libro, y el nombre del fichero
 dijeran el bueno (ingesta arreglada: `titulo-libro·tituloDesmentidoPorNombre` en `motor-enriquecimiento` y `reidentificar-doc`).

@@ -3773,8 +3773,13 @@ function pintarDoc(r, ctx) {
         // carpeta es la más débil. Así se ve si una colección dudosa la puso el Fichero o un nombre de carpeta.
         + (FUENTE_COLECCION[d.coleccion_fuente] ? ` <span class="muted" style="font-size:12px" title="${esc(FUENTE_COLECCION[d.coleccion_fuente][1])}">· ${FUENTE_COLECCION[d.coleccion_fuente][0]}</span>` : '')
       : null,
+    // Formatos + VERSIONES: una ficha por libro, con los ficheros de sus otros formatos/escaneos colgando de ella
+    // (`versiones[]`; se abren con el selector «📄 Texto» y se descargan desde «🗂️ Archivos»).
     _formatos: (d.formatos || []).length
       ? d.formatos.map((f) => `<span class="fmt">${esc(f)}</span>`).join('')
+        + ((d.versiones || []).length
+          ? ` <span class="muted" style="font-size:12px" title="${esc((d.versiones || []).map((v) => [v.formato, v.nombre_archivo, v.paginas ? v.paginas + ' págs.' : ''].filter(Boolean).join(' · ')).join('\n'))}">· ${1 + d.versiones.length} ficheros (${d.versiones.length} versión${d.versiones.length > 1 ? 'es' : ''})</span>`
+          : '')
       : null,
     _estado: d.estado_verificacion
       ? `<span class="tag ${d.estado_verificacion === 'completado' ? 'ok' : 'warn'}">${esc(d.estado_verificacion)}</span>`
@@ -9106,7 +9111,7 @@ function renderBulk() {
     ${ROL === 'admin' ? '<button class="btn pri" id="bkSelShare" title="Compartir estos documentos: enlace/QR de SOLO LECTURA (ver + descargar), con caducidad opcional. Es una foto fija; no crea una selección guardada.">🔗 Compartir selección</button>' : ''}
     <button class="btn" id="bkPortada" title="Asignar la MISMA imagen de portada a todos los seleccionados. Se añade como portada; las imágenes que ya tengan se conservan en el carrusel.">🖼️ Portada común</button>
     ${ROL === 'admin' ? '<button class="btn admin-only" id="bkReimg" title="Re-extraer del PROPIO fichero la portada Y las imágenes de catalogación (5 páginas frontales + contraportada, saltando las páginas en blanco), reemplazando las actuales (equivocadas). Conserva las imágenes que hayas añadido a mano. Trabajo en 2º plano.">🖼️ Reextraer imágenes</button>' : ''}
-    ${ROL === 'admin' ? '<button class="btn admin-only" id="bkFusion" title="Los documentos seleccionados son el MISMO libro (versiones: otro escaneo, otra conversión): se fusionan en uno solo, conservando TODOS los ficheros como versiones. Formatos distintos no se fusionan.">🔗 Fusionar versiones</button>' : ''}
+    ${ROL === 'admin' ? '<button class="btn admin-only" id="bkFusion" title="Los documentos seleccionados son el MISMO libro (otro formato —PDF, EPUB, MOBI—, otro escaneo, otra conversión): se fusionan en UNA ficha, conservando TODOS los ficheros como versiones.">🔗 Fusionar versiones</button>' : ''}
     ${ROL === 'admin' ? '<button class="btn admin-only" id="bkUnirCap" title="Los documentos seleccionados son CAPÍTULOS de un mismo libro (se colaron uno a uno): se cosen en un solo PDF en orden de lectura, con índice de capítulos, y los capítulos quedan como adjunto. El más completo se queda con los datos de todos; los demás redirigen a él. Antes de unir verás el plan.">📑 Unir capítulos</button>' : ''}
     ${ROL === 'admin' ? '<button class="btn admin-only" id="bkRehash" title="Recalcular el hash (SHA-256) del fichero de cada documento: tras MODIFICARLO (quitar una página, anotarlo…) el de la ingesta queda viejo. El anterior se conserva; en un PDF se recuentan las páginas. Trabajo en 2º plano.">#️⃣ Regenerar hash</button>' : ''}
     ${ROL === 'admin' ? '<button class="btn admin-only" id="bkPortSosp" title="Para portadas FALSAS (la misma imagen en libros distintos: banner de un grupo de ripeo, «cover not available»…): quitar la portada, re-extraerla omitiendo la sospechosa, o poner la primera página de texto. Solo cambia la portada; conserva las demás imágenes.">🚩 Portada sospechosa…</button>' : ''}
@@ -9470,7 +9475,7 @@ async function seguirReextraccion(total) {
 // selecciones y fichas de lectura apuntan a él y los ids retirados redirigen a él. Rechaza formatos distintos.
 async function fusionarVersionesLote(ids) {
   if (ids.length < 2) { toast('Elige al menos dos documentos', 'warn'); return; }
-  if (!confirm(`Se FUSIONARÁN ${ids.length} documentos en uno solo.\n\nÚsalo solo si son el MISMO libro (versiones: otro escaneo, otra conversión). Se conservan TODOS los ficheros como versiones; los documentos retirados redirigen al que queda. No se fusionan formatos distintos (EPUB y PDF). ¿Seguir?`)) return;
+  if (!confirm(`Se FUSIONARÁN ${ids.length} documentos en uno solo.\n\nÚsalo solo si son el MISMO libro (otro formato —PDF, EPUB, MOBI—, otro escaneo, otra conversión). Se conservan TODOS los ficheros como versiones (se eligen en el selector «📄 Texto» de la ficha); los documentos retirados redirigen al que queda y sus fichas se archivan. ¿Seguir?`)) return;
   try {
     const r = await api('/documentos/fusionar-versiones', { method: 'POST', body: JSON.stringify({ ids }) });
     if (!r.ok) { toast(r.motivo || 'No se pudo fusionar', 'bad'); return; }

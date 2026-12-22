@@ -30,6 +30,7 @@ export const COLECCIONES_AUXILIARES = new Set([
     'editoriales_retiradas',
     'colecciones_retiradas',
     'registro_actividad',                     // registro de actividad del panel (con TTL)
+    'biblioteca_fusionados',                  // archivo: fichas ENTERAS retiradas al unir versiones de un libro
 ]);
 
 const hayAuxiliar = () => !!(process.env.MONGO_URI_AUX || '').trim();

@@ -61,11 +61,24 @@ export function sanearValoresDeTexto(doc) {
     return doc;
 }
 
+// El $or con `versiones.hash_contenido` necesita SU índice: sin él, cada fichero que entra recorre la colección
+// entera en Atlas. Se asegura una vez por proceso (createIndex es idempotente); también lo crea setup-mongo.js.
+let indiceVersionesListo = null;
+function asegurarIndiceVersiones(db) {
+    if (!indiceVersionesListo) {
+        indiceVersionesListo = db.collection('biblioteca')
+            .createIndex({ 'versiones.hash_contenido': 1 }, { sparse: true, name: 'idx_versiones_hash' })
+            .catch((e) => { console.warn(`[Catálogo] índice de hashes de versiones: ${e.message}`); });
+    }
+    return indiceVersionesListo;
+}
+
 /** Busca un documento ya catalogado por su hash de contenido (SHA-256). Para el atajo de ingesta:
  *  si el fichero entrante ya está archivado (hash idéntico) no hace falta extraer/enriquecer. */
 export async function buscarDocPorHash(hash) {
     if (!hash) return null;
     const db = await conectarDB();
+    await asegurarIndiceVersiones(db);
     return db.collection('biblioteca').findOne({ $or: [{ hash_contenido: hash }, { 'versiones.hash_contenido': hash }] });
 }
 
@@ -520,8 +533,15 @@ export async function procesarCatalogo(documentoEnriquecido, opciones = {}) {
         if (!opciones.forzarNuevo) {
             // — Nivel A: hash
             if (docFinal.hash_contenido) {
-                const hashDoc = await coleccionBiblioteca.findOne({ hash_contenido: docFinal.hash_contenido });
+                await asegurarIndiceVersiones(db);
+                const hashDoc = await coleccionBiblioteca.findOne({
+                    $or: [{ hash_contenido: docFinal.hash_contenido }, { 'versiones.hash_contenido': docFinal.hash_contenido }],
+                });
                 if (hashDoc) {
+                    // Coincide con una VERSIÓN de la ficha (otro formato/escaneo unido a ella), no con su fichero
+                    // principal: es una copia exacta de esa versión. Nunca se «actualiza» la ficha con ella (pisaría
+                    // el nombre y el hash del principal).
+                    if (hashDoc.hash_contenido !== docFinal.hash_contenido) return { ...hashDoc, operacion: 'duplicado_exacto' };
                     if (hashDoc.nombre_archivo === docFinal.nombre_archivo) {
                         // Mismo fichero reprocesado (vuelta del Inbox, re-ingesta manual, etc.)
                         const cambios = calcularActualizacion(hashDoc, docFinal);
@@ -559,9 +579,10 @@ export async function procesarCatalogo(documentoEnriquecido, opciones = {}) {
                 filtro = { doi: docFinal.doi };
             } else if (docFinal.isbn && !docFinal.obra) {
                 // — Nivel C: libros con ISBN (NUNCA tomos de obra: jamás se fusionan por ISBN).
-                //   Un mismo ISBN puede tener VARIOS documentos: UNO POR FORMATO (pdf, epub, mobi…),
-                //   que es lo deseado (no se fusionan formatos en un solo registro; fundirlos más tarde
-                //   es fácil, separarlos no). Solo deduplicamos contra el doc del MISMO formato:
+                //   Aquí solo se reconoce el RE-PROCESO del mismo fichero. Un fichero distinto del mismo ISBN
+                //   (otro formato, otro escaneo) se inserta, y la ingesta lo une después como VERSIÓN de la ficha
+                //   existente si es seguro (servicio-ingesta 5d → utils/fusionar-versiones.js; decisión del
+                //   usuario 22-dic: una ficha por libro). Se deduplica contra el doc del MISMO formato:
                 //     · mismo ISBN + mismo formato + mismo fichero  → ACTUALIZAR
                 //     · mismo ISBN + mismo formato + OTRO fichero   → posible_duplicado (revisión)
                 //     · mismo ISBN + formato NUEVO                  → documento DISTINTO (insertar)

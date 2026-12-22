@@ -1,29 +1,34 @@
 /**
- * FUSIONAR VERSIONES — un libro catalogado varias veces (mismo ISBN, mismo formato, mismo título; ficheros
- * ligeramente distintos: otro escaneo, otra conversión, una revisión) pasa a ser UN documento.
+ * FUSIONAR VERSIONES — un libro catalogado varias veces (mismo ISBN y mismo título: otro escaneo, otra conversión,
+ * una revisión… u OTRO FORMATO: el PDF, el EPUB y el MOBI del mismo libro) pasa a ser UN documento.
  *
- * Decisión del usuario (2026-09-29): se CONSERVAN TODOS LOS FICHEROS y solo se fusiona solo lo SEGURO; el resto va a
- * selecciones para revisar a mano.
+ * Decisiones del usuario: 2026-09-29 (se CONSERVAN TODOS LOS FICHEROS y solo se fusiona solo lo SEGURO; el resto va a
+ * selecciones para revisar a mano) y 2026-12-22 (UNA FICHA POR LIBRO: los formatos distintos también son versiones
+ * — tres fichas con los mismos datos eran redundantes —, y la ingesta adjunta la versión nueva a la ficha que ya
+ * existe en vez de crear otra; ver `anexarComoVersionEnIngesta`).
  *
  *   · PRINCIPAL: el que más trabajo tuyo lleva (valoración, CDU manual, notas…), después el más completo, el fichero
- *     más grande y, a igualdad, el más antiguo (conserva su id: enlaces, etiquetas NFC).
+ *     más grande y, a igualdad, el más antiguo (conserva su id: enlaces, etiquetas NFC). En la ingesta, siempre el
+ *     que YA estaba catalogado.
  *   · DATOS (CONSERVADOR, regla del usuario: se AGREGA, no se borra): el principal hereda lo que le falte; AUTORES,
- *     COLABORADORES y MATERIAS se UNEN; la CDU queda la de mayor prioridad (manual > impresa > BNE > deducida) y las
- *     demás se anotan; si están en COLECCIONES distintas, las otras quedan en `colecciones_adicionales`. Y cada
- *     documento retirado se guarda ENTERO en `documentos_fusionados` (títulos, sinopsis, ubicación, valoración,
- *     notas, alertas…): no se pierde ni un dato.
- *   · FICHEROS: los de las otras versiones se MUEVEN a la carpeta del principal y quedan en `versiones[]` (nombre,
- *     hash, tamaño, páginas, documento de origen). Sus hashes se siguen reconociendo si vuelven por el Inbox.
+ *     COLABORADORES, MATERIAS y FORMATOS se UNEN; la CDU queda la de mayor prioridad (manual > impresa > BNE >
+ *     deducida) y las demás se anotan; si están en COLECCIONES distintas, las otras quedan en
+ *     `colecciones_adicionales`. Cada documento retirado se ARCHIVA ENTERO (títulos, sinopsis, ubicación,
+ *     valoración, notas, alertas…) en la colección `biblioteca_fusionados`, que vive en el clúster AUXILIAR (no
+ *     dentro del principal: eso no ahorraba nada en la base principal, que es la que tiene el límite de 512 MB).
+ *   · FICHEROS: los de las otras versiones se MUEVEN a la carpeta del principal y quedan en `versiones[]`, una
+ *     entrada LIGERA (formato, nombre, hash, tamaño, páginas, documento de origen; ~200 B frente a los ~3 KB de una
+ *     ficha) y en `textos[]` (selector del visor). Sus hashes se siguen reconociendo si vuelven por el Inbox.
  *   · REFERENCIAS: selecciones, fichas de lectura y el inventario de su colección pasan a apuntar al principal; el
  *     id retirado queda en `redirecciones` (la ficha lo abre en el principal: enlaces y NFC siguen valiendo).
  *   · LO DEMÁS de la carpeta retirada (imágenes derivadas, sidecars) va a la Papelera; las imágenes añadidas a mano
- *     pasan al carrusel del principal.
+ *     pasan al carrusel del principal (y todas, si el principal no tenía portada).
  *
- * SEGURO (reglas del usuario) = mismo ISBN, los MISMOS formatos (un EPUB y un PDF nunca se fusionan), mismo título,
- * ninguno tomo de una obra ni con distinto nº de colección (tomos de una colección comparten portada), sin indicios
- * de TOMO distinto en el nombre/título, sin ISBN provisional/dudoso, páginas conocidas en todos y a ±2, TAMAÑO de
- * fichero parecido (±25 %: un escaneo a otra resolución se conserva como documento aparte) y como mucho 5 versiones
- * (más suele ser un ISBN compartido). TÍTULOS DISTINTOS con el mismo ISBN no son versiones: el ISBN está mal.
+ * SEGURO = mismo ISBN, mismo título, ninguno tomo de una obra ni con distinto nº de colección real (tomos de una
+ * colección comparten portada), sin indicios de TOMO distinto en el nombre/título, sin ISBN provisional/dudoso/
+ * sospechoso, ninguno material derivado (solucionario, ejercicios…), como mucho 5 versiones (más suele ser un ISBN
+ * compartido) y, entre ficheros del MISMO formato con páginas conocidas, sin que uno tenga menos de la mitad que otro
+ * (¿un extracto, un capítulo?). TÍTULOS DISTINTOS con el mismo ISBN no son versiones: el ISBN está mal.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -38,13 +43,14 @@ import { validarISBN, isbn10a13 } from './identificadores.js';
 import { mejorCdu, fuenteCduDoc, aplicarCduConPrioridad } from './prioridad-cdu.js';
 import { esMaterialDerivado } from './identificar-edicion.js';
 import { otroDocEnCarpeta } from './carpeta-en-uso.js';
+import { crearSeleccion, anadirDocs } from './selecciones.js';
 
 /** ISBN comparable: SIEMPRE en 13 dígitos (un ISBN-10 y su ISBN-13 son el mismo libro). */
 export const isbnComparable = (v) => { const x = v ? validarISBN(v) : null; return x ? (isbn10a13(x) || x) : null; };
 
-const MAX_SEGURO = 5;      // versiones por grupo para fusionar solo
-const TOL_PAGINAS = 2;     // diferencia de páginas admitida
-const TOL_TAMANO = 0.25;   // diferencia de tamaño de fichero admitida (fracción del mayor)
+const MAX_SEGURO = 5;               // versiones por grupo para fusionar solo
+const MIN_FRACCION_PAGINAS = 0.5;   // mismo formato: la versión más corta debe tener al menos la mitad de páginas
+const NATURALEZAS_COMPUESTAS = new Set(['libro-html', 'libro-material', 'material', 'audiolibro', 'software', 'libro-desglosado']);
 
 // ── Clasificar un grupo ────────────────────────────────────────────────────────────────────────────────
 
@@ -66,10 +72,9 @@ const tomoDe = (d) => {
 };
 
 /** Los formatos de un documento, como texto comparable («epub+pdf»). */
-const formatosDe = (d) => [...new Set(d.formatos || [])].sort().join('+');
-
 /**
- * ¿Qué es este grupo (mismo ISBN y formato principal)? `tamanos` = Map id→bytes del fichero de cada uno.
+ * ¿Qué es este grupo (documentos con el mismo ISBN)? `tamanos` (Map id→bytes) solo sirve para avisar de que falta
+ * el fichero de alguno: el tamaño ya no frena (otro escaneo a otra resolución también es una versión del libro).
  * @returns {{ clase: 'seguro'|'revisar'|'isbn-compartido', motivo: string }}
  */
 export function clasificarGrupo(docs, { tamanos = null } = {}) {
@@ -77,11 +82,17 @@ export function clasificarGrupo(docs, { tamanos = null } = {}) {
     if (!titulos.every((t) => mismoTitulo(t, titulos[0]))) {
         return { clase: 'isbn-compartido', motivo: 'títulos distintos con el mismo ISBN: el ISBN está mal en alguno' };
     }
-    if (new Set(docs.map(formatosDe)).size > 1) return { clase: 'revisar', motivo: 'formatos distintos (no se fusionan)' };
     // Material derivado de un libro (ejercicios, solucionario, test…): cada uno es un documento distinto aunque
     // compartan ISBN y el título empiece igual — nunca se fusionan solos.
     if (docs.some((d) => esMaterialDerivado(d.titulo))) return { clase: 'revisar', motivo: 'material derivado (ejercicios, solucionario, test…): no se fusiona solo' };
     if (docs.some((d) => d.obra)) return { clase: 'revisar', motivo: 'alguno es tomo de una obra' };
+    // Lo que no es UN fichero de libro (libro HTML, libro con material, audiolibro…) o vive en el árbol FIJO de una
+    // colección (moverlo a otra carpeta rompería esa estructura): a mano.
+    if (docs.some((d) => NATURALEZAS_COMPUESTAS.has(d.naturaleza))) return { clase: 'revisar', motivo: 'alguno no es un fichero de libro suelto (libro HTML, con material, audiolibro…)' };
+    if (docs.some((d) => d.ruta_fija)) return { clase: 'revisar', motivo: 'alguno vive en el árbol fijo de una colección' };
+    // Con MATERIAL en su carpeta (adjuntos, pistas de audio, capítulos): al retirarlo, su carpeta iría a la Papelera
+    // con ese material dentro.
+    if (docs.some((d) => d.libro_material || (d.adjuntos || []).length || (d.audios || []).length)) return { clase: 'revisar', motivo: 'alguno lleva material propio (adjuntos, audio…)' };
     // Nº de colección REAL: no automático (el que se asigna en orden a los miembros de una colección-carpeta: dos
     // versiones del mismo libro reciben el 29 y el 30 — medido: 880 de 1.002 grupos frenados por esto) y escrito en
     // el propio título o nombre de fichero («[Blackwater 05]»). Solo frena si hay DOS números reales distintos.
@@ -94,40 +105,48 @@ export function clasificarGrupo(docs, { tamanos = null } = {}) {
     const numsCol = new Set(docs.map(numReal).filter(Boolean));
     if (numsCol.size > 1) return { clase: 'revisar', motivo: 'distinto nº de colección (¿tomos de una colección?)' };
     if (docs.length > MAX_SEGURO) return { clase: 'revisar', motivo: `${docs.length} versiones: posible ISBN compartido` };
-    if (docs.some((d) => d.isbn_provisional || d.isbn_dudoso)) return { clase: 'revisar', motivo: 'ISBN provisional o dudoso' };
+    if (docs.some((d) => d.isbn_provisional || d.isbn_dudoso || d.isbn_sospechoso)) return { clase: 'revisar', motivo: 'ISBN provisional, dudoso o sospechoso' };
     const tomos = new Set(docs.map(tomoDe).filter(Boolean));
     if (tomos.size > 1 || (tomos.size === 1 && docs.some((d) => !tomoDe(d)))) return { clase: 'revisar', motivo: 'posibles tomos distintos' };
-    const pags = docs.map((d) => parseInt(d.paginas, 10));
-    if (pags.some((p) => !p)) return { clase: 'revisar', motivo: 'páginas desconocidas en alguno' };
-    if (Math.max(...pags) - Math.min(...pags) > TOL_PAGINAS) return { clase: 'revisar', motivo: `páginas distintas (${Math.min(...pags)}–${Math.max(...pags)})` };
-    if (tamanos) {
-        const t = docs.map((d) => tamanos.get(String(d._id)));
-        if (t.some((x) => !x)) return { clase: 'revisar', motivo: 'falta el fichero de alguno' };
-        const mayor = Math.max(...t), menor = Math.min(...t);
-        if ((mayor - menor) / mayor > TOL_TAMANO) {
-            return { clase: 'revisar', motivo: `tamaños muy distintos (${(menor / 1048576).toFixed(1)}–${(mayor / 1048576).toFixed(1)} MB: ¿otra resolución?)` };
+    // Páginas: solo se comparan ficheros del MISMO formato (un EPUB o un MOBI no tienen páginas fijas). Una versión
+    // con menos de la mitad que otra no es otro escaneo del libro: es un extracto, un capítulo o un tomo.
+    const porFormato = new Map();
+    for (const d of docs) {
+        const p = parseInt(d.paginas, 10);
+        if (!p) continue;
+        const f = (d.formatos || [])[0] || '';
+        if (!porFormato.has(f)) porFormato.set(f, []);
+        porFormato.get(f).push(p);
+    }
+    for (const [f, pags] of porFormato) {
+        const mayor = Math.max(...pags), menor = Math.min(...pags);
+        if (pags.length > 1 && menor < mayor * MIN_FRACCION_PAGINAS) {
+            return { clase: 'revisar', motivo: `páginas muy distintas en ${f || 'el mismo formato'} (${menor}–${mayor}: ¿extracto, capítulo?)` };
         }
     }
-    return { clase: 'seguro', motivo: 'mismo ISBN, formatos, título, páginas y tamaño' };
+    if (tamanos && docs.some((d) => !tamanos.get(String(d._id)))) return { clase: 'revisar', motivo: 'falta el fichero de alguno' };
+    const nFormatos = new Set(docs.map((d) => (d.formatos || [])[0] || '')).size;
+    return { clase: 'seguro', motivo: nFormatos > 1 ? 'mismo ISBN y título; formatos distintos' : 'mismo ISBN, formato y título' };
 }
 
-/** Grupos de documentos con el mismo ISBN y el mismo formato principal (2 o más). */
+/** Campos que hacen falta para clasificar un grupo. */
+const PROY_GRUPO = { isbn: 1, titulo: 1, paginas: 1, obra: 1, nombre_archivo: 1, isbn_provisional: 1, isbn_dudoso: 1, isbn_sospechoso: 1,
+    fecha_ingreso: 1, formatos: 1, coleccion_numero: 1, coleccion_numero_auto: 1, ruta_base: 1, tipo_recurso: 1, naturaleza: 1, ruta_fija: 1,
+    libro_material: 1, 'adjuntos.nombre': 1, 'audios.ruta': 1 };
+
+/** Grupos de documentos con el mismo ISBN (2 o más), sea cual sea su formato. */
 export async function gruposDeVersiones(db, { isbn = null } = {}) {
     // El ISBN se agrupa en su forma de 13 dígitos (la agregación no sabe convertir un ISBN-10), así que se agrupa
     // aquí: 184968667X y 9781849686679 son el MISMO libro.
     const filtro = { isbn: { $exists: true, $nin: [null, ''] }, tipo_recurso: 'libro' };
     if (isbn) filtro.isbn = { $in: variantesDe(isbn) };
-    const docs = await db.collection('biblioteca').find(filtro, {
-        projection: { isbn: 1, titulo: 1, paginas: 1, obra: 1, nombre_archivo: 1, isbn_provisional: 1, isbn_dudoso: 1, fecha_ingreso: 1,
-            formatos: 1, coleccion_numero: 1, coleccion_numero_auto: 1, ruta_base: 1 },
-    }).toArray();
+    const docs = await db.collection('biblioteca').find(filtro, { projection: PROY_GRUPO }).toArray();
     const grupos = new Map();
     for (const d of docs) {
         const i13 = isbnComparable(d.isbn);
         if (!i13) continue;
-        const clave = `${i13}|${(d.formatos || [])[0] || ''}`;
-        if (!grupos.has(clave)) grupos.set(clave, { _id: { isbn: i13, f: (d.formatos || [])[0] || null }, docs: [] });
-        grupos.get(clave).docs.push(d);
+        if (!grupos.has(i13)) grupos.set(i13, { _id: { isbn: i13 }, docs: [] });
+        grupos.get(i13).docs.push(d);
     }
     return [...grupos.values()].filter((g) => g.docs.length > 1);
 }
@@ -201,15 +220,29 @@ async function mover(origen, destino) {
     await fs.rm(origen, { force: true });
 }
 
+/** Colección (clúster AUXILIAR, ver database.js·COLECCIONES_AUXILIARES) donde se archiva entera cada ficha retirada. */
+export const COLECCION_FUSIONADOS = 'biblioteca_fusionados';
+
+/** Formato de un fichero por su extensión («pdf», «epub»…). */
+const formatoDe = (n) => path.extname(String(n || '')).slice(1).toLowerCase();
+
+/** Etiqueta de un texto en el selector del visor: «PDF · 320 págs. · 12.4 MB». */
+function etiquetaTexto({ formato, paginas, tamano, principal = false, n = null }) {
+    const partes = [(formato || 'fichero').toUpperCase() + (principal ? ' (principal)' : n ? ` (versión ${n})` : '')];
+    if (paginas) partes.push(`${paginas} págs.`);
+    if (tamano) partes.push(`${(tamano / 1048576).toFixed(1)} MB`);
+    return partes.join(' · ');
+}
+
 /**
  * Fusiona los documentos `ids` en uno. Devuelve { ok, principal, retirados, versiones, motivo? }.
- * `aplicar=false` → solo dice qué haría.
+ *   · `aplicar=false`  → solo dice qué haría.
+ *   · `principalId`    → fuerza cuál queda (la ingesta: siempre el que ya estaba catalogado).
  */
-export async function fusionarDocumentos(db, ids, { aplicar = true } = {}) {
+export async function fusionarDocumentos(db, ids, { aplicar = true, principalId = null } = {}) {
     const col = db.collection('biblioteca');
     const docs = await col.find({ _id: { $in: ids.map((x) => (typeof x === 'string' ? new ObjectId(x) : x)) } }).toArray();
     if (docs.length < 2) return { ok: false, motivo: 'hacen falta al menos dos documentos' };
-    if (new Set(docs.map(formatosDe)).size > 1) return { ok: false, motivo: 'tienen formatos distintos (un EPUB y un PDF no se fusionan)' };
 
     // Fichero de cada uno (para el tamaño y para moverlo).
     const fichero = new Map();
@@ -223,8 +256,9 @@ export async function fusionarDocumentos(db, ids, { aplicar = true } = {}) {
         for (let i = 0; i < pa.length; i++) if (pa[i] !== pb[i]) return pb[i] - pa[i];
         return 0;
     });
-    const principal = orden[0];
-    const otros = orden.slice(1);
+    const forzado = principalId ? orden.find((d) => String(d._id) === String(principalId)) : null;
+    const principal = forzado || orden[0];
+    const otros = orden.filter((d) => d !== principal);
     const resumen = { ok: true, principal: { id: String(principal._id), titulo: principal.titulo }, retirados: otros.map((d) => String(d._id)), versiones: [] };
     if (!aplicar) return resumen;
 
@@ -237,21 +271,43 @@ export async function fusionarDocumentos(db, ids, { aplicar = true } = {}) {
     let contribuciones = [...(principal.contribuciones || [])];
     const autores = [...(principal.autores || [])];
     const colAdicionales = [...(principal.colecciones_adicionales || [])];
-    const fusionados = [...(principal.documentos_fusionados || [])];
     const cdus = [principal.cdu ? { cdu: principal.cdu, fuente: fuenteCduDoc(principal) } : null];
     const cdusAlternativas = [...(principal.cdus_alternativas || [])];
     const versiones = [...(principal.versiones || [])];
     // Selector de textos del visor (`textos[]`): el principal primero y cada versión después, para poder abrirlas
     // desde la ficha.
     const textos = [...(principal.textos || [])];
-    const formatoDe = (n) => path.extname(n).slice(1).toLowerCase();
     if (!textos.length && principal.nombre_archivo && principal.ruta_base) {
-        textos.push({ ruta: `${principal.ruta_base}/${principal.nombre_archivo}`, titulo: `Principal${principal.paginas ? ` · ${principal.paginas} págs.` : ''}`, formato: formatoDe(principal.nombre_archivo), orden: 1 });
+        const formato = formatoDe(principal.nombre_archivo);
+        textos.push({
+            ruta: `${principal.ruta_base}/${principal.nombre_archivo}`, formato, orden: 1,
+            titulo: etiquetaTexto({ formato, paginas: principal.paginas, tamano: fichero.get(String(principal._id))?.tamano, principal: true }),
+        });
     }
+    // Formatos: la UNIÓN (la ficha única dice que el libro está en PDF, EPUB y MOBI).
+    const formatos = [...new Set([...(principal.formatos || []), ...otros.flatMap((o) => o.formatos || [])])];
+    // Hashes que la ficha ya tiene (el suyo y los de sus versiones): una versión idéntica no se duplica.
+    const hashesYa = new Set([principal.hash_contenido, ...(principal.versiones || []).map((v) => v?.hash_contenido)].filter(Boolean));
+    // Si el principal no tiene portada, se queda con las imágenes del primero que sí la tenga.
+    let sinPortada = !principal.portada;
     const imagenesExtra = [];
+    const set_portada = {};
     const alertas = [];
 
     for (const o of otros) {
+        // 0) La ficha ENTERA del retirado al ARCHIVO del clúster auxiliar (solo fuera el estado interno de
+        //     mantenimiento): nada de lo que sabía se pierde —se podría reconstruir tal cual— y la base principal,
+        //     la del límite de 512 MB, no carga con ella. Si no se puede archivar, NO se retira.
+        const ficha = { ...o };
+        for (const k of ['mantenimiento', 'mantenimiento_firma', 'campanas']) delete ficha[k];
+        try {
+            await db.collection(COLECCION_FUSIONADOS).replaceOne(
+                { _id: o._id }, { principal: principal._id, fecha_fusion: new Date(), motivo: 'versión del mismo libro', ficha }, { upsert: true });
+        } catch (e) {
+            alertas.push(`Versión ${o._id}: no se pudo archivar su ficha (${e.message}); se deja como documento aparte.`);
+            resumen.retirados = resumen.retirados.filter((x) => x !== String(o._id));
+            continue;
+        }
         // 1) Datos: lo que al principal le falte.
         for (const [k, v] of Object.entries(o)) {
             if (NO_HEREDAR.has(k) || vacio(v)) continue;
@@ -279,33 +335,51 @@ export async function fusionarDocumentos(db, ids, { aplicar = true } = {}) {
                 colAdicionales.push({ coleccion: o.coleccion || null, coleccion_nombre: o.coleccion_nombre || null, coleccion_numero: o.coleccion_numero || null, doc_origen: o._id });
             }
         }
-        // 1d) La ficha ENTERA del retirado (sin lo pesado/interno): nada de lo que sabía se pierde.
-        const ficha = { ...o };
-        for (const k of ['imagenes', 'mantenimiento', 'campanas', 'textos', 'versiones', 'documentos_fusionados']) delete ficha[k];
-        fusionados.push({ _id: o._id, fecha_fusion: new Date(), ficha });
-        // 2) Fichero → carpeta del principal, como versión.
+        // 2) Fichero → carpeta del principal, como versión (entrada LIGERA: lo que identifica y describe el fichero).
         const f = fichero.get(String(o._id));
         if (f) {
             const hashO = o.hash_contenido || await calcularHashArchivo(f.ruta).catch(() => null);
-            if (hashO && hashO === principal.hash_contenido) {
-                alertas.push(`Versión ${o._id}: fichero IDÉNTICO al principal (no se duplica).`);
+            if (hashO && hashesYa.has(hashO)) {
+                alertas.push(`Versión ${o._id}: fichero IDÉNTICO a uno que la ficha ya tiene (no se duplica; va a la Papelera con su carpeta).`);
             } else {
                 const destinoNombre = await nombreLibre(carpetaP, o.nombre_archivo);
                 await mover(f.ruta, path.join(carpetaP, destinoNombre));
                 const st = await fs.stat(path.join(carpetaP, destinoNombre)).catch(() => null);
-                versiones.push({
-                    nombre_archivo: destinoNombre, hash_contenido: hashO || null, tamano: st?.size || f.tamano,
-                    paginas: o.paginas || null, titulo: o.titulo || null, doc_origen: o._id,
-                    fecha_ingreso: o.fecha_ingreso || null, fecha_fusion: new Date(),
-                });
+                const formato = formatoDe(destinoNombre) || (o.formatos || [])[0] || null;
+                const version = {
+                    formato, nombre_archivo: destinoNombre, hash_contenido: hashO || null, tamano: st?.size || f.tamano,
+                    paginas: o.paginas || null, doc_origen: o._id, fecha_ingreso: o.fecha_ingreso || null, fecha_fusion: new Date(),
+                };
+                if (st) Object.assign(version, { hash_mtime: st.mtimeMs });
+                // Su título solo si es otro (una edición con subtítulo distinto): el resto ya está en la ficha.
+                if (o.titulo && o.titulo !== principal.titulo) version.titulo = o.titulo;
+                for (const k of Object.keys(version)) if (version[k] == null) delete version[k];
+                versiones.push(version);
+                if (hashO) hashesYa.add(hashO);
                 resumen.versiones.push(destinoNombre);
                 textos.push({
-                    ruta: `${principal.ruta_base}/${destinoNombre}`,
-                    titulo: `Versión ${versiones.length + 1}${o.paginas ? ` · ${o.paginas} págs.` : ''}${st?.size ? ` · ${(st.size / 1048576).toFixed(1)} MB` : ''}`,
-                    formato: formatoDe(destinoNombre), orden: textos.length + 1, version: true,
+                    ruta: `${principal.ruta_base}/${destinoNombre}`, formato, orden: textos.length + 1, version: true,
+                    titulo: etiquetaTexto({ formato, paginas: o.paginas, tamano: st?.size, n: versiones.length + 1 }),
                 });
             }
         } else alertas.push(`Versión ${o._id}: sin fichero en disco (solo se heredan sus datos).`);
+        // 2b) Principal SIN portada: se queda con las imágenes (portada + carrusel) de esta versión.
+        if (sinPortada && o.portada) {
+            const copiadas = [];
+            for (const im of (o.imagenes || []).filter((x) => x?.ruta && x.origen !== 'manual')) {
+                const nombre = await nombreLibre(carpetaP, path.basename(im.ruta));
+                try {
+                    await fs.copyFile(path.join(carpetaDeDoc(o), path.basename(im.ruta)), path.join(carpetaP, nombre));
+                    copiadas.push({ de: im.ruta, im: { ...im, ruta: `${principal.ruta_base}/${nombre}` } });
+                } catch { /* esa imagen no está en disco */ }
+            }
+            const portada = copiadas.find((c) => c.de === o.portada);
+            if (portada) {
+                set_portada.portada = portada.im.ruta;
+                imagenesExtra.push(...copiadas.map((c) => c.im));
+                sinPortada = false;
+            }
+        }
         // 3) Imágenes añadidas A MANO: al carrusel del principal (las derivadas se regeneran; van a la Papelera).
         for (const im of (o.imagenes || []).filter((x) => x?.origen === 'manual')) {
             const orig = path.join(carpetaDeDoc(o), path.basename(im.ruta));
@@ -338,7 +412,8 @@ export async function fusionarDocumentos(db, ids, { aplicar = true } = {}) {
     if (union.palabras_clave.size > (principal.palabras_clave || []).length) set.palabras_clave = [...union.palabras_clave];
     if (autores.length > (principal.autores || []).length) set.autores = autores;
     if (colAdicionales.length) set.colecciones_adicionales = colAdicionales;
-    set.documentos_fusionados = fusionados;
+    if (formatos.length > (principal.formatos || []).length) set.formatos = formatos;
+    Object.assign(set, set_portada);
     // CDU: la de mayor prioridad; las distintas que no ganan quedan anotadas.
     const candidatas = cdus.filter(Boolean);
     const ganadora = candidatas.length ? mejorCdu(candidatas) : null;
@@ -353,7 +428,7 @@ export async function fusionarDocumentos(db, ids, { aplicar = true } = {}) {
     if (otros.some((o) => o.estado_verificacion === 'completado') && principal.estado_verificacion !== 'completado') set.estado_verificacion = 'completado';
     const update = {
         $set: set,
-        $push: { alertas_agente: { $each: [`Fusionadas ${otros.length} versión(es) del mismo libro (mismo ISBN y formato): ${otros.map((o) => o._id).join(', ')}. Sus ficheros se conservan como versiones.`, ...alertas] } },
+        $push: { alertas_agente: { $each: [`Fusionadas ${otros.length} versión(es) del mismo libro (mismo ISBN): ${otros.map((o) => o._id).join(', ')}. Sus ficheros se conservan como versiones; sus fichas, en ${COLECCION_FUSIONADOS}.`, ...alertas] } },
     };
     if (imagenesExtra.length) update.$push.imagenes = { $each: imagenesExtra };
     await col.updateOne({ _id: principal._id }, update);
@@ -370,6 +445,60 @@ export async function fusionarDocumentos(db, ids, { aplicar = true } = {}) {
     await regenerarSidecarsDoc(db, act, carpetaDeDoc(act)).catch(() => {});
     await indexarDoc(db, principal._id).catch(() => {});
     return resumen;
+}
+
+// ── GEMELO EN LA INGESTA: la versión nueva se adjunta a la ficha que ya existe ───────────────────────────
+
+/**
+ * Tras catalogar `id` (recién insertado, fichero ya copiado), ¿es OTRA VERSIÓN de un libro que ya estaba (mismo
+ * ISBN y título: otro formato u otro escaneo)? Si el grupo es SEGURO se fusiona en la ficha existente —que conserva
+ * su id, su carpeta, tu valoración y sus etiquetas NFC— y el nuevo queda como versión. Si no es seguro, los apunta
+ * en la selección «Versiones por revisar» para decidir a mano. Nunca lanza.
+ *
+ * `VERSIONES_AL_INGERIR=0` lo desactiva (cada fichero vuelve a tener su ficha).
+ * @returns {Promise<null | { fusionado: boolean, principal?: string, motivo?: string }>}
+ */
+export async function anexarComoVersionEnIngesta(db, id) {
+    if (process.env.VERSIONES_AL_INGERIR === '0') return null;
+    try {
+        const col = db.collection('biblioteca');
+        const nuevo = await col.findOne({ _id: new ObjectId(String(id)) }, { projection: PROY_GRUPO });
+        if (!nuevo || nuevo.tipo_recurso !== 'libro' || !nuevo.isbn || nuevo.obra || !nuevo.nombre_archivo) return null;
+        const previos = await col.find(
+            { _id: { $ne: nuevo._id }, isbn: { $in: variantesDe(nuevo.isbn) }, tipo_recurso: 'libro' },
+            { projection: PROY_GRUPO },
+        ).toArray();
+        if (!previos.length) return null;
+        // Solo los que tienen el MISMO título: con otro título no es el mismo libro (ISBN compartido o mal puesto) y
+        // eso no se resuelve aquí.
+        const mismos = previos.filter((d) => mismoTitulo(d.titulo, nuevo.titulo));
+        if (!mismos.length) return null;
+        const grupo = [...mismos, nuevo];
+        const c = clasificarGrupo(grupo, { tamanos: await tamanosDe(grupo) });
+        if (c.clase !== 'seguro') {
+            await apuntarParaRevisar(db, grupo.map((d) => d._id), c.motivo);
+            return { fusionado: false, motivo: c.motivo };
+        }
+        // Principal: el que ya estaba (el más antiguo si había varios sin fusionar entre sí).
+        const principal = [...mismos].sort((a, b) => new Date(a.fecha_ingreso || 0) - new Date(b.fecha_ingreso || 0))[0];
+        const r = await fusionarDocumentos(db, grupo.map((d) => d._id), { principalId: principal._id });
+        if (!r.ok) return { fusionado: false, motivo: r.motivo };
+        return { fusionado: r.retirados.includes(String(nuevo._id)), principal: r.principal.id, motivo: c.motivo, versiones: r.versiones };
+    } catch (e) {
+        console.warn(`   ⚠ [versiones] ${id}: ${e.message}`);
+        return null;
+    }
+}
+
+/** Añade documentos a la selección «Versiones por revisar» (la crea si no existe). */
+async function apuntarParaRevisar(db, ids, motivo) {
+    const nombre = 'Versiones por revisar';
+    const sel = await db.collection('selecciones').findOne({ nombre }, { projection: { _id: 1 } });
+    if (sel) return anadirDocs(db, sel._id, ids);
+    return crearSeleccion(db, {
+        nombre, docs: ids,
+        descripcion: `Mismo ISBN y título, pero no se fusionan solos (p. ej. ${motivo}). Ordena por ISBN: cada grupo sale junto. Si son el mismo libro, «🔗 Fusionar versiones» (conserva todos los ficheros).`,
+    });
 }
 
 // ── LOTE en 2º plano (acción «🔗 Fusionar versiones» sobre una selección) ────────────────────────────────

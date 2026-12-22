@@ -1743,6 +1743,29 @@ de ficheros clasificado por CDU.
       el .noborrar que se puso por ese DRM. En el panel se trata como «ilegibles»: enlaces 🔎 para buscar otra copia,
       «⤓ Reemplazar» para subirla SIN DRM (queda «lista») y «▶ Procesar»; sin «Reingestar» (daría lo mismo). Los que
       ya estaban en el Inbox se mueven solos en el primer escaneo tras desplegar.
+    · UNA FICHA POR LIBRO: LOS FORMATOS Y ESCANEOS SON VERSIONES (22-dic, decisión del usuario,
+      `utils/fusionar-versiones.js`): el PDF, el EPUB y el MOBI del mismo libro (mismo ISBN y mismo título), u otro
+      escaneo, ya no son tres fichas con los mismos datos. Queda UNA; los ficheros de las demás pasan a su carpeta y
+      cuelgan de ella en `versiones[]` (formato, nombre, hash, tamaño, páginas, ficha de origen: ~200 B frente a
+      ~3 KB de una ficha). En la ficha, «Formatos» dice cuántos ficheros tiene; «📄 Texto» elige cuál abrir y
+      «🗂️ Archivos» los descarga. Los datos se suman sin pisar nada (autores, colaboradores, materias y formatos se
+      unen; la CDU, la de mayor rango; lo que falta se rellena). La ficha retirada se archiva ENTERA en
+      `biblioteca_fusionados` (clúster auxiliar, no gasta de los 512 MB de la principal) y su id redirige (enlaces
+      y etiquetas NFC siguen valiendo).
+      · INGESTA: un fichero nuevo que resulta ser otra versión de un libro que ya está se adjunta SOLO a esa ficha
+        (paso 5d de `servicio-ingesta`; la ficha existente conserva su id, carpeta y valoración). El resumen del
+        lote lo cuenta como «🔗 versiones añadidas a su ficha». Si algo impide unirlo solo, los dos van a la
+        selección «Versiones por revisar». `VERSIONES_AL_INGERIR=0` en el .env lo desactiva.
+      · NO se unen solos: títulos distintos (ISBN compartido o mal puesto → «ISBN compartido»), ISBN provisional,
+        dudoso o sospechoso, tomos de obra o posibles tomos, nº de colección real distinto, material derivado
+        (solucionarios…), libros HTML/con material/audio, miembros del árbol fijo de una colección, más de 5
+        versiones, o del MISMO formato con menos de la mitad de páginas que otro (¿un extracto?). El tamaño ya no
+        frena: otro escaneo a otra resolución también es una versión.
+      · LO YA CATALOGADO: `node scripts/fusionar-versiones.js` (en seco: grupos, ahorro estimado, selecciones),
+        `--ejecutar` une los seguros (antes, COPIA DE LA BASE). `--solo-formatos` / `--mismo-formato` para ir por
+        partes, `--limite N` para probar. Medido el 22-dic: 6.140 grupos con el mismo ISBN y título, 7.395 fichas
+        sobrantes, ~23 MB de la base principal (~6 %).
+      · «🔗 Fusionar versiones» (selección del panel) ya acepta formatos distintos.
     · CUARENTENA → «↩ REINGESTAR TODOS» (8-dic): en la cabecera de cada categoría (salvo duplicados, que tienen su
       «Reprocesar todos», e ilegibles, que necesitan una copia sana). Devuelve en segundo plano cada depósito a la
       CARPETA DEL INBOX de la que salió (según su estado.json; si no consta, a la raíz) para que conserve el

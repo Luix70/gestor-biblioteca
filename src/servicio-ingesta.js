@@ -1,3 +1,4 @@
+import { ObjectId } from 'mongodb';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
@@ -774,6 +775,40 @@ async function ingestarRecursoInterno({ rutas, contexto = {} }) {
             const n = await anotarCoCapitulosEnIngesta(await conectarDB(), resultado._id);
             if (n) console.log(`   📑 «${documento.titulo}» parece capítulo de un libro (${n} co-capítulo/s ya catalogados): a la selección «Capítulos por unir».`);
         } catch (e) { console.warn(`[Servicio] co-capítulos: ${e.message}`); }
+    }
+
+    // 5d. ¿OTRA VERSIÓN de un libro que ya está (mismo ISBN y título: el EPUB de un libro que ya tenías en PDF,
+    //     otro escaneo)? UNA FICHA POR LIBRO (decisión del usuario, 22-dic): si es seguro, el fichero pasa a la carpeta
+    //     de la ficha existente como versión (selector de textos) y sus datos rellenan los huecos; la ficha nueva se
+    //     archiva y su id redirige. Si no es seguro, ambos van a «Versiones por revisar». Best-effort.
+    let version = null;
+    if (resultado.operacion === 'insercion' && copiaIntegra) {
+        try {
+            const { anexarComoVersionEnIngesta } = await import('./utils/fusionar-versiones.js');
+            version = await anexarComoVersionEnIngesta(await conectarDB(), resultado._id);
+            if (version?.fusionado) console.log(`   🔗 «${documento.titulo}»: otra versión de un libro ya catalogado → adjuntada a su ficha ${version.principal}.`);
+            else if (version?.motivo) console.log(`   🔗 «${documento.titulo}»: mismo ISBN y título que otro, pero no se une solo (${version.motivo}) → «Versiones por revisar».`);
+        } catch (e) { console.warn(`[Servicio] versiones: ${e.message}`); }
+    }
+    if (version?.fusionado) {
+        const db = await conectarDB();
+        const p = await db.collection('biblioteca').findOne({ _id: new ObjectId(version.principal) }, { projection: { ruta_base: 1, estado_verificacion: 1, isbn: 1, issn: 1, fecha_ingreso: 1, ubicacion: 1 } });
+        if (p) {
+            return {
+                _id: p._id,
+                operacion: 'version_anadida',
+                estado: p.estado_verificacion || documento.estado_verificacion,
+                isbn: p.isbn || resultado.isbn || null,
+                issn: p.issn || null,
+                carpeta: carpetaDeDoc(p),
+                rutaWeb: p.ruta_base,
+                copiaIntegra,
+                documento: { ...documentoLegible, _id: String(p._id), operacion: 'version_anadida' },
+                ya_existia: true,
+                fecha_ingreso: p.fecha_ingreso || null,
+                ubicacion: p.ubicacion || null,
+            };
+        }
     }
 
     // 6. CONFORMAR AL INGERIR (opcional): corre el Conformador sobre el doc recién catalogado para

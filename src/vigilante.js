@@ -1607,6 +1607,7 @@ async function procesarUnidad(unidad) {
             // Éxito VERIFICADO (copia íntegra en CDU + documento insertado en Mongo): el original del
             // Inbox es redundante → BORRADO PERMANENTE (no inflamos la Papelera con copias seguras).
             await limpiarInbox(unidad, { borrarCatalogados: !!r._id });
+            if (r.operacion === 'version_anadida') return 'version';   // otro formato/escaneo → a la ficha existente
             return r.operacion === 'actualizacion' ? 'actualizado' : 'nuevo';
         } else {
             console.error(`  ⛔ ${etiqueta}: copia a CDU NO verificada → se CONSERVA el original en el Inbox (se reintentará).`);
@@ -1663,7 +1664,7 @@ async function procesarUnidad(unidad) {
 
 // Resumen legible de un lote del Vigilante (solo categorías con cuenta). Lleva 📊 → visible en modo simple.
 function resumenLote(t, totalUnidades) {
-    const orden = [['nuevo', '✅ nuevos'], ['actualizado', '♻️ actualizados'], ['reciclado', '⏭️ duplicados idénticos'],
+    const orden = [['nuevo', '✅ nuevos'], ['actualizado', '♻️ actualizados'], ['version', '🔗 versiones añadidas a su ficha'], ['reciclado', '⏭️ duplicados idénticos'],
         ['duplicado', '⚠️ duplicados a Cuarentena'], ['cuarentena', '🚫 sin identificar'], ['ilegible', '📛 ilegibles'],
         ['drm', '🔐 con DRM a Cuarentena'],
         ['omitido', '🚫 omitidos (DRM/audio/formato) — se dejan en el Inbox'],

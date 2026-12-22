@@ -155,6 +155,9 @@ async function main() {
     // sparse: solo indexa los docs que ya tienen el campo (los antiguos se irán sumando al
     // rellenarse vía Conformador). NO unique todavía: pueden existir duplicados exactos previos.
     await asegurarIndice(biblioteca, { hash_contenido: 1 }, { sparse: true, name: 'idx_hash_contenido' });
+    // Hashes de las VERSIONES unidas a una ficha (otro formato/escaneo): la ingesta los busca en cada fichero nuevo
+    // (motor-catalogo · buscarDocPorHash); sin índice sería un recorrido de toda la colección por fichero.
+    await asegurarIndice(biblioteca, { 'versiones.hash_contenido': 1 }, { sparse: true, name: 'idx_versiones_hash' });
     await asegurarIndice(biblioteca, { coleccion: 1 },      { sparse: true, name: 'idx_coleccion' });
 
     // Quitar índices ÚNICOS heredados de UN solo campo en isbn/issn: contradicen el modelo y FUSIONAN

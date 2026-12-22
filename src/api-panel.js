@@ -647,7 +647,7 @@ export function rutasPanel() {
     r.post('/documentos/regenerar-hash/cancelar', (req, res) => res.json(cancelarRegenerarHash()));
 
     // ── FUSIONAR VERSIONES: los documentos elegidos son el MISMO libro → uno solo, conservando todos los ficheros
-    //    como versiones (utils/fusionar-versiones.js). Rechaza formatos distintos. Solo admin. ──
+    //    como versiones (utils/fusionar-versiones.js); también formatos distintos (una ficha por libro). Solo admin. ──
     r.post('/documentos/fusionar-versiones', (req, res) => {
         if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
         res.json(lanzarFusion({ ids: req.body?.ids }));
