@@ -48,7 +48,7 @@ import { crearSeleccion, anadirDocs } from './selecciones.js';
 /** ISBN comparable: SIEMPRE en 13 dígitos (un ISBN-10 y su ISBN-13 son el mismo libro). */
 export const isbnComparable = (v) => { const x = v ? validarISBN(v) : null; return x ? (isbn10a13(x) || x) : null; };
 
-const MAX_SEGURO = 5;               // versiones por grupo para fusionar solo
+const MAX_SEGURO = 4;               // versiones por grupo para fusionar solo (5+ con un ISBN: casi siempre un error; usuario, 22-dic)
 const MIN_FRACCION_PAGINAS = 0.5;   // mismo formato: la versión más corta debe tener al menos la mitad de páginas
 const NATURALEZAS_COMPUESTAS = new Set(['libro-html', 'libro-material', 'material', 'audiolibro', 'software', 'libro-desglosado']);
 
@@ -63,6 +63,14 @@ const mismoTitulo = (a, b) => {
     if (!x || !y) return false;
     const n = Math.min(15, x.length, y.length);
     return x.slice(0, n) === y.slice(0, n);
+};
+/** ¿El título del documento es la parte del AUTOR de su nombre de fichero («Carl Sagan - Cosmos.pdf» → «Carl Sagan»)? */
+const tituloEsAutorDelNombre = (d) => {
+    const nombre = String(d.nombre_archivo || '');
+    const i = nombre.indexOf(' - ');
+    if (i < 0) return false;
+    const t = tituloBase(d.titulo), a = tituloBase(nombre.slice(0, i));
+    return !!t && t === a;
 };
 // Indicio de TOMO/volumen en el nombre de fichero o el título («Vol. 3», «Tomo II», «Book 2», «Part 1»).
 const RE_TOMO = new RegExp(String.raw`\b(?:vol(?:ume|umen)?|tomo|t|book|libro|part|parte|band)\.?\s*(\d{1,3}|[ivxlc]{1,6})\b`, 'i');
@@ -105,6 +113,9 @@ export function clasificarGrupo(docs, { tamanos = null } = {}) {
     const numsCol = new Set(docs.map(numReal).filter(Boolean));
     if (numsCol.size > 1) return { clase: 'revisar', motivo: 'distinto nº de colección (¿tomos de una colección?)' };
     if (docs.length > MAX_SEGURO) return { clase: 'revisar', motivo: `${docs.length} versiones: posible ISBN compartido` };
+    // El «título» es el AUTOR (nombre «Autor - Título» leído al revés en la ingesta): dos libros distintos del mismo
+    // autor con un ISBN mal puesto parecerían el mismo libro («Carl Sagan» ×5, medido 22-dic).
+    if (docs.some(tituloEsAutorDelNombre)) return { clase: 'revisar', motivo: 'el título es el autor (no se sabe qué libro es)' };
     if (docs.some((d) => d.isbn_provisional || d.isbn_dudoso || d.isbn_sospechoso)) return { clase: 'revisar', motivo: 'ISBN provisional, dudoso o sospechoso' };
     const tomos = new Set(docs.map(tomoDe).filter(Boolean));
     if (tomos.size > 1 || (tomos.size === 1 && docs.some((d) => !tomoDe(d)))) return { clase: 'revisar', motivo: 'posibles tomos distintos' };

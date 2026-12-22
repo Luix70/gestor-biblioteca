@@ -1758,8 +1758,9 @@ de ficheros clasificado por CDU.
         selección «Versiones por revisar». `VERSIONES_AL_INGERIR=0` en el .env lo desactiva.
       · NO se unen solos: títulos distintos (ISBN compartido o mal puesto → «ISBN compartido»), ISBN provisional,
         dudoso o sospechoso, tomos de obra o posibles tomos, nº de colección real distinto, material derivado
-        (solucionarios…), libros HTML/con material/audio, miembros del árbol fijo de una colección, más de 5
-        versiones, o del MISMO formato con menos de la mitad de páginas que otro (¿un extracto?). El tamaño ya no
+        (solucionarios…), libros HTML/con material/audio, miembros del árbol fijo de una colección, más de 4
+        versiones (5+ fichas con un ISBN casi siempre es un error), un título que es el AUTOR del nombre del
+        fichero («Carl Sagan» ×5: libros distintos con un ISBN mal puesto), o del MISMO formato con menos de la mitad de páginas que otro (¿un extracto?). El tamaño ya no
         frena: otro escaneo a otra resolución también es una versión.
       · LO YA CATALOGADO: `node scripts/fusionar-versiones.js` (en seco: grupos, ahorro estimado, selecciones),
         `--ejecutar` une los seguros (antes, COPIA DE LA BASE). `--solo-formatos` / `--mismo-formato` para ir por
