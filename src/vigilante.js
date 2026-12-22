@@ -39,7 +39,7 @@ import { esLibroHtml } from './utils/libro-html.js'; // un libro en HTML sin gu�
 import { planEscaneo, materializarEscaneo } from './utils/escaneo-a-pdf.js'; // carpeta de páginas escaneadas → PDF
 import { empaquetarImagenes, planEmpaquetado } from './utils/empaquetar-imagenes.js';
 import { conectarDB, esFalloDeConexionMongo } from './database.js';
-import { enviarACuarentena, enviarAReintentos, enviarAIlegibles } from './gestor-fallos.js';
+import { enviarACuarentena, enviarAReintentos, enviarAIlegibles, enviarADrm } from './gestor-fallos.js';
 import { ejecutarMantenimiento } from './mantenimiento/conformador.js';
 import { rellenarDescripcionesFaltantes } from './mantenimiento/backfill-descripciones.js';
 import { ejecutarCampanasDebidas, ejecutarCampana, leerAjustesCampanas, etiquetaCampana, campanaEnCurso } from './mantenimiento/campanas.js';
@@ -137,6 +137,14 @@ async function depositarTestigo(carpeta, motivo) {
     await fs.writeFile(path.join(carpeta, TESTIGO), txt, 'utf8').catch(() => {});
     return true;
 }
+// Retira el testigo .noborrar de una carpeta si se puso por un DRM (los DRM ya no se quedan en el Inbox: van a
+// Cuarentena/drm). Con el testigo, la carpeta vacía se conservaría para siempre. Uno puesto por otro motivo se respeta.
+async function retirarTestigoDrm(carpeta) {
+    const t = path.join(carpeta, TESTIGO);
+    const txt = await fs.readFile(t, 'utf8').catch(() => '');
+    if (/\bDRM\b/.test(txt)) await fs.rm(t, { force: true }).catch(() => {});
+}
+
 // ¿La carpeta (o alguna subcarpeta) contiene material conservable? (recursivo, con tope de profundidad).
 async function carpetaConservable(dir, nivel = 8) {
     if (nivel < 0) return false;
@@ -1625,6 +1633,17 @@ async function procesarUnidad(unidad) {
             console.error(`  🔁 ${etiqueta} → Reintentos (${e.message})`);
             await limpiarInbox(unidad); // sacar del Inbox para no reprocesar en bucle
             return 'reintento';
+        } else if (e.tipo === 'drm') {
+            // Fichero CIFRADO con DRM: no se puede leer y reintentarlo no cambia nada → Cuarentena/drm, donde se busca
+            // y sube una copia sin DRM (decisión del usuario, 22-dic). Su carpeta pudo quedar con el testigo .noborrar
+            // que se ponía cuando el DRM se dejaba en el Inbox: si el testigo era por el DRM, se retira (si queda
+            // otro material conservable, protegerConservables lo vuelve a marcar).
+            await enviarADrm(unidad.rutas, { titulo: etiqueta, mensaje: e.message });
+            // En su carpeta de unidad y en la del propio fichero (el testigo pudo ponerse en cualquiera de las dos).
+            const carpetas = new Set([unidad.carpeta, ...unidad.rutas.map((r) => path.dirname(r))].filter(Boolean));
+            for (const c of carpetas) await retirarTestigoDrm(c);
+            console.error(`  🔐 ${etiqueta} → Cuarentena/drm (${e.message})`);
+            return 'drm';
         } else if (e.tipo === 'ilegible') {
             // Fichero estructuralmente dañado (EPUB/PDF corrupto): no es cuestión de catalogación
             // manual sino de conseguir una COPIA SANA → Cuarentena/ilegibles (depósito con sidecar);
@@ -1646,6 +1665,7 @@ async function procesarUnidad(unidad) {
 function resumenLote(t, totalUnidades) {
     const orden = [['nuevo', '✅ nuevos'], ['actualizado', '♻️ actualizados'], ['reciclado', '⏭️ duplicados idénticos'],
         ['duplicado', '⚠️ duplicados a Cuarentena'], ['cuarentena', '🚫 sin identificar'], ['ilegible', '📛 ilegibles'],
+        ['drm', '🔐 con DRM a Cuarentena'],
         ['omitido', '🚫 omitidos (DRM/audio/formato) — se dejan en el Inbox'],
         ['reintento', '🔁 a Reintentos'], ['conservado', '⛔ conservados (copia no íntegra)']];
     const partes = orden.filter(([k]) => t[k]).map(([k, lab]) => `${lab}: ${t[k]}`);

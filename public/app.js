@@ -785,6 +785,11 @@ function actualizarBotonLote() {
   boton.style.display = nSel ? 'inline-flex' : 'none';
   boton.textContent = `▶ Procesar seleccionados (${nSel})`;
 }
+// Categorías de Cuarentena que no se arreglan reingestando sino con OTRA COPIA del fichero (subirla con «Reemplazar»):
+// un fichero dañado (ilegibles) o cifrado con DRM (drm). Reingestarlos daría otra vez lo mismo.
+const necesitaOtraCopia = (cat) => cat === 'ilegibles' || cat === 'drm';
+const PISTA_OTRA_COPIA = { ilegibles: 'sube copia sana → «lista» → Procesar', drm: 'sube una copia SIN DRM → «lista» → Procesar' };
+
 // Página Cuarentena: pinta cada categoría de depósitos (no-identificados/ilegibles/duplicados…) como una
 // tarjeta plegable con sus filas (título, estado, acciones: reingestar/comparar/reemplazar/procesar/descartar)
 // y cablea todos sus botones. Reutiliza consultaCopia() para el enlace «buscar copia». (Función de render larga;
@@ -821,12 +826,12 @@ async function loadCuar() {
             // «Reingestar todos»: cada depósito vuelve a su carpeta del Inbox. No para duplicados (tienen su
             // propio «Reprocesar todos») ni para ilegibles (un fichero roto necesita una copia sana).
             const reing =
-              !dup && cat !== 'ilegibles'
+              !dup && !necesitaOtraCopia(cat)
                 ? `<button class="btn admin-only" data-reingcat="${esc(cat)}" title="Devuelve todos los depósitos a la carpeta del Inbox de la que salieron para catalogarlos con la lógica actual">↩ Reingestar todos</button>`
                 : '';
             const dcat = `<span style="margin-left:auto;display:flex;gap:8px">${dup ? `<button class="btn admin-only" id="reproAllDup">♻ Reprocesar todos</button>` : ''}${reing}<button class="btn bad admin-only" data-desccat="${esc(cat)}" title="Eliminar TODA la categoría → Papelera (pide contraseña)">🗑 categoría</button></span>`;
             return `<div class="card" style="margin-bottom:14px">
-      <h3 class="cuar-head${col ? ' col' : ''}" data-fold="${esc(cat)}"><span class="fold-tri">▾</span><span>${esc(cat)} · ${c[cat].length}</span>${cat === 'ilegibles' ? ` <span class="muted" style="font-weight:400;font-size:11px;text-transform:none;letter-spacing:0">· sube copia sana → «lista» → Procesar</span>` : ''}${master}${dcat}</h3>
+      <h3 class="cuar-head${col ? ' col' : ''}" data-fold="${esc(cat)}"><span class="fold-tri">▾</span><span>${esc(cat)} · ${c[cat].length}</span>${necesitaOtraCopia(cat) ? ` <span class="muted" style="font-weight:400;font-size:11px;text-transform:none;letter-spacing:0">· ${PISTA_OTRA_COPIA[cat]}</span>` : ''}${master}${dcat}</h3>
       <div class="cuar-body"${col ? ' style="display:none"' : ''}>
       <table><tr><th></th><th>Título / archivo</th><th>Estado</th><th></th></tr>${c[cat]
         .map((d) => {
@@ -838,7 +843,7 @@ async function loadCuar() {
           // Casilla: en ilegibles «listos» selecciona para Procesar; en el resto, para «Reingestar selección».
           const chk = d.listo
             ? `<input type="checkbox" class="admin-only" data-sel="${esc(d.id)}" ${sanSel.has(d.id) ? 'checked' : ''}>`
-            : cat !== 'ilegibles'
+            : !necesitaOtraCopia(cat)
               ? `<input type="checkbox" class="admin-only" data-rsel="${esc(d.id)}" ${reSel.has(d.id) ? 'checked' : ''} title="Seleccionar para reingestar">`
               : '';
           // INFORME de una reparación (qpdf). NUNCA se dice «reparado» a secas: se enseñan las páginas y el
@@ -864,7 +869,7 @@ async function loadCuar() {
                 + ` <button class="btn admin-only" data-undo="${esc(d.id)}" title="Descartar ESTE candidato y quedarte con el fichero ORIGINAL en Cuarentena (no borra el depósito)">↩ Descartar ${d.reparado ? 'reparación' : 'copia'}</button>`
               : `<button class="btn admin-only" data-rep="${esc(d.id)}" title="Subir una copia sana (queda lista para procesar)">⤓ Reemplazar</button>`
                 + (cat === 'ilegibles' && esPdf ? ` <button class="btn admin-only" data-fix="${esc(d.id)}" title="Intentar REPARAR el PDF roto (reconstruye su índice interno). No cataloga nada: podrás inspeccionar el resultado y decidir">🔧 Reparar</button>` : '')
-                + (cat === 'ilegibles' ? '' : ` <button class="btn admin-only" data-re="${esc(d.id)}" data-pistas="1" data-tit="${esc(d.titulo || d.archivos[0] || d.nombre || '')}" title="Devolverlo a su carpeta del Inbox, con pistas opcionales (ISBN, título, autor)">↻ Reingestar</button>`);
+                + (necesitaOtraCopia(cat) ? '' : ` <button class="btn admin-only" data-re="${esc(d.id)}" data-pistas="1" data-tit="${esc(d.titulo || d.archivos[0] || d.nombre || '')}" title="Devolverlo a su carpeta del Inbox, con pistas opcionales (ISBN, título, autor)">↻ Reingestar</button>`);
           acc += ` <button class="btn bad admin-only" data-desc="${esc(d.id)}" data-tit="${esc(d.titulo || d.archivos[0] || d.nombre || '')}" title="Descartar: carpeta completa → Papelera, fuera de Cuarentena">🗑</button>`;
           return `<tr${d.listo ? ' style="background:rgba(40,217,168,.05)"' : ''}>
         <td style="width:24px">${chk}</td>

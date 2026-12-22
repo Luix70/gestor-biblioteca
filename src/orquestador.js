@@ -9,7 +9,7 @@ import { medirImagen } from './utils/medir-imagen.js';
 import { analizarImagenesRecurso } from './agente.js';
 import { enriquecerMetadatos } from './motor-enriquecimiento.js';
 import { buscarEnFicheroLocal, corroborarISBNporTitulo } from './utils/buscador-local.js';
-import { ErrorIdentificacion, ErrorInfraestructura, ErrorRecursoIlegible, ErrorOmitir } from './errores.js';
+import { ErrorIdentificacion, ErrorInfraestructura, ErrorRecursoIlegible, ErrorDrm } from './errores.js';
 import { parsearNombre, esTituloArtefacto, tituloDesdeNombre } from './utils/parsear-nombre.js';
 import { extraerCamposPorPatron } from './utils/detector-patron.js';
 import { leerMobi } from './utils/lector-mobi.js';
@@ -855,13 +855,13 @@ export async function procesarRecurso(entrada) {
     } else if (tipo === 'mobi') {
         // MOBI / AZW / AZW3 (Kindle/Mobipocket): lector propio en JS puro (EXTH → título/autor/editorial/
         // ISBN + portada embebida). El EXTH del fichero MANDA sobre el nombre (más fiable) y el ISBN sirve
-        // de PIVOTE barato para el enriquecimiento (minimiza IA). DRM ⇒ no legible → se OMITE (el vigilante
-        // lo deja intacto en el Inbox con un testigo .noborrar; nunca se borra ni va a Cuarentena).
+        // de PIVOTE barato para el enriquecimiento (minimiza IA). DRM ⇒ no legible → Cuarentena/drm (se busca y
+        // sube allí una copia sin DRM; nunca se borra).
         const ext = path.extname(rutas[0]).toLowerCase();
         let mobi;
         try { mobi = await leerMobi(rutas[0]); }
         catch (e) { mobi = { drm: false, error: e.message }; }   // error de E/S → seguir por nombre
-        if (mobi.drm) throw new ErrorOmitir(`Fichero con DRM (${ext}): no se puede leer su contenido; se deja intacto en el Inbox.`);
+        if (mobi.drm) throw new ErrorDrm(`Fichero con DRM (${ext}): no se puede leer su contenido sin la clave del dispositivo; hace falta una copia sin DRM.`);
 
         datosBase = metadatosDesdeNombre(rutas[0]);              // respaldo por nombre
         if (mobi.titulo && !esTituloArtefacto(mobi.titulo)) datosBase.titulo = mobi.titulo;

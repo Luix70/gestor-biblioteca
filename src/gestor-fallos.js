@@ -21,6 +21,8 @@ function nombreSeguro(s) {
  * Categoría de un depósito de Cuarentena, para agruparlos en subcarpetas:
  *   duplicados       — copia exacta de algo ya catalogado.
  *   no-identificados — no se pudo identificar (sin título/ISBN tras agotar archivo/APIs/IA).
+ *   ilegibles        — fichero dañado: hace falta una copia sana.
+ *   drm              — fichero cifrado con DRM: hace falta una copia sin DRM.
  *   otros            — cualquier otro motivo.
  */
 export function categoriaCuarentena(estado) {
@@ -28,6 +30,7 @@ export function categoriaCuarentena(estado) {
     if (tipo === 'duplicado_exacto' || tipo === 'duplicado') return 'duplicados';
     if (tipo === 'identificacion') return 'no-identificados';
     if (tipo === 'ilegible') return 'ilegibles';
+    if (tipo === 'drm') return 'drm';
     return 'otros';
 }
 
@@ -90,6 +93,19 @@ export async function enviarAIlegibles(rutas, estado = {}) {
         error: { tipo: 'ilegible', mensaje: estado.mensaje || estado.error?.mensaje || 'fichero ilegible o dañado' },
     };
     return depositar(DIR_CUARENTENA, rutas, e, true, 'ilegibles');
+}
+
+/**
+ * Fichero cifrado con DRM (MOBI/AZW/AZW3) → Cuarentena/drm. Como un ilegible: no se cataloga a mano ni se
+ * reingesta (volvería a dar lo mismo); se busca una copia SIN DRM y se sube desde el panel («Reemplazar»).
+ */
+export async function enviarADrm(rutas, estado = {}) {
+    const e = {
+        motivo: 'drm',
+        titulo: estado.titulo || null,
+        error: { tipo: 'drm', mensaje: estado.mensaje || 'fichero con DRM: hace falta una copia sin DRM' },
+    };
+    return depositar(DIR_CUARENTENA, rutas, e, true, 'drm');
 }
 
 /** Fallo transitorio (APIs/MongoDB inalcanzables) → Reintentos (se COPIA; se reprocesará). */

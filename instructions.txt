@@ -1737,6 +1737,12 @@ de ficheros clasificado por CDU.
          carpetaEstable la daba por «aún copiándose» para siempre y la poda nunca llegaba. Ahora una carpeta de primer
          nivel sin ningún fichero (solo marcas o subcarpetas vacías), quieta ≥ 10 min y sin .noborrar, se retira en el
          momento (`esCascaronDeDrop` → `retirarCarpeta`: lo que no sea solo metadatos iría a la Papelera).
+    · LOS FICHEROS CON DRM VAN A CUARENTENA/drm (22-dic, decisión del usuario): un MOBI/AZW/AZW3 cifrado ya no se queda
+      en el Inbox con un .noborrar (por mucho que se reintente no cambia y estorbaba): `orquestador` lanza `ErrorDrm`
+      y el Vigilante lo deposita en `Cuarentena/drm/<nombre>/` con su estado.json (`gestor-fallos·enviarADrm`) y retira
+      el .noborrar que se puso por ese DRM. En el panel se trata como «ilegibles»: enlaces 🔎 para buscar otra copia,
+      «⤓ Reemplazar» para subirla SIN DRM (queda «lista») y «▶ Procesar»; sin «Reingestar» (daría lo mismo). Los que
+      ya estaban en el Inbox se mueven solos en el primer escaneo tras desplegar.
     · CUARENTENA → «↩ REINGESTAR TODOS» (8-dic): en la cabecera de cada categoría (salvo duplicados, que tienen su
       «Reprocesar todos», e ilegibles, que necesitan una copia sana). Devuelve en segundo plano cada depósito a la
       CARPETA DEL INBOX de la que salió (según su estado.json; si no consta, a la raíz) para que conserve el

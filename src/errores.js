@@ -38,6 +38,20 @@ export class ErrorRecursoIlegible extends Error {
 }
 
 /**
+ * ErrorDrm: fichero CIFRADO con DRM (MOBI/AZW/AZW3 con la clave de un dispositivo). No se puede leer ni catalogar,
+ * y por mucho que se reintente no cambiará: el fichero va a Cuarentena bajo la categoría 'drm' (decisión del usuario,
+ * 22-dic), donde se busca y sube una copia sin DRM como con los ilegibles. Antes era un ErrorOmitir y se quedaba en el
+ * Inbox para siempre (y llegó a tener al Vigilante girando en vacío).
+ */
+export class ErrorDrm extends Error {
+    constructor(mensaje) {
+        super(mensaje);
+        this.name = 'ErrorDrm';
+        this.tipo = 'drm';
+    }
+}
+
+/**
  * ErrorOmitir: el recurso NO se puede (ni se debe) procesar todavía, pero debe quedar INTACTO. Casos:
  * fichero con DRM (MOBI/AZW cifrado, no legible sin la clave del dispositivo), audio (audiolibros, aún sin
  * tratamiento) u otro formato sin lector. NO es un fallo ni una identificación imposible: no va a Cuarentena

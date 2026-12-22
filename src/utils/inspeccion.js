@@ -446,6 +446,7 @@ export async function reingestarCategoria(cat) {
     const c = path.basename(String(cat || ''));
     if (!c) return { ok: false, motivo: 'categoría inválida' };
     if (c === 'ilegibles') return { ok: false, motivo: 'los ilegibles no se reingestan: necesitan una copia sana («Reemplazar»)' };
+    if (c === 'drm') return { ok: false, motivo: 'los ficheros con DRM no se reingestan: necesitan una copia sin DRM («Reemplazar»)' };
     const catDir = path.join(DIR_CUARENTENA, c);
     let deps;
     try { deps = (await fs.readdir(catDir, { withFileTypes: true })).filter((e) => e.isDirectory()); }
@@ -457,8 +458,8 @@ export async function reingestarCategoria(cat) {
 /** Reingesta una SELECCIÓN de depósitos (ids «categoria/nombre» del panel). Los ilegibles se saltan. */
 export async function reingestarSeleccion(ids) {
     const validos = [...new Set((Array.isArray(ids) ? ids : []).map(String))]
-        .filter((id) => id.split('/').filter(Boolean).length >= 2 && !id.startsWith('ilegibles/'));
-    if (!validos.length) return { ok: false, motivo: 'ningún depósito reingestable en la selección (los ilegibles necesitan una copia sana)' };
+        .filter((id) => id.split('/').filter(Boolean).length >= 2 && !id.startsWith('ilegibles/') && !id.startsWith('drm/'));
+    if (!validos.length) return { ok: false, motivo: 'ningún depósito reingestable en la selección (los ilegibles y los DRM necesitan otra copia)' };
     return lanzarReingesta(validos, 'selección');
 }
 
