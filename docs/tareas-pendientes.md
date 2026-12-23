@@ -22,11 +22,12 @@ Cuentas («Administrator», «Unknown», «cmolinab»…) y autores que el nombr
 Rayuela). Ingesta arreglada (lector-pdf, lector-epub, autoresConAncla con `protegidos`). En seco desde el PC: **1.527
 fichas**, 26 a «Autores por revisar». La pasada de títulos del 22-dic dejó 5 mal («Thorne», «Sierra_ Javier», 3 con
 el título de otro libro).
-- [ ] Desplegar
-- [ ] `sudo docker exec -t gestor-biblioteca node scripts/reparar-titulo-autor.js --revisar-reparadas` → con OK `--ejecutar`
-- [ ] `sudo docker exec -t gestor-biblioteca node scripts/reparar-autores-basura.js` → con OK `--ejecutar`
-- [ ] DESPUÉS: `fusionar-versiones.js` en seco y `--ejecutar` (114 grupos seguros el 23-dic; suma autores, por eso va detrás)
-- [ ] Panel: «Autores por revisar»
+- [x] Desplegar
+- [x] `sudo docker exec -t gestor-biblioteca node scripts/reparar-titulo-autor.js --revisar-reparadas` → con OK `--ejecutar`
+- [x] `sudo docker exec -t gestor-biblioteca node scripts/reparar-autores-basura.js` → con OK `--ejecutar`
+- [x] DESPUÉS: `fusionar-versiones.js` en seco y `--ejecutar` (114 grupos seguros el 23-dic; suma autores, por eso va detrás)
+- [x] Hecho 23-dic: 5 títulos revisados, 1.527 autores corregidos (verificado en Atlas), 115 grupos unidos; Vigilante reactivado
+- [ ] Panel: «Autores por revisar» (26) y «Título = autor por revisar» (131 revistas)
 
 ### 0.47 Título = autor (22-dic) — en el NAS
 La ingesta leía «Autor - Título» al revés («Henry Chadwick» como título). Ingesta arreglada (parsear-nombre +
