@@ -21,6 +21,7 @@
 import { resolverPersona } from './resolver-persona.js';
 import { cduDeAutoridadFiable } from './autoridad-isbn.js';
 import { modernizarCDU } from './cdu-moderna.js';
+import { mismaPersonaLaxa } from './autor-basura.js';
 
 const vacio = (v) => v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
 
@@ -141,15 +142,25 @@ export function mismoNombreAutor(a, b) {
  *   · Si comparten algún autor → se conservan TODOS los actuales y se AÑADEN los de la autoridad que falten.
  *   · Si no comparten ninguno → los actuales eran otra cosa (el caso real: «Men at Arms 058» como autor de un
  *     Osprey) y se sustituyen por los de la autoridad.
+ *   · EXCEPCIÓN (23-dic): si no comparten ninguno pero el NOMBRE del fichero confirma a los actuales (`protegidos` =
+ *     `parsear-nombre·autoresSegurosDelNombre`: firma ePubLibre, «Apellido, Nombre - Título»), quien está mal es la
+ *     autoridad — su ISBN es de otro libro (Steve Cavanagh en «Chesterton, G. K. - El acusado») — y se conservan
+ *     los actuales (`conflicto: true`, para que el llamador lo anote si quiere).
  * @param casa (a, b) → bool, comparación tolerante de nombres (por defecto, mismoNombreAutor)
- * @returns { nombres: string[], modo: 'igual'|'union'|'sustituir' }
+ * @param opciones.protegidos autores que el nombre del fichero da sin duda
+ * @returns { nombres: string[], modo: 'igual'|'union'|'sustituir', conflicto? }
  */
-export function autoresConAncla(actuales = [], deAutoridad = [], casa = mismoNombreAutor) {
+export function autoresConAncla(actuales = [], deAutoridad = [], casa = mismoNombreAutor, { protegidos = [] } = {}) {
     if (!deAutoridad.length) return { nombres: actuales, modo: 'igual' };
     if (!actuales.length) return { nombres: deAutoridad, modo: 'sustituir' };
     const faltan = deAutoridad.filter((n) => !actuales.some((a) => casa(a, n)));
     const comparten = deAutoridad.length - faltan.length > 0;
-    if (!comparten) return { nombres: deAutoridad, modo: 'sustituir' };
+    if (!comparten) {
+        const confirmados = protegidos.length && actuales.some((a) => protegidos.some((p) => mismaPersonaLaxa(a, p)))
+            && !deAutoridad.some((n) => protegidos.some((p) => mismaPersonaLaxa(n, p)));
+        if (confirmados) return { nombres: actuales, modo: 'igual', conflicto: true };
+        return { nombres: deAutoridad, modo: 'sustituir' };
+    }
     if (!faltan.length) return { nombres: actuales, modo: 'igual' };
     return { nombres: [...actuales, ...faltan], modo: 'union' };
 }

@@ -17,13 +17,24 @@
 
 ## 1. Scripts por ejecutar
 
+### 0.49 Autores que no son el autor + revisión de títulos (23-dic) — en el NAS
+Cuentas («Administrator», «Unknown», «cmolinab»…) y autores que el nombre del fichero desmiente sin duda («Bruno» en
+Rayuela). Ingesta arreglada (lector-pdf, lector-epub, autoresConAncla con `protegidos`). En seco desde el PC: **1.527
+fichas**, 26 a «Autores por revisar». La pasada de títulos del 22-dic dejó 5 mal («Thorne», «Sierra_ Javier», 3 con
+el título de otro libro).
+- [ ] Desplegar
+- [ ] `sudo docker exec -t gestor-biblioteca node scripts/reparar-titulo-autor.js --revisar-reparadas` → con OK `--ejecutar`
+- [ ] `sudo docker exec -t gestor-biblioteca node scripts/reparar-autores-basura.js` → con OK `--ejecutar`
+- [ ] DESPUÉS: `fusionar-versiones.js` en seco y `--ejecutar` (114 grupos seguros el 23-dic; suma autores, por eso va detrás)
+- [ ] Panel: «Autores por revisar»
+
 ### 0.47 Título = autor (22-dic) — en el NAS
 La ingesta leía «Autor - Título» al revés («Henry Chadwick» como título). Ingesta arreglada (parsear-nombre +
 motor-enriquecimiento). En seco desde el PC: **917 fichas** se arreglan y 131 revistas van a revisión.
 - [ ] Desplegar
 - [ ] Copia de la base
-- [ ] `sudo docker exec -t gestor-biblioteca node scripts/reparar-titulo-autor.js` — en seco; crea «Título = autor por revisar»
-- [ ] Con OK: `… --ejecutar`; repetir en seco: solo deberían quedar las de revisión
+- [x] `sudo docker exec -t gestor-biblioteca node scripts/reparar-titulo-autor.js` — en seco; crea «Título = autor por revisar»
+- [x] Con OK: `… --ejecutar` (23-dic: 910 arregladas); repetir en seco: solo deberían quedar las de revisión
 - [ ] Después, `fusionar-versiones.js --ejecutar` (o la campaña, si ya está activa) une las que ahora tienen el mismo título
 - [ ] Panel: «Título = autor por revisar» (revistas con la cabecera inventada)
 

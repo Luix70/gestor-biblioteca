@@ -157,6 +157,34 @@ export function tituloDeNombreDeLote(nombreArchivo) {
     return esTituloArtefacto(titulo) ? null : titulo;
 }
 
+// Cuentas de usuario y plantillas que los programas escriben como «Author» (ver esAutorArtefacto). Sin acentos.
+const RE_AUTOR_CUENTA = new RegExp('^(?:'
+    + 'administrator|administrador(?:a)?|administrateur|amministratore|admin|sysadmin'
+    + '|user|usuario|utilisateur|benutzer|owner|propietario|guest|invitado|customer|cliente|valued customer'
+    + '|registered user|authorised user|authorized user|microsoft office user|usuario de microsoft office|usuario de windows'
+    + '|windows user|test|testing|prueba|default|predeterminado|someauthor|some author|author|autor|auteur|writer|writing'
+    + '|your name|tu nombre|name|nombre|apellidos?,? nombres?|nombre apellidos?|nombre del autor|author name'
+    + '|pc|hp|dell|lenovo|toshiba|asus|acer|compaq|microsoft|windows|office|scanner|escaner|scan|ocr'
+    + ')(?:\\s*\\d+)?$', 'i');
+
+/**
+ * ¿Es la CUENTA del ordenador o una plantilla («Administrator», «Usuario de Windows», «Owner», «test», «Unknown»,
+ * «Apellidos, Nombres», «user@HOST») o texto mal descodificado (cirílico leído como latín: «4<8=8AB@0B>@» =
+ * «Администратор»)? Lo escribe el programa en el campo Author. Medido 23-dic: ~1.000 libros (Unknown ×116,
+ * Administrator ×90, Default ×28, test ×25…). Más estrecha que `esAutorArtefacto`: es la que usa la reparación.
+ */
+export function esAutorCuenta(s) {
+    const t = String(s || '').trim();
+    if (!t) return false;
+    if (/^(null|undefined|none|nan|n\/a|n\.a\.|unknown|desconocido)$/i.test(t)) return true;
+    if (RE_AUTOR_CUENTA.test(t.normalize('NFD').replace(/[\u0300-\u036f]/g, ''))) return true;
+    if (/^[^\s@]+@[^\s@]+$/.test(t)) return true;                  // usuario@EQUIPO («Administrator@LG», «toni@TONI»)
+    // Ningún nombre lleva estos signos. (No «`», «*», «~», «=», «$», «\»: salen en nombres reales mal escritos —
+    // «Martin O`Brien», «Pivka, Otto von /**/ Roffe, Michael», «Mason $h Matthew T.»—, que no se deben perder.)
+    if (/[<>{}|^]/.test(t)) return true;
+    return false;
+}
+
 /**
  * ¿El campo "autor" del info-dict del PDF es en realidad un metadato de PRODUCCIÓN (crédito de
  * composición tipográfica con fecha/hora, nombre de herramienta) y NO un autor real? Caso real:
@@ -171,9 +199,14 @@ export function esAutorArtefacto(s) {
     if (/^\s*(?:creator|producer|created\s+by|application)\s*[:_]/i.test(t)) return true;
     // «No hay dato» escrito como texto (`opf:file-as="none"` de un EPUB sin autor, 5-dic): no es una persona.
     if (/^(null|undefined|none|nan|n\/a|n\.a\.|unknown|desconocido)$/i.test(t)) return true;
+    // La CUENTA del ordenador donde se hizo el PDF/EPUB («Administrator», «Usuario de Windows», «Owner», «test»…) o la
+    // plantilla sin rellenar («Apellidos, Nombres», «someAuthor»): el campo Author lo rellena el programa con eso.
+    // Medido 23-dic: ~970 libros con un autor así (Administrator ×29, test ×17, Administrador ×12, Default ×10…).
+    if (esAutorCuenta(t)) return true;
     if (/\b(typesett|typograph|composici[óo]n|compositor|dvips|distiller|quark|indesign|pdftex|latex|acrobat|ghostscript|framemaker|pscript\d?\.dll|datanumen|advanced\s+pdf\s+repair|pdfcreator|wkhtmltopdf|calibre|aspose|itext)\b/i.test(t)) return true;
     // Trozos del NOMBRE DE ARCHIVO que NO son un autor (nombres tipo "ISBN - {avaxhome.ws} - 2013-11-09"):
-    if (/^[\d\W]+$/.test(t)) return true;                        // solo dígitos/puntuación: "2013", "11", "09", "-"
+    // OJO: con \p{…}, no \W (que en JS es «todo lo que no es a-z0-9_»: tomaba por artefacto a 枢やな, 天野喜孝…).
+    if (/^[\d\p{P}\p{S}\s]+$/u.test(t)) return true;             // solo dígitos/puntuación: "2013", "11", "09", "-"
     if (/^(?:19|20)\d{2}$/.test(t)) return true;                 // un año suelto
     if (/^\{.*\}$/.test(t)) return true;                         // marca de agua entre llaves: "{avaxhome.ws}"
     if (/(?:^|\b)(?:www\.|https?:\/\/)/i.test(t)) return true;   // URL / web
@@ -325,6 +358,11 @@ function esApellidoNombre(texto) {
     // («Beginning Web Development, Silverlight», «Calculus Without Limits, Almost»).
     const sinParticulas = ape.filter((w) => !PARTICULAS.has(w.toLowerCase().replace(/\.$/, '')));
     if (sinParticulas.length > 2) return false;
+    // El nombre de pila: como mucho 2 palabras plenas (las iniciales no cuentan: «Mark P. O.»), y nunca un genitivo.
+    // Con 3 era un título: «Master Math, Solving Word Problems - Immergut», «Black Holes and Time Warps, Einstein's
+    // Outrageous Legacy - Thorne» (23-dic: se leían al revés, con el título como autor).
+    if (nom.filter((w) => !/\./.test(w) && !/^\p{Lu}$/u.test(w)).length > 2) return false;
+    if (todas.some((w) => /['’]s$/i.test(w))) return false;
     return ape.length <= 4 && nom.length <= 4 && todas.every(esPalabraDeNombre) && !todas.some((x) => RE_NO_ES_NOMBRE.test(x))
         && !RE_ARTICULO_INICIAL.test(ape[0]) && /^\p{Lu}/u.test(ape[0]) && /^\p{Lu}/u.test(nom[0]);
 }
@@ -613,4 +651,52 @@ export function parsearNombre(nombreArchivo) {
         ? partes.slice(1).join(' - ').split(/\s*-\s*/).map(s => s.trim()).filter(Boolean)
         : []).filter(a => !esAutorArtefacto(a));
     return { titulo: tituloCand, autores, esFechada: false, ...colExtra };
+}
+
+// Autor colectivo o desconocido («AA. VV.», «VV., AA.», «Varios autores», «Anónimo»): es una forma de decir «no hay
+// UNA persona», así que no desmiente a los autores concretos que tenga la ficha. Se compara solo con letras.
+const AUTORES_COLECTIVOS = new Set(['aavv', 'vvaa', 'vv', 'aa', 'varios', 'variosautores', 'autoresvarios', 'anonimo',
+    'anonymous', 'anon', 'various', 'variousauthors', 'collectif', 'autorivari', 'diversos', 'diversosautores']);
+
+/**
+ * AUTORES DEL NOMBRE DEL FICHERO SOLO CUANDO SON INEQUÍVOCOS (23-dic): la firma de ePubLibre («Apellido, Nombre -
+ * Título [id] (r1.0)») o un «A - B» cuyo lado A es sin duda una persona (`fuerzaDeAutores` 3: «Apellido, Nombre», una
+ * inicial, «Et Al») y `ladoDeAutores` lo pone delante. Con ellos se desmiente un autor de los METADATOS del fichero
+ * (el «Author» del PDF es a menudo quien lo escaneó: «Bruno» en «Cortazar, Julio - Rayuela.pdf») o de una autoridad
+ * por un ISBN que es de otro libro (Steve Cavanagh en «Chesterton, G. K. - El acusado»). Lista vacía = el nombre no
+ * dice con seguridad quién es el autor (entonces no se usa para desmentir nada).
+ */
+// Palabras de MATERIA o de tipo de obra que no son parte de un nombre de persona.
+const RE_MATERIA_NO_PERSONA = /\b(?:mathematics|math|physics|chemistry|biology|trigonometry|algebra|calculus|geometry|history|introduction|handbook|manual|guide|tutorial|course|lectures?|notes|volume|vol|edition|encyclopedia|dictionary|matem[aá]ticas|f[ií]sica|qu[ií]mica|historia|introducci[oó]n|curso|gu[ií]a|tomo)\b/i;
+
+export function autoresSegurosDelNombre(nombreArchivo) {
+    const base = String(nombreArchivo || '').replace(/\.[a-z0-9]{1,5}$/i, '');
+    if (!base) return [];
+    const col = extraerColeccion(base);
+    const trabajo = (col.resto || base).trim();
+    const i = trabajo.indexOf(' - ');
+    if (i <= 0) return [];
+    const lado = trabajo.slice(0, i).trim();
+    // Lo de detrás no es un título sino un número de tomo («Codex Becker I - II.cbr»): la «I» no era una inicial.
+    const resto = trabajo.slice(i + 3).replace(/\s*[[(][^\])]*[\])]/g, ' ').trim();
+    if (!/\p{L}{3,}/u.test(resto) || /^(?:[IVXLC]+|vol\.?\s*\d+|\d+)$/i.test(resto)) return [];
+    // Un EDITOR («Flugge S (Ed)», «Mark D. White (ed.)») no es el autor del tomo: no desmiente a nadie.
+    if (/\((?:eds?|editors?|coords?|comps?)\.?\)/i.test(lado)) return [];
+    // Una letra suelta sin punto en un nombre de dos palabras («X Infinity - X illustration collection») no es una
+    // inicial segura; y una materia no es una persona («Mathematics, Trigonometry - NAVEDTRA 14140»).
+    if (/^(?:\p{Lu}\s+\S+|\S+\s+\p{Lu})$/u.test(lado)) return [];
+    if (RE_MATERIA_NO_PERSONA.test(lado)) return [];
+    let autores = null;
+    if (col.esEpl) autores = lado.split(/\s*&\s*/);
+    else if (fuerzaDeAutores(lado) === 3 && ladoDeAutores(lado, trabajo.slice(i + 3)) === 'primero') autores = separarAutores(lado);
+    if (!autores) return [];
+    const soloLetras = (s) => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]/g, '');
+    // «G.Gardarin, P.Valduriez»: dos personas con su inicial, no «Apellido, Nombre» de una.
+    const RE_INICIAL_APELLIDO = /\p{Lu}\.\s?\p{Lu}\p{Ll}+/u;
+    autores = autores.flatMap((a) => {
+        const partes = String(a).split(/\s*,\s*/);
+        return partes.length >= 2 && partes.every((p) => RE_INICIAL_APELLIDO.test(p)) ? partes : [a];
+    });
+    return autores.map((a) => sinGuionBajo(String(a)).replace(/\s*\((?:eds?|editors?|coords?|comps?)\.?\)\s*$/i, '').trim())
+        .filter((a) => a && /\p{L}{2,}/u.test(a) && !esAutorArtefacto(a) && !AUTORES_COLECTIVOS.has(soloLetras(a)));
 }

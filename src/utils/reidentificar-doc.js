@@ -22,7 +22,7 @@ import { conectarDB } from '../database.js';
 import { carpetaDeDoc, archivoOriginal, numeroPaginasPdf } from '../mantenimiento/util-mantenimiento.js';
 import { isbnDesdeArchivo, tipoLibro } from './isbn-archivo.js';
 import { variantesISBN, validarISBN } from './identificadores.js';
-import { esTituloArtefacto, tituloDeNombreDeLote, tituloDesdeNombre, parsearNombre } from './parsear-nombre.js';
+import { esTituloArtefacto, tituloDeNombreDeLote, tituloDesdeNombre, parsearNombre, autoresSegurosDelNombre } from './parsear-nombre.js';
 import { esTituloDeTemaRoto, tituloSinPlataforma } from './lector-chm.js';
 import { parsearVolumen } from './multivolumen.js';
 import { leerCodigoBarrasPorVision } from './lector-barras.js';
@@ -94,7 +94,7 @@ async function recuperarTituloRoto(db, doc, ext) {
     const nuevos = (elegida.autores?.length ? elegida.autores : delNombre?.autores) || [];
     if (nuevos.length) {
         const actuales = await nombresDeAutores(db, doc.autores);
-        const r = autoresConAncla(actuales, nuevos, mismoNombre);
+        const r = autoresConAncla(actuales, nuevos, mismoNombre, { protegidos: autoresSegurosDelNombre(doc.nombre_archivo) });
         if (!actuales.length) out.autores = nuevos;
         else if (r.modo !== 'igual') out.autores = r.nombres;
     }
@@ -715,7 +715,7 @@ export async function reidentificarDoc(db, doc, { aplicar = false, usarApis = tr
     // alguno se AÑADEN los que falten; si no comparten ninguno, los actuales eran basura y se sustituyen.
     else if (tituloMalo && autoresNom.length) {
         const actuales = await nombresDeAutores(db, doc.autores);
-        const r = autoresConAncla(actuales, autoresNom, mismoNombre);
+        const r = autoresConAncla(actuales, autoresNom, mismoNombre, { protegidos: autoresSegurosDelNombre(doc.nombre_archivo) });
         if (r.modo !== 'igual') {
             set.autores = aplicar ? await resolverAutores(db, r.nombres) : r.nombres;
             nombres.autores = `${r.nombres.join('; ')} (antes «${actuales.join('; ')}»)`;

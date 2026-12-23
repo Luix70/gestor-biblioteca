@@ -14,6 +14,10 @@
  *   node scripts/reparar-titulo-autor.js --ejecutar      aplica
  *   … --limite N    como mucho N fichas        … --id <id>    una sola
  *   … --sin-seleccion  no crea la selección
+ *   node scripts/reparar-titulo-autor.js --revisar-reparadas [--ejecutar]
+ *        repasa las fichas que arregló la pasada del 22-dic con el lector y el motor corregidos el 23-dic: vuelve al
+ *        título de antes las que no tenían el autor como título («Thorne» en «Black Holes and Time Warps… - Thorne»)
+ *        y corrige las que tomaron el título de otro libro del Fichero (marcando su ISBN como sospechoso)
  *
  * ⚠ Antes de --ejecutar, COPIA DE LA BASE (node scripts/copia-base.js o D:\Bibliobak\CopiaBase.ps1).
  */
@@ -22,7 +26,7 @@ import '../src/utils/log-script.js';   // marca de tiempo en pantalla + registro
 import '../src/config.js';
 import { ObjectId } from 'mongodb';
 import { conectarDB } from '../src/database.js';
-import { decidirArregloTituloAutor, tieneTituloAutor, tituloIgualAlPrimerTramo } from '../src/utils/titulo-autor.js';
+import { decidirArregloTituloAutor, tieneTituloAutor, tituloIgualAlPrimerTramo, revisarReparacionTituloAutor } from '../src/utils/titulo-autor.js';
 import { buscarAutoridadPorISBN } from '../src/utils/autoridad-isbn.js';
 import { variantesISBN } from '../src/utils/identificadores.js';
 import { editarDocumento } from '../src/utils/editar-doc.js';
@@ -36,11 +40,54 @@ const arg = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : nu
 const LIMITE = parseInt(arg('--limite'), 10) || Infinity;
 const ID = arg('--id');
 const SELECCION = !args.includes('--sin-seleccion');
+const REVISAR = args.includes('--revisar-reparadas');
 const NOMBRE_SELECCION = 'Título = autor por revisar';
 
 const db = await conectarDB();
 const col = db.collection('biblioteca');
-console.log(`\n${EJECUTAR ? '⚙️  EJECUCIÓN' : '🔍 DIAGNÓSTICO'} · fichas con el autor como título\n`);
+console.log(`\n${EJECUTAR ? '⚙️  EJECUCIÓN' : '🔍 DIAGNÓSTICO'} · fichas con el autor como título${REVISAR ? ' · REVISIÓN de la pasada del 22-dic' : ''}\n`);
+
+// ── Modo revisión: las fichas que arregló la pasada del 22-dic, con el motor corregido ──────────────────────────
+if (REVISAR) {
+    const nombresDe = new Map();
+    for await (const a of db.collection('autores').find({}, { projection: { nombre: 1 } })) nombresDe.set(String(a._id), a.nombre);
+    const filtroR = ID ? { _id: new ObjectId(ID) } : { alertas_agente: /era el autor .*Reparación 22-dic/, locked: { $ne: true } };
+    const docs = await col.find(filtroR, { projection: { titulo: 1, subtitulo: 1, nombre_archivo: 1, isbn: 1, autores: 1, alertas_agente: 1 } }).toArray();
+    const cambios = [];
+    const pr = progreso(docs.length, 'Revisando');
+    for (const d of docs) {
+        pr.paso(String(d.titulo || ''));
+        const nombres = (d.autores || []).map((x) => nombresDe.get(String(x))).filter(Boolean);
+        const autoridad = d.isbn ? await buscarAutoridadPorISBN(variantesISBN(d.isbn), { enLinea: false }).catch(() => null) : null;
+        const r = revisarReparacionTituloAutor(d, nombres, autoridad);
+        if (r) cambios.push({ d, r });
+    }
+    pr.fin();
+    cerrarFicheroLocal();
+    console.log(`\n=== REVISIÓN ===\n   reparadas el 22-dic: ${docs.length} · mal arregladas: ${cambios.length} (ISBN de otro libro: ${cambios.filter((c) => c.r.isbnSospechoso).length})`);
+    for (const { d, r } of cambios.slice(0, 40)) console.log(`   · «${d.titulo}» → «${r.titulo}»${r.isbnSospechoso ? ' ⚠ISBN' : ''}  · ${String(d.nombre_archivo).slice(0, 70)}`);
+    if (!EJECUTAR) {
+        console.log(`\nNo se ha cambiado nada. Con --ejecutar se corregirían ${cambios.length} fichas.\n`);
+        process.exit(0);
+    }
+    let ok = 0, fallos = 0;
+    const pe = progreso(cambios.length, 'Corrigiendo');
+    for (const { d, r } of cambios) {
+        pe.paso(r.titulo);
+        try {
+            const campos = { titulo: r.titulo };
+            if (r.subtitulo) campos.subtitulo = r.subtitulo;
+            const e = await editarDocumento(db, String(d._id), campos);
+            if (!e.ok) { fallos++; pe.nota(`   ⛔ ${d._id}: ${e.motivo}`); continue; }
+            const upd = { $push: { alertas_agente: `Título revisado: ${r.motivo}. Reparación 23-dic.` } };
+            if (r.isbnSospechoso) upd.$set = { isbn_sospechoso: `el ISBN ${d.isbn} es de otro libro según el Fichero (título distinto)`, revision_requerida: true };
+            await col.updateOne({ _id: d._id }, upd);
+            ok++;
+        } catch (e) { fallos++; pe.nota(`   ⛔ ${d._id}: ${e.message}`); }
+    }
+    console.log(`\n=== RESUMEN ===\n   corregidas: ${ok}${fallos ? ` · fallos: ${fallos}` : ''} · ${pe.fin()}\n`);
+    process.exit(0);
+}
 
 // ── 1. Candidatas: nombre «A - B» y el título igual a A (o a uno de sus autores) ─────────────────────────────
 const autores = new Map();

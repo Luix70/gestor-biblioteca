@@ -2,7 +2,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'path';
 import { extraerISSNs, validarISBN, variantesISBN } from './identificadores.js';
-import { parsearNombre, esTituloArtefacto, esAutorArtefacto } from './parsear-nombre.js';
+import { parsearNombre, esTituloArtefacto } from './parsear-nombre.js';
+import { esAutorDeMetadatosBasura, depurarAutoresDeMetadatos } from './autor-basura.js';
 import { idiomaDeTexto } from './idioma-texto.js';
 import { extraerISBNsConRol, parsearVolumen } from './multivolumen.js';
 import { parsearBloqueCatalogacion, cduImpresa } from './cip.js';
@@ -188,7 +189,8 @@ export async function extraerMetadatosPdf(rutaArchivo) {
         const tituloInfo = info.title && !info.title.trim().endsWith(':') && info.title.trim().length > 1
             && !esTituloArtefacto(info.title) ? info.title.trim() : null;
         // Igual con el autor: descartar créditos de composición/sello de build (no es un autor).
-        const autorInfo = info.author && !esAutorArtefacto(info.author) ? [info.author] : [];
+        // Y la CUENTA de quien lo hizo o lo escaneó («Administrator», «cmolinab», «QuangNguyen»): forma de usuario.
+        const autorInfo = info.author && !esAutorDeMetadatosBasura(info.author) ? [info.author] : [];
 
         const datos = {
             titulo:       tituloInfo,
@@ -244,6 +246,10 @@ export async function extraerMetadatosPdf(rutaArchivo) {
             try { if (/%[0-9A-Fa-f]{2}/.test(t)) t = decodeURIComponent(t); } catch (_) { /* %XX inválido */ }
             if (!esTituloArtefacto(t)) datos.titulo = t;
         }
+        // El «Author» del PDF suele ser quien lo escaneó o lo subió («Bruno» en «Cortazar, Julio - Rayuela.pdf», «Rene
+        // Contreras» en «Eliot, George - Middlemarch.pdf»): si el NOMBRE del fichero dice sin duda que el autor es otro
+        // (firma ePubLibre, «Apellido, Nombre - Título»), mandan los del nombre (autor-basura, 23-dic).
+        if (datos.autores.length) datos.autores = depurarAutoresDeMetadatos(datos.autores, nombre).autores;
         if (!datos.autores.length) datos.autores = parsed.autores;
         if (parsed.coleccion_nombre) {
             datos.coleccion_nombre = parsed.coleccion_nombre;

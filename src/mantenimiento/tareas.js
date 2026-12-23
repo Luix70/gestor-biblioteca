@@ -28,7 +28,7 @@ import { describirCDU } from '../utils/descripcion-cdu.js';
 import { resolverEditorial as resolverEditorialComun } from '../utils/resolver-editorial.js';
 import { resolverPersona } from '../utils/resolver-persona.js';
 import { depurarAutores } from '../utils/autor-normalizar.js';
-import { esAutorArtefacto } from '../utils/parsear-nombre.js';
+import { esAutorArtefacto, autoresSegurosDelNombre } from '../utils/parsear-nombre.js';
 
 const ANCHO_OBJETIVO = Number(process.env.PORTADA_ANCHO_OBJETIVO || 1000);
 
@@ -176,7 +176,7 @@ export const TAREAS = [
                 const actuales = doc.autores?.length
                     ? (await db.collection('autores').find({ _id: { $in: doc.autores } }, { projection: { nombre: 1 } }).toArray()).map((x) => x.nombre)
                     : [];
-                const r = autoresConAncla(actuales, datos.autores, mismoNombreAutor);
+                const r = autoresConAncla(actuales, datos.autores, mismoNombreAutor, { protegidos: autoresSegurosDelNombre(doc.nombre_archivo) });
                 if (r.modo !== 'igual') set.autores = await resolverAutoresRef(db, r.nombres);
             }
             // Huecos: TODO lo que traiga la autoridad y falte (función común; nunca sobrescribe).

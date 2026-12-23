@@ -12,7 +12,7 @@
  * catalogado: lo usa `scripts/reparar-titulo-autor.js`.
  */
 import { parsearNombre, esTituloArtefacto } from './parsear-nombre.js';
-import { tituloEsElAutor, tituloEnNombreFichero, tituloComparable } from './titulo-libro.js';
+import { tituloEsElAutor, tituloEnNombreFichero, tituloComparable, mismoTituloLibro } from './titulo-libro.js';
 
 /** Lo que va detrás del primer « - » del nombre (sin extensión): donde está el título en «Autor - Título». */
 function ladoTitulo(nombreFichero) {
@@ -61,7 +61,11 @@ export function decidirArregloTituloAutor(doc, nombresAutores = [], autoridad = 
     // Delatan el título-autor el nombre del fichero y los autores de la AUTORIDAD («Chadwick, Henry» en el Fichero).
     // Los autores guardados en la ficha NO: a veces son el propio título («My numbers, my friends», «The Brontës»),
     // y entonces «título = un autor» no prueba nada. Solo sirven para saber cuáles quitar.
-    const autoresAutoridad = (autoridad?.autores || []).map(String);
+    // Un registro de autoridad con su propio TÍTULO como autor (el Fichero tiene «En busca de la edad de oro» de «En
+    // busca de la edad de oro») no prueba nada: ese «autor» no cuenta (23-dic, «Sierra_ Javier» quedó de título).
+    const tituloAutoridad = tituloComparable(String(autoridad?.titulo || ''));
+    const autoresAutoridad = (autoridad?.autores || []).map(String)
+        .filter((a) => !tituloAutoridad || tituloComparable(a) !== tituloAutoridad);
     if (!tieneTituloAutor(doc, autoresAutoridad)) return null;
     const nombre = doc.nombre_archivo;
     let p = parsearNombre(nombre);
@@ -76,7 +80,11 @@ export function decidirArregloTituloAutor(doc, nombresAutores = [], autoridad = 
     // 1) El título de la AUTORIDAD por su ISBN, si está en el nombre del fichero (dos fuentes que coinciden).
     // 2) Si no, el del NOMBRE leído con la regla nueva (autor delante).
     let titulo = null, subtitulo = null, fuente = null;
-    if (autoridad?.titulo && tituloEnNombreFichero(autoridad.titulo, nombre)
+    // El título de la autoridad tiene que estar en el LADO DEL TÍTULO del nombre (lo de detrás del primer « - »), no en
+    // el nombre entero: «Arthur C. Clarke: The Collected Stories» (el ISBN era de otro libro) «estaba» en «Arthur C.
+    // Clarke - La ciudad y las estrellas.pdf» solo por el autor (23-dic, 5 fichas mal arregladas así).
+    const ladoDelTitulo = ladoTitulo(nombre) || nombre;
+    if (autoridad?.titulo && tituloEnNombreFichero(autoridad.titulo, ladoDelTitulo)
         && !tituloEsElAutor(autoridad.titulo, { nombreFichero: nombre, autores: autoresAutoridad })) {
         titulo = String(autoridad.titulo).trim();
         subtitulo = autoridad.subtitulo ? String(autoridad.subtitulo).trim() : null;
@@ -104,4 +112,44 @@ export function decidirArregloTituloAutor(doc, nombresAutores = [], autoridad = 
         if (nuevos.length) out.autores = nuevos;
     }
     return out;
+}
+
+/** Título que tenía la ficha ANTES de la reparación del 22-dic (lo guarda su alerta), o null. */
+export function tituloAntesDeReparar(doc) {
+    const alerta = (doc?.alertas_agente || []).find((x) => /era el autor .*Reparación 22-dic/.test(String(x)));
+    const m = alerta && String(alerta).match(/título «(.*?)» = autor → «/);
+    return m ? m[1] : null;
+}
+
+/**
+ * ¿Salió MAL la reparación del 22-dic de esta ficha? (23-dic.) Se repite la decisión partiendo del título que tenía
+ * antes, con el lector y el motor ya corregidos:
+ *   · si ya no ve «título = autor» («Black Holes and Time Warps, Einstein's Outrageous Legacy - Thorne.djvu» se leía
+ *     al revés y quedó con el título «Thorne»), se vuelve al título de antes;
+ *   · si decide otro título (el del Fichero no estaba en el lado del título del nombre: «Arthur C. Clarke: The
+ *     Collected Stories» en «Arthur C. Clarke - La ciudad y las estrellas.pdf»), se pone ese; y si el Fichero da por
+ *     su ISBN un libro con otro título, el ISBN es de otro libro (`isbnSospechoso`).
+ * @returns null (estaba bien) | { titulo, subtitulo?, motivo, isbnSospechoso }
+ */
+export function revisarReparacionTituloAutor(doc, nombresAutores = [], autoridad = null) {
+    const antes = tituloAntesDeReparar(doc);
+    if (!antes || !doc?.titulo) return null;
+    const otra = decidirArregloTituloAutor({ ...doc, titulo: antes }, nombresAutores, autoridad);
+    const isbnSospechoso = !!(doc.isbn && autoridad?.titulo && !mismoTituloLibro(autoridad.titulo, otra?.titulo || antes)
+        && !tituloEnNombreFichero(autoridad.titulo, ladoTitulo(doc.nombre_archivo) || doc.nombre_archivo));
+    if (!otra) {
+        // Solo si lo de antes NO tiene forma de persona ni de lista de autores: lleva una palabra gramatical («Black
+        // Holes and Time Warps…», «En busca de la edad de oro») o 6+ palabras, y ni «&» ni «;». «Yoshitaka Amano» y
+        // «Benson, Sonia & Carnagie, Julie…» eran de verdad el autor (medido 23-dic sobre las 910).
+        const pareceTitulo = /\s(?:and|of|the|in|on|for|to|a|de|del|la|las|el|los|en|y|et|le|les|du|des|und|der|die)\s/i.test(` ${antes} `)
+            || antes.trim().split(/\s+/).length >= 6;
+        if (!pareceTitulo || /[&;]/.test(antes)) return null;
+        return { titulo: antes, isbnSospechoso, motivo: `la reparación del 22-dic no procedía (el título «${antes}» no era el autor)` };
+    }
+    if (mismoTituloLibro(otra.titulo, doc.titulo)) return null;
+    // Si el título de ahora ESTÁ entero en el nombre del fichero, salió de ahí y el «arreglo» lo empeoraría
+    // («Endangered Species», «Proteome Research»): se deja.
+    if (` ${tituloComparable(String(doc.nombre_archivo).replace(/[_]/g, ' '))} `.includes(` ${tituloComparable(doc.titulo)} `)) return null;
+    return { titulo: otra.titulo, ...(otra.subtitulo ? { subtitulo: otra.subtitulo } : {}), isbnSospechoso,
+        motivo: `la reparación del 22-dic puso «${doc.titulo}»; corregido a «${otra.titulo}» (${otra.fuente === 'autoridad' ? 'Fichero por ISBN' : 'nombre del fichero'})` };
 }

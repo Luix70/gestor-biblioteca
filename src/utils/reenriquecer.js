@@ -30,7 +30,7 @@ import { limpiarNombreEditorial } from './editoriales-falsas.js';
 import { resolverEditorial as resolverEditorialComun } from './resolver-editorial.js';
 import { resolverPersona } from './resolver-persona.js';
 import { depurarAutores } from './autor-normalizar.js';
-import { esAutorArtefacto } from './parsear-nombre.js';
+import { esAutorArtefacto, autoresSegurosDelNombre } from './parsear-nombre.js';
 
 const norm = (s) => String(s || '').toLowerCase().replace(/\.[^.]+$/, '').replace(/[^a-z0-9]/g, '');
 
@@ -168,7 +168,7 @@ export async function reenriquecerDoc(db, doc, { aplicar = true, sinIA = false }
     // se conservan todos y se AÑADEN los que falten; solo si no comparten ninguno (los actuales eran basura:
     // «Men at Arms 058» como autor) se sustituyen. Ver huecos-autoridad·autoresConAncla.
     if (datos.autores?.length && (anclaISBN || garbage)) {
-        const r = garbage ? { nombres: datos.autores, modo: 'sustituir' } : autoresConAncla(autoresActuales, datos.autores, (x, y) => mismosNombres([x], [y]));
+        const r = garbage ? { nombres: datos.autores, modo: 'sustituir' } : autoresConAncla(autoresActuales, datos.autores, (x, y) => mismosNombres([x], [y]), { protegidos: autoresSegurosDelNombre(doc.nombre_archivo) });
         if (r.modo !== 'igual' && !mismosNombres(autoresActuales, r.nombres)) {
             set.autores = aplicar ? await resolverAutores(db, r.nombres) : r.nombres;   // en seco no se crean personas
             anota('autores', autoresActuales.join(', ') || null, r.nombres.join(', '));

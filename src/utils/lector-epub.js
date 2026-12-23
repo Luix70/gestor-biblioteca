@@ -4,6 +4,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { validarISBN } from './identificadores.js';
 import { esTituloArtefacto } from './parsear-nombre.js';
+import { depurarAutoresDeMetadatos } from './autor-basura.js';
 import { extraerISBNs } from './lector-pdf.js';   // mismo criterio de captura de ISBN en texto que en un PDF
 
 const RE_PORTADA = /cover|portada|caratula|cubierta|frontcover/i;
@@ -413,6 +414,15 @@ export async function extraerMetadatosEpub(rutaArchivo) {
             // Título-artefacto del OPF (p. ej. dc:title = "…​.indd" o "Untitled"): descartarlo para
             // caer al nombre de archivo, mucho más fiable.
             if (metadatos.titulo && esTituloArtefacto(metadatos.titulo)) delete metadatos.titulo;
+
+            // dc:creator que no es el autor: la cuenta del que lo convirtió («Administrator», «QuangNguyen») o una
+            // persona que el NOMBRE del fichero desmiente sin duda (firma ePubLibre, «Apellido, Nombre - Título»):
+            // mandan los del nombre (autor-basura, 23-dic).
+            if (metadatos.autores?.length) {
+                const dep = depurarAutoresDeMetadatos(metadatos.autores, path.basename(rutaArchivo));
+                if (dep.autores.length) metadatos.autores = dep.autores;
+                else delete metadatos.autores;
+            }
 
             // Fallback obligatorio para el título
             if (!metadatos.titulo) {

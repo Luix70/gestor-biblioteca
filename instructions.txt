@@ -1760,6 +1760,41 @@ de ficheros clasificado por CDU.
         contenido»).
       · FUSIÓN DE VERSIONES: un grupo cuyo título es el autor ya no se une solo («Andy Clark» ×4: libros
         distintos con un ISBN mal puesto). Tampoco los grupos de 5 o más fichas.
+      · REVISIÓN (23-dic): la pasada del 22-dic (910 fichas) dejó 5 mal: «Thorne» como título de «Black Holes and
+        Time Warps, Einstein's Outrageous Legacy - Thorne.djvu» (el lector tomaba «Master Math, Solving Word
+        Problems» o «… Time Warps, Einstein's Outrageous Legacy» por «Apellido, Nombre»: ahora el nombre de pila
+        tiene como mucho 2 palabras plenas y nunca un genitivo), «Sierra_ Javier» (el Fichero tiene ese libro con
+        su título también como autor: un autor así ya no cuenta) y tres con el título de OTRO libro del Fichero
+        («Arthur C. Clarke: The Collected Stories» en «Arthur C. Clarke - La ciudad y las estrellas.pdf»: el título
+        de la autoridad tiene que estar en el lado del TÍTULO del nombre, no casar solo por el autor). Se corrigen con
+        `node scripts/reparar-titulo-autor.js --revisar-reparadas [--ejecutar]` (repite la decisión desde el título
+        que tenía antes, guardado en su alerta; las de otro libro quedan con `isbn_sospechoso`).
+    · AUTORES QUE NO SON EL AUTOR (23-dic, `utils/autor-basura.js`): medido en la biblioteca, ~1.250 libros con un
+      «autor» que es la cuenta del ordenador o de quien escaneó el PDF («Unknown» ×117, «Administrator» ×92, «test»,
+      «Default», «Owner», «QuangNguyen», «cmolinab», «user@EQUIPO», cirílico mal descodificado «4<8=8AB@0B>@»…) y
+      ~250 cuyo nombre de fichero dice SIN DUDA quién es el autor y la ficha tiene a otra persona: el «Author» del
+      PDF («Bruno» en «Cortazar, Julio - Rayuela.pdf», «Rene Contreras» en «Eliot, George - Middlemarch.pdf») o los
+      autores de una autoridad consultada por un ISBN de otro libro (Steve Cavanagh en «Chesterton, G. K. - El
+      acusado», Ray Bradbury en «Bronte, Emily - Poesía completa»).
+      · «SIN DUDA» = `parsear-nombre·autoresSegurosDelNombre`: firma de ePubLibre, o «A - B» con A inequívocamente
+        una persona («Apellido, Nombre», iniciales, «Et Al») y B un título. No cuentan «AA. VV.»/«Anónimo», un
+        editor «(Ed)», una materia («Mathematics, Trigonometry»), ni un tomo detrás («Codex Becker I - II»).
+      · LA MISMA PERSONA en otra lengua no se cambia (`mismaPersonaLaxa`): Herodotus = Herodoto, Plutarch = Plutarco,
+        Ovid = Ovidio, Chekhov = Chéjov, «Tzu, Sun» = «Sun Tzu». Tampoco un autor que aparece en el nombre del
+        fichero (comentarios de clásicos: Homer en «W. B. Stanford - The Odyssey of Homer»).
+      · INGESTA: `lector-pdf` y `lector-epub` descartan el autor de METADATOS con forma de usuario o de cuenta y, si
+        el nombre del fichero lo desmiente sin duda, usan el del nombre (`depurarAutoresDeMetadatos`). Las cuentas
+        («Administrator», «Usuario de Windows», «Apellidos, Nombres»…) caen ya en `esAutorArtefacto`, la puerta de
+        todos los autores. Y una autoridad por ISBN ya no sustituye a los autores que el nombre del fichero confirma
+        (`huecos-autoridad·autoresConAncla(…, {protegidos})`: Conformador, re-enriquecer, Extraer ISBN).
+      · `esAutorArtefacto` tomaba por artefacto a los autores JAPONESES y chinos (枢やな, 天野喜孝: la regla «solo
+        signos» usaba \W, que en JS es todo lo que no es a-z0-9): ahora solo dígitos, puntuación y símbolos.
+      · LO YA CATALOGADO: `node scripts/reparar-autores-basura.js` (en seco; `--ejecutar` aplica). Desde el PC el
+        23-dic: 1.527 fichas (249 con el autor del nombre —10 con su ISBN marcado sospechoso porque el Fichero da
+        por él a la otra persona y otro título—, 32 sin autor que lo reciben, 1.246 con un autor basura quitado: 401
+        reciben los del Fichero por su ISBN y 722 se quedan sin autor). 26 a la selección «Autores por revisar»
+        (el nombre y el Fichero, con el mismo título, dicen personas distintas).
+      · ORDEN: este arreglo ANTES de `fusionar-versiones --ejecutar`, que suma los autores de las versiones.
     · UNA FICHA POR LIBRO: LOS FORMATOS Y ESCANEOS SON VERSIONES (22-dic, decisión del usuario,
       `utils/fusionar-versiones.js`): el PDF, el EPUB y el MOBI del mismo libro (mismo ISBN y mismo título), u otro
       escaneo, ya no son tres fichas con los mismos datos. Queda UNA; los ficheros de las demás pasan a su carpeta y
