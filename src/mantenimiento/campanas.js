@@ -49,6 +49,7 @@ import { palabrasAnadidas } from '../utils/titulo-libro.js';
 import { indexarDoc } from '../utils/indice-busqueda.js';
 import { regenerarSidecarsDoc, FILTRO_SIDECARS_DESACTUALIZADOS } from '../utils/registro.js';
 import { fusionarVersionesDeDoc, marcaVersiones, fijarMarcaVersiones, filtroTrasMarca } from '../utils/fusionar-versiones.js';
+import { unirMismaEdicionDeDoc, mismaEdicionAlDia } from '../utils/misma-edicion.js';
 import { precalentarEquivalencias, contarEquivalenciasPendientes, resolverCDU } from '../clasificador-cdu.js';
 import { editarDocumento } from '../utils/editar-doc.js';
 import { resolverEditorial as resolverEditorialComun } from '../utils/resolver-editorial.js';
@@ -689,7 +690,7 @@ export const CAMPANAS = [
         id: 'versiones',
         etiqueta: 'Versiones del mismo libro',
         coste: 'gratis',
-        descripcion: 'UNA FICHA POR LIBRO también cuando el ISBN llega DESPUÉS de la ingesta (Recuperar ISBN, Resolver ediciones, el Conformador, «🔎 Extraer ISBN», «¿Cuál es tu edición?», una edición a mano): si el libro que acaba de recibir o cambiar su ISBN tiene otra ficha con el mismo ISBN y título (otro formato u otro escaneo), las une como hace la ingesta —todos los ficheros se conservan como versiones, los datos se suman, la ficha retirada se archiva y su id redirige—. Si no es seguro (tomos, ISBN dudoso, páginas muy distintas…), las apunta en «Versiones por revisar». Sin IA ni APIs. No empieza hasta que el atraso se ha unido con «scripts/fusionar-versiones.js --ejecutar» (o «--marcar-al-dia»).',
+        descripcion: 'UNA FICHA POR LIBRO también cuando el ISBN llega DESPUÉS de la ingesta (Recuperar ISBN, Resolver ediciones, el Conformador, «🔎 Extraer ISBN», «¿Cuál es tu edición?», una edición a mano): si el libro que acaba de recibir o cambiar su ISBN tiene otra ficha con el mismo ISBN y título (otro formato u otro escaneo), las une como hace la ingesta —todos los ficheros se conservan como versiones, los datos se suman, la ficha retirada se archiva y su id redirige—. Si no es seguro (tomos, ISBN dudoso, páginas muy distintas…), las apunta en «Versiones por revisar». También la MISMA EDICIÓN con otro ISBN (el del ebook y el del impreso: mismo título, autores, editorial y año; nunca otra edición, traducción ni un clásico con muchas ediciones), una vez unido su atraso con «--misma-edicion --ejecutar». Sin IA ni APIs. No empieza hasta que el atraso se ha unido con «scripts/fusionar-versiones.js --ejecutar» (o «--marcar-al-dia»).',
         version: 1,
         loteDefecto: 200,
         cadenciaDefecto: 15,
@@ -704,15 +705,19 @@ export const CAMPANAS = [
             const marca = await marcaVersiones(db);
             if (!marca) return { procesados: 0, cambios: 0, pendientes: 0 };
             const col = db.collection('biblioteca');
+            const mismaEdicion = await mismaEdicionAlDia(db);
             const docs = await col.find(filtroTrasMarca(marca), { projection: { _id: 1, fecha_actualizacion: 1 } })
                 .sort({ fecha_actualizacion: 1, _id: 1 }).limit(limite).toArray();
             let procesados = 0, cambios = 0;
             for (const d of docs) {
                 // Una ficha que ya se ha retirado en esta misma tanda (era versión de otra) simplemente no aparece.
-                const r = await fusionarVersionesDeDoc(db, d._id);
+                let r = await fusionarVersionesDeDoc(db, d._id);
+                // Sin otra ficha con su ISBN: ¿la misma edición con otro ISBN? Solo cuando el atraso de esa regla ya
+                // se ha unido (scripts/fusionar-versiones.js --misma-edicion --ejecutar o --marcar-al-dia).
+                if (!r && mismaEdicion) r = await unirMismaEdicionDeDoc(db, d._id);
                 if (r?.fusionado) {
                     cambios++;
-                    console.log(`   🔗 [versiones] ${d._id}: unida con otra versión del mismo libro → ficha ${r.principal}.`);
+                    console.log(`   🔗 [versiones] ${d._id}: unida con ${r.porEdicion ? 'la misma edición (otro ISBN)' : 'otra versión del mismo libro'} → ficha ${r.principal}.`);
                 }
                 procesados++;
                 // La marca avanza con cada ficha mirada: una tanda cortada no repite lo ya visto. La ficha principal de

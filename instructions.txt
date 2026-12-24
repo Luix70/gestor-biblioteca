@@ -1825,6 +1825,23 @@ de ficheros clasificado por CDU.
         el script, ni la campaña, ni la ingesta (una captura de cámara con el ISBN de un PDF ya catalogado), ni
         «🔗 Fusionar versiones» a mano (lo rechaza). Ni siquiera aparecen en «Versiones por revisar».
       · El título se compara sin el artículo inicial: «The King's Two Bodies» y «King's Two Bodies» son el mismo.
+      · MISMA EDICIÓN CON OTRO ISBN (24-dic, usuario: «solo la misma edición»; `utils/misma-edicion.js`): el ebook y el
+        impreso, el EPUB y el MOBI que la editorial registra con ISBN distinto («The Family Medici», Pegasus 2018, en
+        .epub 9781681777108 y .azw3 9781643131504) también son UNA ficha. Se unen solos cuando coinciden el título
+        COMPLETO, los autores, la editorial real y el año de edición (o, si a uno le falta, es el mismo nombre de
+        fichero en otro formato), son de FORMATOS distintos (o el mismo ePubLibre en otra revisión) y no hay freno
+        (tomos, ISBN dudoso…). NUNCA se unen: distinta editorial, distinto año (también el escrito en el nombre:
+        «… 2016.pdf» frente a «(3e, Springer, 2001)»), otra edición en el nombre («6th Edition»), distintos
+        traductores, otro idioma, posibles tomos («Volume One/Two», «vol_2»: los tomos llevan cada uno su ISBN y la
+        misma editorial y año), ni los CLÁSICOS con muchas ediciones (la obra tiene 3+ editoriales o años en la
+        biblioteca: Jane Eyre, Dune…) — ahí cada edición conserva su ficha y solo se une la misma tirada en otro
+        formato. Un año anterior a 1970 en una ficha con ISBN es el de la obra, no el de la edición. Los ISBN de las
+        fichas retiradas se conservan en `isbns_alternativos` (la búsqueda por ISBN los encuentra) y en su versión.
+        Atraso: `node scripts/fusionar-versiones.js --misma-edicion` (en seco: grupos seguros + selección «Ediciones
+        por revisar» con lo dudoso; medido desde el PC 24-dic: ~925 grupos seguros, ~940 fichas sobrantes)
+        → `--misma-edicion --ejecutar` (con copia de la base). Ingesta: paso 5d, si no hay otra ficha con su ISBN
+        (`MISMA_EDICION_AL_INGERIR=0` lo apaga). Campaña «Versiones del mismo libro»: también esta regla, pero solo
+        cuando el atraso está hecho (`--misma-edicion --ejecutar` completo o `--misma-edicion --marcar-al-dia`).
       · ISBN QUE LLEGA DESPUÉS DE LA INGESTA (22-dic): si un libro recibe o cambia su ISBN más tarde (campañas
         «Recuperar ISBN» y «Resolver ediciones», el Conformador, «🔎 Extraer ISBN», «¿Cuál es tu edición?», una
         edición a mano), la campaña «Versiones del mismo libro» (gratis, activa por defecto, cada 15 min) lo mira

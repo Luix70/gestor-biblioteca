@@ -24,6 +24,14 @@
  *   … --sin-selecciones    no crea selecciones
  *   … --marcar-al-dia      no une nada: solo activa la campaña «Versiones del mismo libro» desde ahora
  *
+ * MISMA EDICIÓN CON OTRO ISBN (24-dic; regla en src/utils/misma-edicion.js):
+ *   … --misma-edicion                 grupos de fichas con el mismo título completo, autores, editorial y año (o el
+ *                                     mismo nombre de fichero) pero distinto ISBN: el ebook y el impreso, el EPUB y el
+ *                                     MOBI. Distinta editorial, año o traductores = otra edición: nunca. Los CLÁSICOS
+ *                                     (3+ editoriales o años de la obra) solo se unen si es la misma tirada.
+ *                                     Selección «Ediciones por revisar» con lo dudoso; --ejecutar une los seguros.
+ *   … --misma-edicion --marcar-al-dia la campaña aplica también esta regla desde ahora, sin unir el atraso
+ *
  * Al acabar un --ejecutar COMPLETO (sin --isbn/--limite/--solo-formatos/--mismo-formato) fija la marca de esa campaña,
  * que a partir de ahí une sola los ISBN que se pongan o cambien DESPUÉS de la ingesta (campañas, Conformador, «Extraer
  * ISBN», «¿Cuál es tu edición?», edición a mano). Antes de esa marca la campaña no hace nada (el atraso es de este script).
@@ -36,6 +44,7 @@ import '../src/utils/log-script.js';   // marca de tiempo en pantalla + registro
 import '../src/config.js';
 import { conectarDB } from '../src/database.js';
 import { gruposDeVersiones, clasificarGrupo, tamanosDe, fusionarDocumentos, marcaVersiones, fijarMarcaVersiones } from '../src/utils/fusionar-versiones.js';
+import { gruposMismaEdicion, clasificarMismaEdicion, marcarMismaEdicionAlDia, SELECCION_EDICIONES } from '../src/utils/misma-edicion.js';
 import { crearSeleccion, reemplazarDocs } from '../src/utils/selecciones.js';
 import { progreso } from '../src/utils/progreso-cli.js';
 
@@ -50,6 +59,11 @@ const LIMITE = parseInt(arg('--limite'), 10) || Infinity;
 
 const db = await conectarDB();
 const INICIO = new Date();   // la marca de la campaña: lo modificado DURANTE esta pasada se vuelve a mirar
+
+if (args.includes('--misma-edicion')) {
+    await mismaEdicion();
+    process.exit(0);
+}
 
 // --marcar-al-dia: solo enciende la campaña «Versiones del mismo libro» (marca = ahora) sin unir el atraso.
 if (args.includes('--marcar-al-dia')) {
@@ -158,3 +172,87 @@ console.log(`  ficheros conservados como versión: ${st.versiones}`);
 if (st.fallos) console.log(`  fallos                           : ${st.fallos}`);
 console.log(`  tiempo: ${dur} (total ${Math.round((Date.now() - t0) / 1000)} s)\n`);
 process.exit(0);
+
+// ── MISMA EDICIÓN, OTRO ISBN ──────────────────────────────────────────────────────────────────────────────
+async function mismaEdicion() {
+    if (args.includes('--marcar-al-dia')) {
+        await marcarMismaEdicionAlDia(db, 'marcar-al-dia');
+        console.log('\n✅ La campaña «Versiones del mismo libro» aplicará también la regla de misma edición desde ahora.\n');
+        return;
+    }
+    const t0 = Date.now();
+    console.log(`\n${EJECUTAR ? '⚙️  EJECUCIÓN' : '🔍 DIAGNÓSTICO'} · misma edición con otro ISBN\n`);
+    let p0 = null;
+    const { grupos, datos } = await gruposMismaEdicion(db, {
+        onProgreso: (i, n) => { if (!p0) p0 = progreso(n, 'Agrupando obras'); p0.paso(); },
+    });
+    if (p0) p0.fin();
+    const clases = { seguro: [], revisar: [], clasico: [], 'otra-edicion': [] };
+    const motivos = {};
+    const p1 = progreso(grupos.length, 'Clasificando');
+    for (const g of grupos) {
+        p1.paso(String(g.docs[0].titulo || ''));
+        // Primero sin mirar el disco; solo lo que saldría seguro se comprueba con los ficheros (stat).
+        let c = clasificarMismaEdicion(g.docs, datos, { clasico: g.clasico });
+        if (c.clase === 'seguro') c = clasificarMismaEdicion(g.docs, datos, { clasico: g.clasico, tamanos: await tamanosDe(g.docs) });
+        const clase = c.clase === 'revisar' && g.clasico && /clásico/.test(c.motivo) ? 'clasico' : c.clase;
+        clases[clase].push({ ...g, motivo: c.motivo });
+        const k = `${clase}: ${c.motivo.replace(/\(.*\)/, '').trim()}`;
+        motivos[k] = (motivos[k] || 0) + 1;
+    }
+    p1.fin();
+    const docsDe = (l) => l.reduce((s, g) => s + g.docs.length, 0);
+    const sobrantes = clases.seguro.reduce((s, g) => s + g.docs.length - 1, 0);
+    let bytesPorDoc = 3300;
+    try {
+        const st = await db.command({ collStats: 'biblioteca' });
+        if (st?.count) bytesPorDoc = (st.size + (st.totalIndexSize || 0)) / st.count;
+    } catch { /* sin permiso para collStats */ }
+    console.log(`   SEGUROS (se unen con --ejecutar)       : ${clases.seguro.length} grupos · ${docsDe(clases.seguro)} fichas → quedarían ${clases.seguro.length}`);
+    console.log(`   por revisar («${SELECCION_EDICIONES}»)  : ${clases.revisar.length} grupos · ${docsDe(clases.revisar)} fichas`);
+    console.log(`   clásicos (cada edición, su ficha)       : ${clases.clasico.length} grupos · ${docsDe(clases.clasico)} fichas — no se tocan`);
+    console.log(`   otra edición (editorial/año/traductor…) : ${clases['otra-edicion'].length} grupos — no se tocan`);
+    console.log(`   ahorro estimado en la base principal    : ~${(sobrantes * Math.max(0, bytesPorDoc - 250) / 1048576).toFixed(1)} MB (${sobrantes} fichas)`);
+    console.log('   motivos:');
+    for (const [m, n] of Object.entries(motivos).sort((a, b) => b[1] - a[1])) console.log(`     · ${m}: ${n}`);
+    console.log('   ejemplos de seguros:');
+    for (const g of clases.seguro.slice(0, 8)) {
+        console.log(`     · «${g.docs[0].titulo}» — ${g.docs.map((d) => `${d.isbn || 'sin ISBN'} (${(d.formatos || [])[0] || '?'})`).join(' + ')} · ${g.motivo}`);
+    }
+    if (SELECCIONES && !LIMITE_ACTIVO()) {
+        const ids = clases.revisar.flatMap((g) => g.docs.map((d) => d._id));
+        const col = db.collection('selecciones');
+        const ya = await col.findOne({ nombre: SELECCION_EDICIONES }, { projection: { _id: 1 } });
+        const descripcion = 'Parecen la MISMA EDICIÓN con otro ISBN (mismo título completo y autores), pero no se unen solos: falta la editorial o el año de alguna, o un freno (tomos, páginas muy distintas, ISBN dudoso…). Ordena por título: cada grupo sale junto. Si son la misma edición, «🔗 Fusionar versiones»; si no, déjalos. Los clásicos con muchas ediciones no están aquí: cada edición conserva su ficha.';
+        if (ya) { await reemplazarDocs(db, ya._id, ids); await col.updateOne({ _id: ya._id }, { $set: { descripcion } }); }
+        else if (ids.length) await crearSeleccion(db, { nombre: SELECCION_EDICIONES, descripcion, docs: ids });
+        console.log(`\n📋 Selección «${SELECCION_EDICIONES}»: ${ids.length} fichas (${clases.revisar.length} grupos).`);
+    }
+    if (!EJECUTAR) {
+        console.log(`\nNo se ha unido nada. Con --misma-edicion --ejecutar se unirían ${clases.seguro.length} grupos (haz COPIA DE SEGURIDAD antes).\n`);
+        return;
+    }
+    const lista = clases.seguro.slice(0, LIMITE);
+    const st = { unidos: 0, retirados: 0, versiones: 0, fallos: 0 };
+    const p2 = progreso(lista.length, 'Uniendo');
+    for (const g of lista) {
+        p2.paso(String(g.docs[0].titulo || ''));
+        try {
+            const r = await fusionarDocumentos(db, g.docs.map((d) => d._id), { porEdicion: true });
+            if (!r.ok) { st.fallos++; p2.nota(`   ⛔ «${g.docs[0].titulo}»: ${r.motivo}`); continue; }
+            st.unidos++; st.retirados += r.retirados.length; st.versiones += r.versiones.length;
+        } catch (e) { st.fallos++; p2.nota(`   ⛔ «${g.docs[0].titulo}»: ${e.message}`); }
+    }
+    const dur = p2.fin();
+    if (!LIMITE_ACTIVO()) {
+        await marcarMismaEdicionAlDia(db, 'fusionar-versiones --misma-edicion --ejecutar');
+        console.log('\n🎯 La campaña «Versiones del mismo libro» aplicará también esta regla a lo que cambie desde ahora.');
+    }
+    console.log('\n=== RESUMEN ===');
+    console.log(`  grupos unidos                    : ${st.unidos}`);
+    console.log(`  fichas retiradas                 : ${st.retirados}  (archivadas en biblioteca_fusionados; su id redirige; su ISBN, en isbns_alternativos)`);
+    console.log(`  ficheros conservados como versión: ${st.versiones}`);
+    if (st.fallos) console.log(`  fallos                           : ${st.fallos}`);
+    console.log(`  tiempo: ${dur} (total ${Math.round((Date.now() - t0) / 1000)} s)\n`);
+}
+function LIMITE_ACTIVO() { return LIMITE !== Infinity; }

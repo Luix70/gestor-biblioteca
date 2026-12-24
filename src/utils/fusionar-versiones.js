@@ -95,6 +95,19 @@ export function clasificarGrupo(docs, { tamanos = null } = {}) {
     if (!titulos.every((t) => mismoTitulo(t, titulos[0]))) {
         return { clase: 'isbn-compartido', motivo: 'títulos distintos con el mismo ISBN: el ISBN está mal en alguno' };
     }
+    const freno = frenosDeGrupo(docs, { tamanos });
+    if (freno) return freno;
+    const nFormatos = new Set(docs.map((d) => (d.formatos || [])[0] || '')).size;
+    return { clase: 'seguro', motivo: nFormatos > 1 ? 'mismo ISBN y título; formatos distintos' : 'mismo ISBN, formato y título' };
+}
+
+/**
+ * Lo que impide unir SOLO un grupo de documentos que parecen el mismo libro (sea por el mismo ISBN o por ser la
+ * misma edición con otro ISBN, utils/misma-edicion.js): tomos, material derivado, ISBN dudoso, páginas muy
+ * distintas… Devuelve `{ clase: 'revisar', motivo }` o null si nada lo impide.
+ */
+export function frenosDeGrupo(docs, { tamanos = null } = {}) {
+    if (docs.some(esPapel)) return { clase: 'revisar', motivo: 'alguno es un ejemplar en papel (no se une con otros)' };
     // Material derivado de un libro (ejercicios, solucionario, test…): cada uno es un documento distinto aunque
     // compartan ISBN y el título empiece igual — nunca se fusionan solos.
     if (docs.some((d) => esMaterialDerivado(d.titulo))) return { clase: 'revisar', motivo: 'material derivado (ejercicios, solucionario, test…): no se fusiona solo' };
@@ -141,12 +154,11 @@ export function clasificarGrupo(docs, { tamanos = null } = {}) {
         }
     }
     if (tamanos && docs.some((d) => !tamanos.get(String(d._id)))) return { clase: 'revisar', motivo: 'falta el fichero de alguno' };
-    const nFormatos = new Set(docs.map((d) => (d.formatos || [])[0] || '')).size;
-    return { clase: 'seguro', motivo: nFormatos > 1 ? 'mismo ISBN y título; formatos distintos' : 'mismo ISBN, formato y título' };
+    return null;
 }
 
 /** Campos que hacen falta para clasificar un grupo. */
-const PROY_GRUPO = { isbn: 1, titulo: 1, paginas: 1, obra: 1, nombre_archivo: 1, isbn_provisional: 1, isbn_dudoso: 1, isbn_sospechoso: 1,
+export const PROY_GRUPO = { isbn: 1, titulo: 1, paginas: 1, obra: 1, nombre_archivo: 1, isbn_provisional: 1, isbn_dudoso: 1, isbn_sospechoso: 1,
     fecha_ingreso: 1, formatos: 1, coleccion_numero: 1, coleccion_numero_auto: 1, ruta_base: 1, tipo_recurso: 1, naturaleza: 1, ruta_fija: 1,
     libro_material: 1, 'adjuntos.nombre': 1, 'audios.ruta': 1, version_separada: 1 };
 
@@ -218,7 +230,7 @@ const NO_HEREDAR = new Set(['_id', 'ruta_base', 'nombre_archivo', 'hash_contenid
     'campanas', 'alertas_agente', 'versiones', 'sidecars_fecha', 'version_separada', 'ediciones_candidatas', 'ediciones_candidatas_fecha',
     'archivos_originales', 'audios', 'ruta_fija', 'estado_verificacion', 'formatos', 'recuperar_isbn_intentos',
     'recuperar_isbn_ultimo_intento', 'edicion_ultimo_intento', 'textos', 'colecciones_adicionales', 'documentos_fusionados',
-    'cdus_alternativas']);
+    'cdus_alternativas', 'isbns_alternativos']);
 
 /** Nombre libre en `dir` para `nombre` (si ya existe: «X (versión 2).pdf», «X (versión 3).pdf»…). */
 async function nombreLibre(dir, nombre) {
@@ -257,8 +269,14 @@ export function etiquetaTexto({ formato, paginas, tamano, principal = false, n =
  * Fusiona los documentos `ids` en uno. Devuelve { ok, principal, retirados, versiones, motivo? }.
  *   · `aplicar=false`  → solo dice qué haría.
  *   · `principalId`    → fuerza cuál queda (la ingesta: siempre el que ya estaba catalogado).
+ *   · `porEdicion`     → no comparten ISBN: son la MISMA EDICIÓN con otro ISBN (el del ebook y el impreso, el del
+ *                        EPUB y el del PDF; utils/misma-edicion.js). Solo cambia el texto de la alerta: los ISBN de
+ *                        los retirados se conservan siempre (abajo).
+ *
+ * ISBN de los retirados que no son el de la ficha que queda: NO se pierden. Van a `isbns_alternativos` (rol «otro»,
+ * fuente «version», etiqueta = su formato) —la búsqueda por ISBN ya mira ahí— y a la entrada de su versión.
  */
-export async function fusionarDocumentos(db, ids, { aplicar = true, principalId = null } = {}) {
+export async function fusionarDocumentos(db, ids, { aplicar = true, principalId = null, porEdicion = false } = {}) {
     const col = db.collection('biblioteca');
     const docs = await col.find({ _id: { $in: ids.map((x) => (typeof x === 'string' ? new ObjectId(x) : x)) } }).toArray();
     if (docs.length < 2) return { ok: false, motivo: 'hacen falta al menos dos documentos' };
@@ -295,6 +313,8 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
     const cdus = [principal.cdu ? { cdu: principal.cdu, fuente: fuenteCduDoc(principal) } : null];
     const cdusAlternativas = [...(principal.cdus_alternativas || [])];
     const versiones = [...(principal.versiones || [])];
+    // ISBN alternativos: los del principal + los de cada retirado (los suyos alternativos y el suyo propio).
+    const isbnsAlt = [...(principal.isbns_alternativos || [])];
     // Selector de textos del visor (`textos[]`): el principal primero y cada versión después, para poder abrirlas
     // desde la ficha.
     const textos = [...(principal.textos || [])];
@@ -323,7 +343,7 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
         for (const k of ['mantenimiento', 'mantenimiento_firma', 'campanas']) delete ficha[k];
         try {
             await db.collection(COLECCION_FUSIONADOS).replaceOne(
-                { _id: o._id }, { principal: principal._id, fecha_fusion: new Date(), motivo: 'versión del mismo libro', ficha }, { upsert: true });
+                { _id: o._id }, { principal: principal._id, fecha_fusion: new Date(), motivo: porEdicion ? 'misma edición (otro ISBN)' : 'versión del mismo libro', ficha }, { upsert: true });
         } catch (e) {
             alertas.push(`Versión ${o._id}: no se pudo archivar su ficha (${e.message}); se deja como documento aparte.`);
             resumen.retirados = resumen.retirados.filter((x) => x !== String(o._id));
@@ -338,6 +358,7 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
                 continue;
             }
             if (k === 'cdu' || k === 'cdu_fuente' || k === 'cdu_manual') continue;   // se decide abajo, por prioridad
+            if (k === 'isbn') { if (vacio(principal.isbn) && vacio(set.isbn)) set.isbn = v; continue; }
             if (k === 'coleccion' || k === 'coleccion_nombre' || k === 'coleccion_numero' || k === 'coleccion_numero_auto') continue;   // abajo
             if (k === 'contribuciones') {
                 for (const c of v) if (!contribuciones.some((x) => String(x.persona) === String(c.persona) && x.rol === c.rol)) contribuciones.push(c);
@@ -374,6 +395,8 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
                 if (st) Object.assign(version, { hash_mtime: st.mtimeMs });
                 // Su título solo si es otro (una edición con subtítulo distinto): el resto ya está en la ficha.
                 if (o.titulo && o.titulo !== principal.titulo) version.titulo = o.titulo;
+                // Su ISBN, si no es el de la ficha (misma edición con otro ISBN: el del ebook frente al impreso).
+                if (o.isbn && isbnComparable(o.isbn) !== isbnComparable(principal.isbn || set.isbn)) version.isbn = o.isbn;
                 for (const k of Object.keys(version)) if (version[k] == null) delete version[k];
                 versiones.push(version);
                 if (hashO) hashesYa.add(hashO);
@@ -384,6 +407,9 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
                 });
             }
         } else alertas.push(`Versión ${o._id}: sin fichero en disco (solo se heredan sus datos).`);
+        // 2a) Sus ISBN (el propio y sus alternativos) a los alternativos de la ficha: se sigue encontrando por ellos.
+        for (const a of (o.isbns_alternativos || [])) if (a?.isbn) isbnsAlt.push(a);
+        if (o.isbn) isbnsAlt.push({ isbn: o.isbn, rol: 'otro', fuente: 'version', etiqueta: String(formatoDe(o.nombre_archivo) || (o.formatos || [])[0] || '').toUpperCase().slice(0, 40) || undefined });
         // 2b) Principal SIN portada: se queda con las imágenes (portada + carrusel) de esta versión.
         if (sinPortada && o.portada) {
             const copiadas = [];
@@ -442,6 +468,20 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
         if (ganadora && c.cdu !== ganadora.cdu && !cdusAlternativas.some((x) => x.cdu === c.cdu)) cdusAlternativas.push(c);
     }
     if (cdusAlternativas.length) set.cdus_alternativas = cdusAlternativas;
+    // ISBN alternativos sin repetir y sin el de la ficha (en 13 cifras: un ISBN-10 y su 13 son el mismo).
+    {
+        const vistos = new Set([isbnComparable(principal.isbn || set.isbn)].filter(Boolean));
+        const limpios = [];
+        for (const a of isbnsAlt) {
+            const k = isbnComparable(a.isbn);
+            if (!k || vistos.has(k)) continue;
+            vistos.add(k);
+            const x = { ...a };
+            for (const c of Object.keys(x)) if (x[c] == null || x[c] === '') delete x[c];
+            limpios.push(x);
+        }
+        if (limpios.length) set.isbns_alternativos = limpios;
+    }
     if (contribuciones.length > (principal.contribuciones || []).length) set.contribuciones = contribuciones;
     set.versiones = versiones;
     if (textos.length > 1) set.textos = textos;
@@ -449,7 +489,7 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
     if (otros.some((o) => o.estado_verificacion === 'completado') && principal.estado_verificacion !== 'completado') set.estado_verificacion = 'completado';
     const update = {
         $set: set,
-        $push: { alertas_agente: { $each: [`Fusionadas ${otros.length} versión(es) del mismo libro (mismo ISBN): ${otros.map((o) => o._id).join(', ')}. Sus ficheros se conservan como versiones; sus fichas, en ${COLECCION_FUSIONADOS}.`, ...alertas] } },
+        $push: { alertas_agente: { $each: [`Fusionadas ${otros.length} versión(es) del mismo libro (${porEdicion ? 'misma edición con otro ISBN: misma editorial, año y autores' : 'mismo ISBN'}): ${otros.map((o) => o._id).join(', ')}. Sus ficheros se conservan como versiones; sus fichas, en ${COLECCION_FUSIONADOS}.`, ...alertas] } },
     };
     if (imagenesExtra.length) update.$push.imagenes = { $each: imagenesExtra };
     await col.updateOne({ _id: principal._id }, update);

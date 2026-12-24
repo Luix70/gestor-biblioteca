@@ -786,8 +786,16 @@ async function ingestarRecursoInterno({ rutas, contexto = {} }) {
         try {
             const { anexarComoVersionEnIngesta } = await import('./utils/fusionar-versiones.js');
             version = await anexarComoVersionEnIngesta(await conectarDB(), resultado._id);
-            if (version?.fusionado) console.log(`   🔗 «${documento.titulo}»: otra versión de un libro ya catalogado → adjuntada a su ficha ${version.principal}.`);
-            else if (version?.revisar) console.log(`   🔗 «${documento.titulo}»: mismo ISBN y título que otro, pero no se une solo (${version.motivo}) → «Versiones por revisar».`);
+            // Sin otra ficha con su ISBN: ¿la MISMA EDICIÓN con otro ISBN (el del ebook frente al impreso, el EPUB y
+            // el MOBI) o sin él? Misma editorial, año y autores; nunca otra edición, otra traducción ni un clásico con
+            // muchas ediciones (utils/misma-edicion.js, regla del usuario 24-dic).
+            if (!version) {
+                const { anexarMismaEdicionEnIngesta } = await import('./utils/misma-edicion.js');
+                version = await anexarMismaEdicionEnIngesta(await conectarDB(), resultado._id);
+            }
+            const queUne = version?.porEdicion ? 'la misma edición (con otro ISBN)' : 'otra versión';
+            if (version?.fusionado) console.log(`   🔗 «${documento.titulo}»: ${queUne} de un libro ya catalogado → adjuntada a su ficha ${version.principal}.`);
+            else if (version?.revisar) console.log(`   🔗 «${documento.titulo}»: ${version.porEdicion ? 'parece la misma edición que otro (otro ISBN)' : 'mismo ISBN y título que otro'}, pero no se une solo (${version.motivo}) → «${version.porEdicion ? 'Ediciones' : 'Versiones'} por revisar».`);
         } catch (e) { console.warn(`[Servicio] versiones: ${e.message}`); }
     }
     if (version?.fusionado) {

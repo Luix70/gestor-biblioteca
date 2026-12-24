@@ -17,6 +17,15 @@
 
 ## 1. Scripts por ejecutar
 
+### 0.485 Misma edición con otro ISBN (24-dic) — en el NAS (mueve ficheros, retira fichas)
+El ebook y el impreso (o el EPUB y el MOBI) de UNA edición, con ISBN distintos, en dos fichas («The Family Medici»).
+Solo la misma edición: nunca otra editorial, año, traductor ni los clásicos con muchas ediciones. Ingesta arreglada
+(paso 5d). En seco desde el PC (sin ver los ficheros): ~925 grupos seguros, ~940 fichas sobrantes.
+- [ ] Desplegar
+- [ ] Copia de la base
+- [ ] `sudo docker exec -t gestor-biblioteca node scripts/fusionar-versiones.js --misma-edicion` → revisar ejemplos → con OK `--misma-edicion --ejecutar`
+- [ ] Panel: «Ediciones por revisar»
+
 ### 0.49 Autores que no son el autor + revisión de títulos (23-dic) — en el NAS
 Cuentas («Administrator», «Unknown», «cmolinab»…) y autores que el nombre del fichero desmiente sin duda («Bruno» en
 Rayuela). Ingesta arreglada (lector-pdf, lector-epub, autoresConAncla con `protegidos`). En seco desde el PC: **1.527
