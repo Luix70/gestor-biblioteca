@@ -54,14 +54,31 @@ export function claveTituloEdicion(titulo) {
 }
 
 /**
- * Nombre de fichero sin extensión, sin «(versión N)» (lo que pone la fusión al repetirse un nombre) ni la marca de
- * revisión de ePubLibre «(r1.1)» (otra revisión de la misma tirada).
+ * Título PRINCIPAL comparable: lo que va antes del primer «:» («The Vikings - Philosophy and History… : All you
+ * need to know…» → «The Vikings - Philosophy and History…»). Reúne en una familia la ficha con subtítulo y la que no
+ * lo tiene; clasificarMismaEdicion decide luego con el título completo.
+ */
+export function claveTituloPrincipal(titulo) {
+    const t = String(titulo || '');
+    const i = t.indexOf(':');
+    const principal = i >= 0 ? claveTituloEdicion(t.slice(0, i)) : '';
+    return principal.length >= 4 ? principal : claveTituloEdicion(t);
+}
+
+// Etiquetas de la DESCARGA en el nombre del fichero, no del libro: «[Retail]», «(Z-Library)», «[EPUB]», «(True PDF)».
+// Medido 25-dic: «George Mentz - The Vikings… .epub» y «… [Retail].azw» no contaban como el mismo fichero.
+const RE_ETIQUETA_DESCARGA = /\s*[[(](?:retail|true\s*pdf|z-?lib(?:rary|\.org)?|libgen(?:\.\w+)?|e-?book|kindle(?:\s*edition)?|epub|pdf|mobi|azw3?|ocr)[\])]/gi;
+
+/**
+ * Nombre de fichero sin extensión, sin «(versión N)» (lo que pone la fusión al repetirse un nombre), sin la marca de
+ * revisión de ePubLibre «(r1.1)» (otra revisión de la misma tirada) ni las etiquetas de la descarga.
  */
 export function raizFichero(nombre) {
     return normal(nombre)
         .replace(/\.[a-z0-9]{2,5}$/, '')
         .replace(/\s*\(versi[oó]n \d+\)\s*$/, '')
         .replace(/\s*\(r\d+(?:\.\d+)?[^)]*\)/g, '')
+        .replace(RE_ETIQUETA_DESCARGA, '')
         .replace(/[^a-z0-9]/g, '');
 }
 
@@ -114,9 +131,9 @@ function claveAutor(nombre) {
     return t.sort((a, b) => b.length - a.length || (a < b ? 1 : -1))[0];
 }
 
-/** Clave de la OBRA (título completo + un autor): reúne todas las ediciones que se compararán entre sí. */
+/** Clave de la OBRA (título principal + un autor): reúne todas las ediciones que se compararán entre sí. */
 export function claveObraEdicion(titulo, nombresAutores) {
-    const t = claveTituloEdicion(titulo);
+    const t = claveTituloPrincipal(titulo);
     const a = (nombresAutores || []).map(claveAutor).filter(Boolean).sort()[0];
     return t.length >= 4 && a ? `${t}|${a}` : null;
 }
@@ -175,6 +192,20 @@ export async function datosDeEdicion(db, docs, cache = null) {
 
 // ── La regla ─────────────────────────────────────────────────────────────────────────────────────────────
 
+/**
+ * ¿Es CLÁSICO lo que tiene este grupo? Se cuenta con las fichas de la familia de SU título (el completo del grupo, o
+ * el principal sin subtítulo): la familia reúne por el título antes de «:», y «Python: X» y «Python: Y» del mismo
+ * autor no son ediciones de la misma obra.
+ */
+function clasicoDelGrupo(familia, grupo, datos) {
+    const claves = new Set(grupo.map((d) => claveTituloEdicion(d.titulo)));
+    const propias = familia.filter((d) => {
+        const k = claveTituloEdicion(d.titulo);
+        return claves.has(k) || k === claveTituloPrincipal(d.titulo);
+    });
+    return esObraClasica(propias, datos);
+}
+
 /** ¿Es la obra un CLÁSICO con muchas ediciones? (todas las fichas de esa obra, con sus datos). */
 export function esObraClasica(familia, datos) {
     const editoriales = new Set(familia.map((d) => datos.get(String(d._id))?.editorial).filter(Boolean));
@@ -192,9 +223,11 @@ export function clasificarMismaEdicion(docs, datos, { clasico = false, tamanos =
     if (docs.length < 2) return { clase: 'otra-edicion', motivo: 'un solo documento' };
     if (docs.some(esPapel)) return { clase: 'otra-edicion', motivo: 'un ejemplar en papel no se une con otros' };
     const info = (d) => datos.get(String(d._id)) || { autores: [], traductores: [], editorial: null };
-    // Título completo y autores: si no, no es ni la misma obra.
-    const t0 = claveTituloEdicion(docs[0].titulo);
-    if (!docs.every((d) => claveTituloEdicion(d.titulo) === t0)) return { clase: 'otra-edicion', motivo: 'título distinto' };
+    // Título completo y autores: si no, no es ni la misma obra. Excepción: uno es el otro con un SUBTÍTULO añadido
+    // («X» y «X: subtítulo»); se decide abajo (solo se une solo si es el mismo fichero en otro formato).
+    const claves = [...new Set(docs.map((d) => claveTituloEdicion(d.titulo)))].sort((a, b) => a.length - b.length);
+    const conSubtitulo = claves.length === 2 && claveTituloPrincipal(docs.find((d) => claveTituloEdicion(d.titulo) === claves[1]).titulo) === claves[0];
+    if (claves.length > 1 && !conSubtitulo) return { clase: 'otra-edicion', motivo: 'título distinto' };
     for (let i = 1; i < docs.length; i++) {
         if (!mismasPersonas(info(docs[0]).autores, info(docs[i]).autores)) return { clase: 'otra-edicion', motivo: 'autores distintos' };
     }
@@ -233,6 +266,7 @@ export function clasificarMismaEdicion(docs, datos, { clasico = false, tamanos =
     if (new Set(formatos).size < formatos.length && !mismoEpl) {
         return { clase: 'revisar', motivo: 'mismo formato con distinto ISBN (¿otro tomo u otra edición?)' };
     }
+    if (conSubtitulo && !mismaTirada) return { clase: 'revisar', motivo: 'una lleva subtítulo y la otra no (¿la misma edición?)' };
     const faltan = docs.some((d) => !info(d).editorial || !añoEdicion(d));
     if (faltan && !mismaTirada) return { clase: 'revisar', motivo: 'falta la editorial o el año de alguna (no se sabe si es la misma edición)' };
     if (clasico && !mismaTirada) return { clase: 'revisar', motivo: 'obra con muchas ediciones (clásico): solo se une la misma tirada; cada edición conserva su ficha' };
@@ -296,8 +330,7 @@ export async function gruposMismaEdicion(db, { onProgreso = null } = {}) {
     for (const [clave, familia] of familias) {
         if (onProgreso) onProgreso(++i, familias.size);
         if (familia.length < 2) continue;
-        const clasico = esObraClasica(familia, datos);
-        for (const g of gruposDeUnaObra(familia, datos)) out.push({ clave, docs: g, clasico });
+        for (const g of gruposDeUnaObra(familia, datos)) out.push({ clave, docs: g, clasico: clasicoDelGrupo(familia, g, datos) });
     }
     return { grupos: out, datos };
 }
@@ -315,7 +348,10 @@ async function familiaDe(db, doc, datosDoc) {
     //   frase (encuentra «… : subtítulo»). Los dos: el índice puede no tener aún lo recién catalogado.
     const titulo = String(doc.titulo || '').trim();
     const sinArticulo = titulo.replace(/^(?:the|a|an|el|la|los|las|un|una|le|les|il|der|die|das)\s+|^l'/i, '');
-    const variantes = [...new Set([titulo, sinArticulo, `The ${sinArticulo}`])];
+    // También su título PRINCIPAL (sin el subtítulo tras «:»): la otra ficha puede no llevarlo.
+    const principal = titulo.includes(':') ? titulo.slice(0, titulo.indexOf(':')).trim() : null;
+    const principalSinArt = principal ? principal.replace(/^(?:the|a|an|el|la|los|las|un|una|le|les|il|der|die|das)\s+|^l'/i, '') : null;
+    const variantes = [...new Set([titulo, sinArticulo, `The ${sinArticulo}`, principal, principalSinArt, principalSinArt && `The ${principalSinArt}`].filter((x) => x && x.length >= 4))];
     const porTitulo = await col.find({ ...filtro, titulo: { $in: variantes } }, { projection: PROY_EDICION })
         .collation({ locale: 'es', strength: 1 }).limit(300).toArray();
     const ids = (await buscarEnIndice(titulo, { estricto: true, limite: 300 }).catch(() => null)) || [];
@@ -347,7 +383,7 @@ export async function mismaEdicionDe(db, id) {
     if (!fam || fam.familia.length < 2) return null;
     const grupo = gruposDeUnaObra(fam.familia, fam.datos).find((g) => g.some((d) => String(d._id) === String(doc._id)));
     if (!grupo) return null;
-    const clasico = esObraClasica(fam.familia, fam.datos);
+    const clasico = clasicoDelGrupo(fam.familia, grupo, fam.datos);
     const c = clasificarMismaEdicion(grupo, fam.datos, { clasico, tamanos: await tamanosDe(grupo) });
     return { doc, grupo, clasico, ...c };
 }

@@ -20,7 +20,9 @@
 ### 0.485 Misma edición con otro ISBN (24-dic) — en el NAS (mueve ficheros, retira fichas)
 El ebook y el impreso (o el EPUB y el MOBI) de UNA edición, con ISBN distintos, en dos fichas («The Family Medici»).
 Solo la misma edición: nunca otra editorial, año, traductor ni los clásicos con muchas ediciones. Ingesta arreglada
-(paso 5d). En seco desde el PC (sin ver los ficheros): ~925 grupos seguros, ~940 fichas sobrantes.
+(paso 5d). En seco desde el PC (sin ver los ficheros): ~925 grupos seguros, ~940 fichas sobrantes. Seco del NAS
+24-dic: 928 seguros / 298 por revisar. Ampliado el 25-dic (subtítulo, «[Retail]», ISBN que queda = el del ebook / el
+del nombre / el que no contradice a la editorial): **repetir el seco** antes de ejecutar.
 - [ ] Desplegar
 - [ ] Copia de la base
 - [ ] `sudo docker exec -t gestor-biblioteca node scripts/fusionar-versiones.js --misma-edicion` → revisar ejemplos → con OK `--misma-edicion --ejecutar`

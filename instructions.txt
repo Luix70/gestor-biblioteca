@@ -1842,6 +1842,20 @@ de ficheros clasificado por CDU.
         → `--misma-edicion --ejecutar` (con copia de la base). Ingesta: paso 5d, si no hay otra ficha con su ISBN
         (`MISMA_EDICION_AL_INGERIR=0` lo apaga). Campaña «Versiones del mismo libro»: también esta regla, pero solo
         cuando el atraso está hecho (`--misma-edicion --ejecutar` completo o `--misma-edicion --marcar-al-dia`).
+        Ampliación del 25-dic (seco del NAS: 928 grupos seguros): (1) un título con SUBTÍTULO y el mismo sin él
+        («The Vikings - Philosophy and History… : All you need to know…» y «… Norse Mythology») son la misma obra;
+        se unen solos solo si es el mismo nombre de fichero en otro formato (si no, «Ediciones por revisar»); dos
+        subtítulos distintos siguen siendo libros distintos. (2) En el nombre del fichero no cuentan las etiquetas de
+        la descarga: «[Retail]», «(Z-Library)», «[EPUB]», «(True PDF)». (3) EL ISBN QUE QUEDA en la ficha unida no es
+        por fuerza el de la principal (`fusionar-versiones·isbnDeLaEdicion`): primero el que los CRÉDITOS llaman de
+        ebook («(ebk)», «(E-PDF)», «(Kindle)»…, `utils/isbn-formato.js` — regla del usuario: para un libro
+        electrónico, el ISBN de la edición electrónica; si no existe, el del papel); si no, el escrito en el NOMBRE
+        del fichero («0071702334RTF.epub» = la 2.ª edición de «Read & Think French», aunque el EPUB traía el de la
+        3.ª); si no, cuando el prefijo del ISBN de la principal es en la biblioteca de OTRA editorial (el ISBN de
+        otro libro: el de «Norse Mythology» de Oxford en «The Vikings» de Mentz, el de la Loeb en la «Apología» de
+        Gredos), el único de los demás que no la contradice. Que el prefijo de otro «case mejor» no basta: los de
+        papel son los más vistos y el ebook perdía siempre. El seco lo cuenta («ISBN de la ficha distinto del de la
+        principal») y la ficha unida lleva una alerta con el motivo; el ISBN anterior pasa a los alternativos.
       · ISBN QUE LLEGA DESPUÉS DE LA INGESTA (22-dic): si un libro recibe o cambia su ISBN más tarde (campañas
         «Recuperar ISBN» y «Resolver ediciones», el Conformador, «🔎 Extraer ISBN», «¿Cuál es tu edición?», una
         edición a mano), la campaña «Versiones del mismo libro» (gratis, activa por defecto, cada 15 min) lo mira

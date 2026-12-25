@@ -219,6 +219,29 @@ async function mismaEdicion() {
     for (const g of clases.seguro.slice(0, 8)) {
         console.log(`     · «${g.docs[0].titulo}» — ${g.docs.map((d) => `${d.isbn || 'sin ISBN'} (${(d.formatos || [])[0] || '?'})`).join(' + ')} · ${g.motivo}`);
     }
+    // El ISBN que quedará en cada ficha: no siempre el del principal (una de las fichas trae a menudo el de otra
+    // edición o el de otro libro; fusionar-versiones·isbnDeLaEdicion). Solo en el seco: al ejecutar lo hace la unión.
+    if (!EJECUTAR && clases.seguro.length) {
+        const cambios = [];
+        const p3 = progreso(clases.seguro.length, 'Eligiendo el ISBN de cada ficha');
+        for (const g of clases.seguro) {
+            p3.paso(String(g.docs[0].titulo || ''));
+            const r = await fusionarDocumentos(db, g.docs.map((d) => d._id), { aplicar: false, porEdicion: true }).catch(() => null);
+            if (r?.isbn) cambios.push({ g, r });
+        }
+        p3.fin();
+        const porMotivo = {};
+        for (const { r } of cambios) {
+            const k = r.isbn.motivo.replace(/«.*»/, '«…»');
+            porMotivo[k] = (porMotivo[k] || 0) + 1;
+        }
+        console.log(`\n   ISBN de la ficha distinto del de la principal: ${cambios.length} grupos`);
+        for (const [m, n] of Object.entries(porMotivo)) console.log(`     · ${m}: ${n}`);
+        for (const { g, r } of cambios.slice(0, 10)) {
+            const antes = g.docs.find((d) => String(d._id) === r.principal.id)?.isbn;
+            console.log(`     · «${g.docs[0].titulo}» — ${antes} → ${r.isbn.isbn} (${r.isbn.motivo})`);
+        }
+    }
     if (SELECCIONES && !LIMITE_ACTIVO()) {
         const ids = clases.revisar.flatMap((g) => g.docs.map((d) => d._id));
         const col = db.collection('selecciones');
@@ -233,7 +256,7 @@ async function mismaEdicion() {
         return;
     }
     const lista = clases.seguro.slice(0, LIMITE);
-    const st = { unidos: 0, retirados: 0, versiones: 0, fallos: 0 };
+    const st = { unidos: 0, retirados: 0, versiones: 0, isbn: 0, fallos: 0 };
     const p2 = progreso(lista.length, 'Uniendo');
     for (const g of lista) {
         p2.paso(String(g.docs[0].titulo || ''));
@@ -241,6 +264,7 @@ async function mismaEdicion() {
             const r = await fusionarDocumentos(db, g.docs.map((d) => d._id), { porEdicion: true });
             if (!r.ok) { st.fallos++; p2.nota(`   ⛔ «${g.docs[0].titulo}»: ${r.motivo}`); continue; }
             st.unidos++; st.retirados += r.retirados.length; st.versiones += r.versiones.length;
+            if (r.isbn) st.isbn++;
         } catch (e) { st.fallos++; p2.nota(`   ⛔ «${g.docs[0].titulo}»: ${e.message}`); }
     }
     const dur = p2.fin();
@@ -252,6 +276,7 @@ async function mismaEdicion() {
     console.log(`  grupos unidos                    : ${st.unidos}`);
     console.log(`  fichas retiradas                 : ${st.retirados}  (archivadas en biblioteca_fusionados; su id redirige; su ISBN, en isbns_alternativos)`);
     console.log(`  ficheros conservados como versión: ${st.versiones}`);
+    console.log(`  fichas con el ISBN de otra versión: ${st.isbn}  (el del nombre del fichero o el de su editorial)`);
     if (st.fallos) console.log(`  fallos                           : ${st.fallos}`);
     console.log(`  tiempo: ${dur} (total ${Math.round((Date.now() - t0) / 1000)} s)\n`);
 }

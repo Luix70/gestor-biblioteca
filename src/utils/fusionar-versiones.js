@@ -45,6 +45,9 @@ import { esMaterialDerivado } from './identificar-edicion.js';
 import { otroDocEnCarpeta } from './carpeta-en-uso.js';
 import { crearSeleccion, anadirDocs } from './selecciones.js';
 import { tituloEsElAutor } from './titulo-libro.js';
+import { isbnEstaEnNombre } from './isbn-nombre.js';
+import { editorialPorPrefijoISBN, claveEditorial } from './editorial-por-prefijo.js';
+import { formatosDeIsbnsDe } from './isbn-formato.js';
 
 /** ISBN comparable: SIEMPRE en 13 dígitos (un ISBN-10 y su ISBN-13 son el mismo libro). */
 export const isbnComparable = (v) => { const x = v ? validarISBN(v) : null; return x ? (isbn10a13(x) || x) : null; };
@@ -266,12 +269,81 @@ export function etiquetaTexto({ formato, paginas, tamano, principal = false, n =
 }
 
 /**
+ * MISMA EDICIÓN CON OTRO ISBN: ¿cuál de los ISBN se queda como el de la ficha?
+ *
+ * El principal se elige por trabajo humano, completitud y tamaño, NO por su ISBN. Orden (regla del usuario 25-dic:
+ * para un libro electrónico, el ISBN de la edición electrónica si existe; si no, el del papel, antes que ninguno):
+ *   1. el que los CRÉDITOS de alguna de las fichas llaman ebook («(ebk)», «(E-PDF)», «(Kindle)»…; isbn-formato.js);
+ *   2. el que va ESCRITO en el nombre de alguno de los ficheros (el registro de ese fichero). Medido 24-dic: «Read &
+ *      Think French», ficheros «0071702334RTF.*» = la 2.ª edición, pero el EPUB llevaba el ISBN de la 3.ª;
+ *   3. si el prefijo del ISBN del principal es, en la biblioteca, de OTRA editorial (el ISBN de otro libro: «The
+ *      Vikings» de Mentz con el de «Norse Mythology» de Oxford; «Apología & Flórida» de Gredos con el de la Loeb),
+ *      el único de los demás que no la contradice. Que el prefijo de otro «case» mejor no basta: los prefijos de
+ *      papel son los más vistos y el ebook perdía siempre (978-1-351 de Taylor & Francis → 978-1-138);
+ *   4. si nada decide, el del principal (los demás, a `isbns_alternativos`: no se pierde ninguno).
+ * Solo LEE. Devuelve { isbn, motivo } o null (= se queda el del principal).
+ */
+export async function isbnDeLaEdicion(db, docs, principal) {
+    // ISBN distintos del grupo (en 13 cifras: un ISBN-10 y su 13 son el mismo).
+    const candidatos = new Map();   // comparable → { isbn, doc }
+    for (const d of docs) {
+        const k = isbnComparable(d.isbn);
+        if (k && !candidatos.has(k)) candidatos.set(k, { isbn: d.isbn, doc: d });
+    }
+    if (candidatos.size < 2) return null;
+    const actual = isbnComparable(principal.isbn);
+
+    // 1) El del EBOOK según los créditos. Solo si es UNO (una editorial da a veces uno por formato electrónico: PDF,
+    //    EPUB y Kindle; entonces se queda el que ya hay, si es uno de ellos).
+    const formatos = formatosDeIsbnsDe(docs, isbnComparable);
+    const deEbook = [...candidatos.keys()].filter((k) => formatos.get(k) === 'ebook');
+    if (deEbook.includes(actual)) return null;
+    if (deEbook.length === 1) return { isbn: candidatos.get(deEbook[0]).isbn, motivo: 'es el de la edición electrónica según los créditos' };
+    if (deEbook.length > 1) return null;
+
+    // 2) Escrito en el nombre de algún fichero. Solo si es UNO (con dos en los nombres, no decide).
+    const enNombre = [...candidatos.entries()]
+        .filter(([, c]) => docs.some((d) => d.nombre_archivo && isbnEstaEnNombre(d.nombre_archivo, c.isbn)));
+    if (enNombre.length === 1) {
+        const [k, c] = enNombre[0];
+        return k === actual ? null : { isbn: c.isbn, motivo: 'es el que va escrito en el nombre del fichero' };
+    }
+    if (enNombre.length > 1) return null;
+
+    // 3) Prefijo de la editorial. La editorial de la ficha: la del principal, o la de cualquiera del grupo.
+    const idEditorial = principal.editorial || docs.find((d) => d.editorial)?.editorial;
+    if (!idEditorial) return null;
+    const ed = await db.collection('editoriales').findOne({ _id: idEditorial }, { projection: { nombre: 1 } }).catch(() => null);
+    const clave = ed?.nombre ? claveEditorial(ed.nombre) : null;
+    if (!clave) return null;
+    // Qué dice el prefijo de cada ISBN: 'casa' (su editorial dominante en la biblioteca es la de la ficha),
+    // 'contradice' (es OTRA: Oxford para un libro autoeditado) o 'nada' (sin mayoría clara). Sin contar el propio
+    // documento: su editorial es justo lo que se está comprobando.
+    const veredicto = async (c) => {
+        const dom = await editorialPorPrefijoISBN(db, c.isbn, { excluirId: c.doc._id }).catch(() => null);
+        return !dom ? 'nada' : dom.clave === clave ? 'casa' : 'contradice';
+    };
+    // El del principal primero: si su prefijo ya es el de la editorial, se queda (y no hace falta mirar los demás).
+    const vActual = candidatos.has(actual) ? await veredicto(candidatos.get(actual)) : 'nada';
+    if (vActual === 'casa') return null;
+    const otros = [];
+    for (const [k, c] of candidatos) if (k !== actual) otros.push({ c, v: await veredicto(c) });
+    // 3) Solo si el del principal es de OTRA editorial y uno solo de los demás no la contradice.
+    const noContradicen = otros.filter((o) => o.v !== 'contradice');
+    if (vActual === 'contradice' && noContradicen.length === 1) {
+        return { isbn: noContradicen[0].c.isbn, motivo: `el prefijo del ISBN que tenía es de otra editorial, no de «${ed.nombre}»` };
+    }
+    return null;
+}
+
+/**
  * Fusiona los documentos `ids` en uno. Devuelve { ok, principal, retirados, versiones, motivo? }.
  *   · `aplicar=false`  → solo dice qué haría.
  *   · `principalId`    → fuerza cuál queda (la ingesta: siempre el que ya estaba catalogado).
  *   · `porEdicion`     → no comparten ISBN: son la MISMA EDICIÓN con otro ISBN (el del ebook y el impreso, el del
- *                        EPUB y el del PDF; utils/misma-edicion.js). Solo cambia el texto de la alerta: los ISBN de
- *                        los retirados se conservan siempre (abajo).
+ *                        EPUB y el del PDF; utils/misma-edicion.js). Cambia el texto de la alerta y el ISBN que
+ *                        queda en la ficha lo decide `isbnDeLaEdicion` (no el principal): a menudo UNA de las fichas
+ *                        trae el ISBN de otro libro o de otra edición.
  *
  * ISBN de los retirados que no son el de la ficha que queda: NO se pierden. Van a `isbns_alternativos` (rol «otro»,
  * fuente «version», etiqueta = su formato) —la búsqueda por ISBN ya mira ahí— y a la entrada de su versión.
@@ -299,6 +371,9 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
     const principal = forzado || orden[0];
     const otros = orden.filter((d) => d !== principal);
     const resumen = { ok: true, principal: { id: String(principal._id), titulo: principal.titulo }, retirados: otros.map((d) => String(d._id)), versiones: [] };
+    // Misma edición con otro ISBN: el ISBN de la ficha, decidido aparte (ver isbnDeLaEdicion).
+    const cambioIsbn = porEdicion ? await isbnDeLaEdicion(db, docs, principal) : null;
+    if (cambioIsbn) resumen.isbn = cambioIsbn;
     if (!aplicar) return resumen;
 
     const carpetaP = carpetaDeDoc(principal);
@@ -306,6 +381,9 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
     await fs.mkdir(carpetaP, { recursive: true });
 
     const set = {};
+    if (cambioIsbn) set.isbn = cambioIsbn.isbn;
+    // El ISBN que tendrá la ficha (el elegido, el del principal o el primero que se herede).
+    const isbnFicha = () => isbnComparable(set.isbn || principal.isbn);
     const union = { palabras_clave: new Set(principal.palabras_clave || []) };
     let contribuciones = [...(principal.contribuciones || [])];
     const autores = [...(principal.autores || [])];
@@ -315,6 +393,10 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
     const versiones = [...(principal.versiones || [])];
     // ISBN alternativos: los del principal + los de cada retirado (los suyos alternativos y el suyo propio).
     const isbnsAlt = [...(principal.isbns_alternativos || [])];
+    // Si el ISBN de la ficha cambia, el que tenía el principal pasa también a los alternativos.
+    if (cambioIsbn && principal.isbn) {
+        isbnsAlt.push({ isbn: principal.isbn, rol: 'otro', fuente: 'version', etiqueta: String(formatoDe(principal.nombre_archivo) || (principal.formatos || [])[0] || '').toUpperCase().slice(0, 40) || undefined });
+    }
     // Selector de textos del visor (`textos[]`): el principal primero y cada versión después, para poder abrirlas
     // desde la ficha.
     const textos = [...(principal.textos || [])];
@@ -396,7 +478,7 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
                 // Su título solo si es otro (una edición con subtítulo distinto): el resto ya está en la ficha.
                 if (o.titulo && o.titulo !== principal.titulo) version.titulo = o.titulo;
                 // Su ISBN, si no es el de la ficha (misma edición con otro ISBN: el del ebook frente al impreso).
-                if (o.isbn && isbnComparable(o.isbn) !== isbnComparable(principal.isbn || set.isbn)) version.isbn = o.isbn;
+                if (o.isbn && isbnComparable(o.isbn) !== isbnFicha()) version.isbn = o.isbn;
                 for (const k of Object.keys(version)) if (version[k] == null) delete version[k];
                 versiones.push(version);
                 if (hashO) hashesYa.add(hashO);
@@ -470,7 +552,7 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
     if (cdusAlternativas.length) set.cdus_alternativas = cdusAlternativas;
     // ISBN alternativos sin repetir y sin el de la ficha (en 13 cifras: un ISBN-10 y su 13 son el mismo).
     {
-        const vistos = new Set([isbnComparable(principal.isbn || set.isbn)].filter(Boolean));
+        const vistos = new Set([isbnFicha()].filter(Boolean));
         const limpios = [];
         for (const a of isbnsAlt) {
             const k = isbnComparable(a.isbn);
@@ -487,6 +569,7 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
     if (textos.length > 1) set.textos = textos;
     set.fecha_actualizacion = new Date();
     if (otros.some((o) => o.estado_verificacion === 'completado') && principal.estado_verificacion !== 'completado') set.estado_verificacion = 'completado';
+    if (cambioIsbn) alertas.push(`ISBN de la ficha: ${cambioIsbn.isbn} (antes ${principal.isbn}), porque ${cambioIsbn.motivo}; el otro se conserva en los ISBN alternativos.`);
     const update = {
         $set: set,
         $push: { alertas_agente: { $each: [`Fusionadas ${otros.length} versión(es) del mismo libro (${porEdicion ? 'misma edición con otro ISBN: misma editorial, año y autores' : 'mismo ISBN'}): ${otros.map((o) => o._id).join(', ')}. Sus ficheros se conservan como versiones; sus fichas, en ${COLECCION_FUSIONADOS}.`, ...alertas] } },
