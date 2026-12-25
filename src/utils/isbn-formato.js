@@ -87,10 +87,12 @@ export function subformatoDeFichero(nombreOFormato) {
 // Señales de la página de CRÉDITOS (copyright): un ISBN se toma por «de los créditos» solo cerca de una de ellas.
 const RE_SENAL_CREDITOS = /©|\(c\)\s*(?:19|20)\d\d|copyright|all rights reserved|(?:todos los )?derechos reservados|reservados todos|dep[oó]sito legal|printed in|impreso en|first published|primera edici[oó]n|published by|publicado por|cataloging|catalogaci[oó]n|library of congress|british library|edition published|edici[oó]n:/gi;
 // …y NO tras una lista de OTROS libros («Also available», «Other titles in this series»).
-const RE_OTROS_LIBROS = /also (?:available|by|in this series|published)|other (?:titles|books)|otros t[ií]tulos|del mismo autor|de la misma colecci[oó]n|in the same series|available from|forthcoming|de pr[oó]xima aparici[oó]n/gi;
+const RE_OTROS_LIBROS = /also (?:available|by|in this series|published|of interest)|other (?:titles|books|volumes)|(?:titles|books) in (?:the|this) series|(?:of )?related (?:interest|titles)|recent titles|otros t[ií]tulos|del mismo autor|de la misma colecci[oó]n|in the same series|available from|forthcoming|de pr[oó]xima aparici[oó]n/gi;
 const VENTANA_CREDITOS = 1500;
+const MAX_CREDITOS = 6;   // más ISBN que esto junto a los créditos = una lista de otros títulos
 // Etiqueta que va DETRÁS del número sin paréntesis: «ISBN 978-0-19-… hbk», «ISBN 978-… (ebook)».
 const RE_SUFIJO = /^[ \t]*(?:\(([^)]{1,40})\)|[-–:,]?[ \t]*(e-?book|ebk|e-?pub|u?pdf|e-?pdf|mobi|kindle|print|paperback|hardback|hardcover|cloth|pbk|hbk|electronic|digital|online|papel|impreso|r[uú]stica)\b\.?(?![ \t]*(?:edition|edici[oó]n|isbn|version|versi[oó]n|format|formato)\b|[ \t]*:))/i;
+const RE_ETIQUETA_DETRAS = /^[ \t]*((?:[a-z][\w.\-]*[ \t]+){1,4}?)ISBN(?=[ \t]+(?:e-?)?ISBN\b)/i;
 const RE_NUMERO = /((?:97[89][-\s]?)?(?:[0-9][-\s.]?){9}[0-9Xx])(?![0-9])/y;   // «0 14 30.3603 3» (Penguin)
 const RE_GUIONES_CRED = /[‐-―−]/g;
 
@@ -127,6 +129,10 @@ export function isbnsDeCreditos(texto, validar = validarISBN) {
         let finNumero = n.index + n[0].length;
         const suf = t.slice(finNumero, finNumero + 50).match(RE_SUFIJO);
         if (suf) finNumero += suf[0].length;
+        // Etiqueta DETRÁS que acaba en «ISBN» justo antes de otro «ISBN» (Taylor & Francis: «ISBN 0-203-40535-8 Master
+        // e-book ISBN ISBN 0-203-71359-1 (Adobe eReader Format)»): es de ESTE número, no prefijo del siguiente.
+        const doble = suf ? null : t.slice(finNumero, finNumero + 50).match(RE_ETIQUETA_DETRAS);
+        if (doble) finNumero += doble[0].length;
         // Prefijo en la misma línea, desde lo último consumido: «eBook ISBN», «Print ISBN», «ISBN papel». Se corta en el
         // último separador («|», «—», «;», «)», «. »): lo de antes es de otra cosa («…references and index.»).
         const desde = Math.max(fin, t.lastIndexOf('\n', pos) + 1, pos - 30);
@@ -135,7 +141,7 @@ export function isbnsDeCreditos(texto, validar = validarISBN) {
         const prefijo = t.slice(desde, pos).split(/[|;—–)]|\.\s/).pop().replace(/^.*\d/s, '');
         fin = finNumero;
         if (!isbn) continue;
-        const etiqueta = [m[1] ? 'e-ISBN' : '', prefijo, entre?.[1], entre?.[2], suf?.[1], suf?.[2]]
+        const etiqueta = [m[1] ? 'e-ISBN' : '', prefijo, entre?.[1], entre?.[2], suf?.[1], suf?.[2], doble?.[1]]
             .map((x) => String(x || '').trim()).filter(Boolean).join(' ').slice(0, 60);
         // El mismo ISBN puede salir varias veces con etiquetas distintas (Oxbow: «(digital)» y luego «(epub)»): se
         // juntan todas.
@@ -148,15 +154,21 @@ export function isbnsDeCreditos(texto, validar = validarISBN) {
             out.push(e);
         }
     }
-    return out.map(({ isbn, partes }) => {
+    const entradas = out.map(({ isbn, partes }) => {
         const etiqueta = partes.join(' | ').slice(0, 80) || null;
         const tomo = RE_TOMO_O_SET.test(etiqueta || '');
         const porParte = partes.map((x) => (/^e-ISBN/.test(x) ? 'ebook' : formatoDeIsbn({ etiqueta: x }))).filter(Boolean);
         // Unas partes dicen ebook y otras papel: no se sabe. Si alguna lo dice y ninguna lo contradice, eso.
         const formato = tomo ? null : new Set(porParte).size === 1 ? porParte[0] : null;
         const sub = formato === 'ebook' ? (partes.map(subformatoDeEtiqueta).find(Boolean) || null) : null;
-        return { isbn, etiqueta, formato, sub, tomo };
+        return { isbn, etiqueta, formato, sub, tomo, ajeno: partes.length > 0 && partes.every((x) => x.includes('•')) };
     });
+    // Una LISTA de otros títulos junto a los créditos (Oxbow: «Deer and People • ISBN 978-…», una docena) no es de
+    // este libro: con más de MAX_CREDITOS ISBN solo se quedan los que dicen su formato (papel / electrónico), y nunca
+    // los que solo llevan «•» (separador de catálogo).
+    const propias = entradas.filter((e) => !e.ajeno);
+    const lista = propias.length > MAX_CREDITOS ? propias.filter((e) => e.formato || e.tomo) : propias;
+    return lista.map(({ ajeno, ...e }) => e);
 }
 
 /**
@@ -166,8 +178,8 @@ export function isbnsDeCreditos(texto, validar = validarISBN) {
  *      MOBI/AZW);
  *   2. el de la edición electrónica sin más («(ebook)», «eISBN»);
  *   3. si el actual está en los créditos, se queda (es de este libro);
- *   4. otro electrónico (el del EPUB para un PDF que no tiene uno propio) y, si no hay, el primero del papel: antes
- *      que uno que los créditos no mencionan (el del nombre, el de una autoridad).
+ *   4. SOLO si no hay ISBN actual: otro electrónico (el del EPUB para un PDF que no tiene uno propio) y, si no hay,
+ *      el primero del papel (un escaneo de un libro impreso), antes que dejarlo sin ISBN.
  * Con algún ISBN de TOMO o del conjunto en los créditos, nada (lo decide la lógica de tomos: isbn-archivo·isbnSegunRol).
  * @param comparable función ISBN → clave comparable (10 y 13 iguales; por defecto la de identificadores)
  * @returns {{ isbn, motivo }|null}
@@ -192,6 +204,11 @@ export function elegirIsbnDeCreditos(creditos, sub, actual, comparable = compara
         if (r !== undefined) return r;
     }
     if (lista.some(esActual)) return null;
+    // Lo que sigue (el electrónico de OTRO formato, el del papel) solo rellena un ISBN que falta: si la ficha ya lleva
+    // uno que los créditos no mencionan, puede ser el electrónico de este fichero que los créditos no imprimen
+    // (Harvard: «The Library of Congress has cataloged the printed edition as follows: … ISBN … (alk. paper)», y el
+    // ISBN del PDF solo en el nombre). Usuario: el del papel, «antes que dejarlo sin isbn».
+    if (kActual) return null;
     const otroElectronico = lista.find((c) => c.formato === 'ebook');
     if (otroElectronico) return { isbn: otroElectronico.isbn, motivo: 'es el de la edición electrónica según su página de créditos (de otro formato: este no tiene uno propio)' };
     return { isbn: lista[0].isbn, motivo: 'es el de su página de créditos (no lista uno electrónico)' };

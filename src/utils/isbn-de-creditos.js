@@ -45,7 +45,7 @@ export function esCandidatoCreditos(doc) {
 
 /**
  * Lee la página de créditos del fichero de `doc` y decide. Solo LEE.
- * @returns {Promise<{ clase: 'cambiar'|'igual'|'sin-creditos'|'sin-fichero', isbn?, motivo?, revisar?, creditos? }>}
+ * @returns {Promise<{ clase: 'cambiar'|'igual'|'se-queda'|'sin-creditos'|'sin-fichero', isbn?, motivo?, revisar?, creditos? }>}
  */
 export async function decidirIsbnDeCreditos(doc) {
     const abs = await archivoOriginal(carpetaDeDoc(doc), doc.nombre_archivo).catch(() => null);
@@ -56,10 +56,15 @@ export async function decidirIsbnDeCreditos(doc) {
     // El ISBN que lleva ESTE fichero: el de la ficha, o su isbn_fichero si la ficha unida lleva el de otra versión.
     const actual = doc.isbn_fichero || doc.isbn || null;
     const eleccion = elegirIsbnDeCreditos(creditos, sub, actual);
-    if (!eleccion) return { clase: 'igual', creditos };
-    // ¿Estaba el ISBN anterior en los créditos? Si no, lo que se dedujo de él puede ser de otro libro.
+    // ¿Está el ISBN actual en los créditos? Si no, lo que se dedujo de él puede ser de otro libro.
     const kActual = comparable(actual);
-    const revisar = !!kActual && !creditos.some((c) => comparable(c.isbn) === kActual);
+    const enCreditos = !!kActual && creditos.some((c) => comparable(c.isbn) === kActual);
+    if (!eleccion) {
+        // Se queda: o ya es el de sus créditos, o es uno que los créditos no imprimen y no listan un electrónico
+        // mejor (Harvard: solo catalogan la edición impresa; el ISBN del PDF está en el nombre).
+        return { clase: enCreditos ? 'igual' : 'se-queda', creditos: rolesDeCreditos(creditos) };
+    }
+    const revisar = !!kActual && !enCreditos;
     return { clase: 'cambiar', isbn: eleccion.isbn, motivo: eleccion.motivo, revisar, creditos: rolesDeCreditos(creditos) };
 }
 

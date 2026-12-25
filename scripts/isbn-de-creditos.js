@@ -61,7 +61,10 @@ async function principal() {
     const alcance = ID ? `id ${ID}` : TODOS ? 'todos' : CON_CREDITOS ? 'con-creditos' : 'ebook-distinto';
     console.log(`\n${EJECUTAR ? '⚙️  EJECUCIÓN' : '🔍 DIAGNÓSTICO (en seco: no se escribe nada)'} · ISBN de la página de créditos · alcance: ${alcance}\n`);
 
-    const guion = abrirGuion('isbn-de-creditos', { parametros: { alcance, limite: LIMITE === Infinity ? null : LIMITE } });
+    const guion = abrirGuion('isbn-de-creditos', {
+        // «reglas»: sube cuando cambia lo que se decide, para que un guion de un seco anterior no se aplique (25-dic: v2).
+        parametros: { alcance, limite: LIMITE === Infinity ? null : LIMITE, reglas: 2 },
+    });
     let plan = EJECUTAR ? await guion.leer() : null;
 
     if (!plan) {
@@ -72,7 +75,7 @@ async function principal() {
             .filter((d) => ID || TODOS || (CON_CREDITOS ? conCreditos(d) : conEbookDistinto(d)))
             .slice(0, LIMITE);
         console.log(`   candidatos: ${docs.length}`);
-        const clases = { cambiar: 0, igual: 0, 'sin-creditos': 0, 'sin-fichero': 0 };
+        const clases = { cambiar: 0, igual: 0, 'se-queda': 0, 'sin-creditos': 0, 'sin-fichero': 0 };
         const motivos = {};
         const acciones = [];
         const p = progreso(docs.length, 'Leyendo páginas de créditos');
@@ -93,6 +96,7 @@ async function principal() {
         plan = { acciones, resumen: { clases, motivos } };
         console.log(`\n   cambian de ISBN                 : ${clases.cambiar}`);
         console.log(`   ya llevan el de sus créditos    : ${clases.igual}`);
+        console.log(`   se quedan con uno que no listan : ${clases['se-queda']}  (los créditos no dan un electrónico mejor)`);
         console.log(`   sin página de créditos legible  : ${clases['sin-creditos']}`);
         console.log(`   sin fichero en disco            : ${clases['sin-fichero']}`);
         console.log('   por qué:');

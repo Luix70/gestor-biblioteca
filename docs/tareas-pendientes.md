@@ -21,6 +21,9 @@
 Un EPUB/PDF toma el ISBN electrónico que sus CRÉDITOS dan para su formato (si no, el electrónico genérico; si no hay
 ninguno, el del papel). Ingesta arreglada (lector-pdf, EPUB del orquestador, Extraer ISBN). Muestra de 40 desde el PC:
 35 cambian. Hacerlo ANTES de ejecutar la 0.485 (más fichas acaban compartiendo ISBN y se unen).
+Seco del NAS 25-dic (reglas v1): 4.501 cambian / 1.222 ya bien / 1.783 sin créditos, en 3 h 19 min. Revisado: tres
+fallos corregidos (Harvard pasaba al ISBN del papel, la lista de otros títulos de Oxbow, etiqueta detrás en Routledge)
+→ reglas v2; el guion v1 ya no se aplica. **Repetir el seco** tras desplegar.
 - [ ] Desplegar
 - [ ] Copia de la base
 - [ ] `sudo docker exec -t gestor-biblioteca node scripts/isbn-de-creditos.js` → revisar ejemplos → con OK `sudo docker exec -t gestor-biblioteca node scripts/isbn-de-creditos.js --ejecutar`

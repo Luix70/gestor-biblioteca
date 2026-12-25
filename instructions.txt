@@ -1863,6 +1863,11 @@ de ficheros clasificado por CDU.
         de copyright y nunca en «Also available / Other titles»). El fichero toma el ISBN electrónico de SU formato
         (un EPUB el «(epub)», un PDF el «(pdf)»); si no lo hay, el electrónico genérico («eBook ISBN»); si los
         créditos no listan ninguno electrónico (un escaneo de un libro de papel), el del papel — nunca sin ISBN.
+        Pero si la ficha YA lleva un ISBN que los créditos no mencionan, solo lo sustituye un electrónico de su
+        formato o uno genérico; el de otro formato o el del papel solo rellenan un ISBN que falta (Harvard: «The
+        Library of Congress has cataloged the printed edition» lista solo el de papel y el del PDF está en el nombre).
+        Una lista de otros títulos junto a los créditos (más de 6 ISBN: Oxbow) no cuenta, salvo los que dicen su
+        formato; y la etiqueta que va DETRÁS del número («ISBN 0-203-40535-8 Master e-book ISBN ISBN …») es suya.
         Pasa por delante del ISBN del OPF y del nombre del fichero. Si los créditos llevan tomos o ISBN del set no
         se elige nada (lo decide la regla de tomos). Todos los ISBN etiquetados van a `isbns_alternativos`
         (fuente `cip`, rol ebook u otro). Los MOBI/AZW no se tocan: no tienen página de créditos legible (solo EXTH).
@@ -1871,7 +1876,8 @@ de ficheros clasificado por CDU.
         `--ejecutar`. El ISBN anterior se conserva en los alternativos (fuente `cip` si estaba en los créditos;
         `anterior` si no — esas van además a la selección «ISBN de los créditos por revisar», porque pudo ponerse a
         mano). Medido en 40 fichas desde el PC: 35 cambian (34 al del ebook), 1 ya estaba bien, 4 sin créditos
-        legibles. Tras ejecutarlo, conviene repetir el seco de `--misma-edicion`: más fichas comparten ISBN.
+        legibles. Primer seco del NAS (25-dic, reglas v1, 7.506 candidatas): 4.501 cambiaban, 1.222 ya bien, 1.783 sin
+        créditos legibles — revisado, de ahí las reglas v2 de arriba («se quedan con uno que no listan»). Tras ejecutarlo, conviene repetir el seco de `--misma-edicion`: más fichas comparten ISBN.
       · CADA VERSIÓN CON SU ISBN; EL DE LA FICHA ES INTERCAMBIABLE (25-dic, usuario: «cada versión tendrá su enlace
         identificada con el isbn de sus créditos. El isbn principal del documento podrá ser intercambiable»):
         `versiones[].isbn` lleva siempre el ISBN de ese fichero, y si la ficha unida toma el ISBN de otra versión,
