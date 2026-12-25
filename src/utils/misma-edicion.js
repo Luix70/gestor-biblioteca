@@ -214,6 +214,22 @@ export function esObraClasica(familia, datos) {
 }
 
 /**
+ * Dos PDF de la MISMA edición que no son dos tomos: el ESCANEO del libro impreso y su PDF electrónico (usuario 25-dic:
+ * «se deben fusionar en un solo documento la edición en PDF escaneada de un libro y su versión electrónica»). No hay
+ * campo que marque un escaneo, así que se mide: el mismo número de páginas (±15 %) y uno con 3+ veces más bytes por
+ * página (imágenes frente a texto). Los tomos de una obra —el caso por el que existe el freno de mismo formato—
+ * nacen digitales los dos y pesan por página lo mismo. Sin los tamaños (en el PC, o sin fichero), no se sabe → false.
+ */
+function escaneoYSuElectronico(docs, formatos, tamanos) {
+    if (!tamanos || docs.length !== 2 || formatos[0] !== 'pdf' || formatos[1] !== 'pdf') return false;
+    const [a, b] = docs.map((d) => ({ pag: Number(d.paginas) || 0, bytes: tamanos.get(String(d._id)) || 0 }));
+    if (!a.pag || !b.pag || !a.bytes || !b.bytes) return false;
+    if (Math.abs(a.pag - b.pag) > 0.15 * Math.max(a.pag, b.pag)) return false;
+    const [poco, mucho] = [a.bytes / a.pag, b.bytes / b.pag].sort((x, y) => x - y);
+    return mucho >= 3 * poco;
+}
+
+/**
  * ¿Es este grupo la MISMA EDICIÓN? `datos` = datosDeEdicion; `clasico` = la obra tiene muchas ediciones.
  * @returns {{ clase: 'seguro'|'revisar'|'otra-edicion', motivo: string }}
  *   · 'otra-edicion': no son la misma edición (o no se sabe y la regla del usuario dice separarlas) — no se apuntan.
@@ -263,7 +279,7 @@ export function clasificarMismaEdicion(docs, datos, { clasico = false, tamanos =
     const formatos = docs.map(formatoDeDoc);
     const ids = new Set(docs.map(idEpl));
     const mismoEpl = ids.size === 1 && [...ids][0] !== null;
-    if (new Set(formatos).size < formatos.length && !mismoEpl) {
+    if (new Set(formatos).size < formatos.length && !mismoEpl && !escaneoYSuElectronico(docs, formatos, tamanos)) {
         return { clase: 'revisar', motivo: 'mismo formato con distinto ISBN (¿otro tomo u otra edición?)' };
     }
     if (conSubtitulo && !mismaTirada) return { clase: 'revisar', motivo: 'una lleva subtítulo y la otra no (¿la misma edición?)' };

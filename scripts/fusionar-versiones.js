@@ -192,9 +192,11 @@ async function mismaEdicion() {
     const p1 = progreso(grupos.length, 'Clasificando');
     for (const g of grupos) {
         p1.paso(String(g.docs[0].titulo || ''));
-        // Primero sin mirar el disco; solo lo que saldría seguro se comprueba con los ficheros (stat).
+        // Primero sin mirar el disco; solo lo que saldría seguro se comprueba con los ficheros (stat) — y los pares de
+        // PDF, que pueden ser el escaneo y su PDF electrónico (eso se ve en los bytes por página).
         let c = clasificarMismaEdicion(g.docs, datos, { clasico: g.clasico });
-        if (c.clase === 'seguro') c = clasificarMismaEdicion(g.docs, datos, { clasico: g.clasico, tamanos: await tamanosDe(g.docs) });
+        const parDePdf = c.clase === 'revisar' && /mismo formato/.test(c.motivo) && g.docs.length === 2;
+        if (c.clase === 'seguro' || parDePdf) c = clasificarMismaEdicion(g.docs, datos, { clasico: g.clasico, tamanos: await tamanosDe(g.docs) });
         const clase = c.clase === 'revisar' && g.clasico && /clásico/.test(c.motivo) ? 'clasico' : c.clase;
         clases[clase].push({ ...g, motivo: c.motivo });
         const k = `${clase}: ${c.motivo.replace(/\(.*\)/, '').trim()}`;

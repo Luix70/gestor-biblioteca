@@ -9,6 +9,7 @@ import { extraerISBNsConRol, parsearVolumen } from './multivolumen.js';
 import { parsearBloqueCatalogacion, cduImpresa } from './cip.js';
 import { timeoutPoppler } from './timeout-poppler.js';
 import { arxivDeTexto, arxivDeTitulo, arxivDeNombre } from './arxiv-id.js';
+import { isbnsDeCreditos, elegirIsbnDeCreditos, rolesDeCreditos } from './isbn-formato.js';
 
 const execFileP = promisify(execFile);
 
@@ -315,6 +316,28 @@ export async function extraerMetadatosPdf(rutaArchivo) {
         const delConjunto = new Set(isbnsRol.filter((r) => r.rol === 'obra').flatMap((r) => variantesISBN(r.isbn)));
         const delCuerpo = datos.isbn_candidatos.filter((c) => !delConjunto.has(c));
         datos.isbn = datos.isbn_propio || delCuerpo.find(c => c.length === 13) || delCuerpo[0] || null;
+
+        // LA PÁGINA DE CRÉDITOS MANDA (usuario, 25-dic): el ISBN impreso en los créditos de ESTE fichero prevalece
+        // sobre el del nombre y el de los metadatos, y de los que lista, el de la edición electrónica en PDF (o la
+        // electrónica sin más); si solo lista los del papel, uno de ellos antes que uno que no menciona
+        // (utils/isbn-formato.js). Solo el FRENTE del libro: al final suelen anunciarse otros títulos.
+        const creditos = isbnsDeCreditos(datos.texto_frente || '');
+        if (creditos.length) {
+            const nuevos = rolesDeCreditos(creditos).filter((r) => !isbnsRol.some((x) => x.isbn === r.isbn));
+            if (nuevos.length) datos.isbns_rol = [...isbnsRol, ...nuevos];
+            const eleccion = elegirIsbnDeCreditos(creditos, 'pdf', datos.isbn);
+            if (eleccion && !delConjunto.has(eleccion.isbn)) {
+                const antes = datos.isbn;
+                datos.isbn = eleccion.isbn;
+                datos.isbn_propio = eleccion.isbn;
+                datos.isbn_creditos = eleccion.isbn;   // interno: isbn-archivo lo antepone al del nombre
+                for (const v of variantesISBN(eleccion.isbn)) if (!datos.isbn_candidatos.includes(v)) datos.isbn_candidatos.push(v);
+                datos.alertas_agente = [...(datos.alertas_agente || []),
+                    `ISBN ${eleccion.isbn} ${antes ? `(en vez de ${antes}) ` : ''}porque ${eleccion.motivo}.`];
+            } else if (!eleccion && datos.isbn) {
+                datos.isbn_creditos = datos.isbn;   // el que ya tenía está en los créditos
+            }
+        }
 
         // DOI (pivote del artículo): del cuerpo + del info-dict (Subject/Keywords/Title) + del nombre. Se guarda
         // tal cual; más adelante resuelve la metadata por Crossref y ayuda a clasificar 'articulo'. No fuerza tipo.

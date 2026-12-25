@@ -32,6 +32,7 @@ import { isbnDeOtroLibro } from './utils/isbn-ajeno.js';
 import { mismoTituloLibro } from './utils/titulo-libro.js';
 import { identificarPorContenido } from './utils/titulo-por-contenido.js'; // título impreso + Fichero, antes de Cuarentena
 import { isbnDelNombreFichero, isbnEstaEnNombre, tituloDeNombreConIsbn } from './utils/isbn-nombre.js';
+import { isbnsDeCreditos, elegirIsbnDeCreditos, rolesDeCreditos } from './utils/isbn-formato.js';
 
 /**
  * PDF escaneado identificado por visión/OCR cuando el NOMBRE trae un ISBN: el ISBN del fichero manda (es su
@@ -405,6 +406,25 @@ export async function procesarRecurso(entrada) {
                 if (corroborado) {
                     datosBase.isbn = corroborado;
                     datosBase.alertas_agente = [...(datosBase.alertas_agente || []), `ISBN ${corroborado} leído en la página de créditos del EPUB y corroborado por título en el Fichero.`];
+                }
+            }
+        }
+        // LA PÁGINA DE CRÉDITOS MANDA (usuario, 25-dic), también sobre el ISBN del OPF (los metadatos los pone quien
+        // hizo el fichero; a veces el del papel, a veces el de otra edición): de los que lista, el de la edición
+        // electrónica en EPUB, o la electrónica sin más; si solo lista los del papel, uno de ellos antes que uno que
+        // no menciona (utils/isbn-formato.js). Las etiquetas se guardan para los ISBN alternativos.
+        if (textoCreditos) {
+            const creditos = isbnsDeCreditos(textoCreditos);
+            if (creditos.length) {
+                const roles = rolesDeCreditos(creditos).filter((r) => !(datosBase.isbns_rol || []).some((x) => validarISBN(x.isbn) === r.isbn));
+                if (roles.length) datosBase.isbns_rol = [...(datosBase.isbns_rol || []), ...roles];
+                const eleccion = elegirIsbnDeCreditos(creditos, 'epub', datosBase.isbn);
+                if (eleccion) {
+                    const antes = datosBase.isbn;
+                    datosBase.isbn = eleccion.isbn;
+                    datosBase.isbn_propio = eleccion.isbn;
+                    datosBase.alertas_agente = [...(datosBase.alertas_agente || []),
+                        `ISBN ${eleccion.isbn} ${antes ? `(en vez de ${antes}, el de los metadatos) ` : ''}porque ${eleccion.motivo}.`];
                 }
             }
         }

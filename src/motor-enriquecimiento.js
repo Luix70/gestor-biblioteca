@@ -633,7 +633,7 @@ export async function enriquecerMetadatos(datosBase, contexto = {}) {
     // OJO: _portadas_remotas lo necesita el orquestador y lo elimina él después.
     // isbn_candidatos / issn_candidatos SE PERSISTEN (todos los identificadores vistos, para búsquedas más
     // refinadas). El resto son de proceso y no se guardan.
-    const CAMPOS_INTERNOS = ['cdu_impresa', 'cubierta_base64', 'imagen_adicional', 'sinopsis_nativa', 'texto_legible', '_error', 'isbn_propio', 'esFechada', 'isbns_rol', 'cip', 'comic_serie', 'muestra_paginas', '_isbnBloqueado', '_cipTitulo', '_cipAutor', '_cipSub', 'arxiv_id', 'arxiv_version'];
+    const CAMPOS_INTERNOS = ['cdu_impresa', 'cubierta_base64', 'imagen_adicional', 'sinopsis_nativa', 'texto_legible', '_error', 'isbn_propio', 'esFechada', 'isbns_rol', 'cip', 'comic_serie', 'muestra_paginas', '_isbnBloqueado', '_cipTitulo', '_cipAutor', '_cipSub', 'arxiv_id', 'arxiv_version', 'isbn_creditos'];
     for (const k of CAMPOS_INTERNOS) delete documento[k];
     // Un ISBN DESCARTADO (de otro libro: utils/isbn-ajeno.js) nunca se guarda, aunque alguna fuente lo devuelva.
     if (documento.isbn && (documento.isbns_descartados || []).some((x) => variantesISBN(x).includes(documento.isbn))) {

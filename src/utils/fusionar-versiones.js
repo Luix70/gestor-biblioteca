@@ -48,6 +48,7 @@ import { tituloEsElAutor } from './titulo-libro.js';
 import { isbnEstaEnNombre } from './isbn-nombre.js';
 import { editorialPorPrefijoISBN, claveEditorial } from './editorial-por-prefijo.js';
 import { formatosDeIsbnsDe } from './isbn-formato.js';
+import { consolidarPorIsbns } from './consolidar-isbns.js';
 
 /** ISBN comparable: SIEMPRE en 13 dígitos (un ISBN-10 y su ISBN-13 son el mismo libro). */
 export const isbnComparable = (v) => { const x = v ? validarISBN(v) : null; return x ? (isbn10a13(x) || x) : null; };
@@ -228,7 +229,7 @@ function puntosPrincipal(d, tamano) {
 // ── Fusionar ───────────────────────────────────────────────────────────────────────────────────────────
 
 // Campos que NO se heredan: identidad y ficheros del propio documento, estado interno de mantenimiento.
-const NO_HEREDAR = new Set(['_id', 'ruta_base', 'nombre_archivo', 'hash_contenido', 'hash_fecha', 'hash_mtime', 'hash_tamano',
+const NO_HEREDAR = new Set(['_id', 'ruta_base', 'nombre_archivo', 'isbn_fichero', 'hash_contenido', 'hash_fecha', 'hash_mtime', 'hash_tamano',
     'hashes_anteriores', 'imagenes', 'portada', 'fecha_ingreso', 'fecha_actualizacion', 'mantenimiento', 'mantenimiento_firma',
     'campanas', 'alertas_agente', 'versiones', 'sidecars_fecha', 'version_separada', 'ediciones_candidatas', 'ediciones_candidatas_fecha',
     'archivos_originales', 'audios', 'ruta_fija', 'estado_verificacion', 'formatos', 'recuperar_isbn_intentos',
@@ -381,7 +382,11 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
     await fs.mkdir(carpetaP, { recursive: true });
 
     const set = {};
-    if (cambioIsbn) set.isbn = cambioIsbn.isbn;
+    if (cambioIsbn) {
+        set.isbn = cambioIsbn.isbn;
+        // El fichero principal conserva SU ISBN (el de sus créditos): el de la ficha es intercambiable (usuario 25-dic).
+        if (principal.isbn && !principal.isbn_fichero) set.isbn_fichero = principal.isbn;
+    }
     // El ISBN que tendrá la ficha (el elegido, el del principal o el primero que se herede).
     const isbnFicha = () => isbnComparable(set.isbn || principal.isbn);
     const union = { palabras_clave: new Set(principal.palabras_clave || []) };
@@ -477,8 +482,11 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
                 if (st) Object.assign(version, { hash_mtime: st.mtimeMs });
                 // Su título solo si es otro (una edición con subtítulo distinto): el resto ya está en la ficha.
                 if (o.titulo && o.titulo !== principal.titulo) version.titulo = o.titulo;
-                // Su ISBN, si no es el de la ficha (misma edición con otro ISBN: el del ebook frente al impreso).
-                if (o.isbn && isbnComparable(o.isbn) !== isbnFicha()) version.isbn = o.isbn;
+                // Su ISBN, SIEMPRE (el de sus créditos): cada fichero queda identificado por el suyo aunque coincida con
+                // el de la ficha, que es intercambiable (usuario 25-dic: «cada versión tendrá su enlace identificada con el
+                // isbn de sus créditos»). Uno que ya traía su propio isbn_fichero (venía de otra unión) lo conserva.
+                const isbnVersion = o.isbn_fichero || o.isbn;
+                if (isbnVersion) version.isbn = isbnVersion;
                 for (const k of Object.keys(version)) if (version[k] == null) delete version[k];
                 versiones.push(version);
                 if (hashO) hashesYa.add(hashO);
@@ -585,6 +593,13 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
             resumen.cdu = `${principal.cdu || '∅'} → ${ganadora.cdu}`;
             act = await col.findOne({ _id: principal._id });
         }
+    }
+    // Con TODOS sus ISBN (el suyo, el de cada versión, los alternativos de sus créditos): los autores y colaboradores
+    // que la autoridad dé para cualquiera de ellos se AÑADEN; los huecos se rellenan; nada se quita (consolidar-isbns).
+    const cons = await consolidarPorIsbns(db, principal._id).catch(() => null);
+    if (cons && (cons.autores.length || cons.colaboradores.length || cons.huecos.length)) {
+        resumen.consolidado = cons;
+        act = await col.findOne({ _id: principal._id });
     }
     await regenerarSidecarsDoc(db, act, carpetaDeDoc(act)).catch(() => {});
     await indexarDoc(db, principal._id).catch(() => {});

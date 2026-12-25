@@ -17,6 +17,16 @@
 
 ## 1. Scripts por ejecutar
 
+### 0.484 El ISBN de la página de créditos manda (25-dic) — en el NAS (cambia ISBN, no mueve ficheros)
+Un EPUB/PDF toma el ISBN electrónico que sus CRÉDITOS dan para su formato (si no, el electrónico genérico; si no hay
+ninguno, el del papel). Ingesta arreglada (lector-pdf, EPUB del orquestador, Extraer ISBN). Muestra de 40 desde el PC:
+35 cambian. Hacerlo ANTES de ejecutar la 0.485 (más fichas acaban compartiendo ISBN y se unen).
+- [ ] Desplegar
+- [ ] Copia de la base
+- [ ] `sudo docker exec -t gestor-biblioteca node scripts/isbn-de-creditos.js` → revisar ejemplos → con OK `sudo docker exec -t gestor-biblioteca node scripts/isbn-de-creditos.js --ejecutar`
+- [ ] Panel: «ISBN de los créditos por revisar» (el ISBN anterior no estaba en los créditos: ¿puesto a mano?)
+- [ ] Después, repetir el seco de la 0.485
+
 ### 0.485 Misma edición con otro ISBN (24-dic) — en el NAS (mueve ficheros, retira fichas)
 El ebook y el impreso (o el EPUB y el MOBI) de UNA edición, con ISBN distintos, en dos fichas («The Family Medici»).
 Solo la misma edición: nunca otra editorial, año, traductor ni los clásicos con muchas ediciones. Ingesta arreglada

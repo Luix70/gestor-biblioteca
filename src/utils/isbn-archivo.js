@@ -21,9 +21,13 @@
  *   · EL NOMBRE Y EL CONTENIDO PUEDEN DISCREPAR. Un fichero «9780803296701.…Before_Jackie_Robinson….epub» traía
  *     dentro el ISBN de otro libro («Bambini sorriso di Dio») y se quedó con su título. Si los dos ISBN son de
  *     editoriales distintas, decide el Fichero por el título; sin respuesta, manda el del nombre.
+ *
+ * Y una regla del usuario (25-dic): LA PÁGINA DE CRÉDITOS MANDA. Un ISBN impreso en los créditos del propio fichero
+ * prevalece sobre el del nombre y el de los metadatos (OPF), y de los que lista, el de la edición electrónica de su
+ * formato; si solo lista los del papel, uno de ellos (utils/isbn-formato.js; `creditosDeArchivo` para el script).
  */
 import path from 'node:path';
-import { extraerMetadatosPdf, extraerISBNs } from './lector-pdf.js';
+import { extraerMetadatosPdf, extraerISBNs, textoRango } from './lector-pdf.js';
 import { extraerMetadatosEpub, isbnsEnTextoEpub, textoInicialEpub } from './lector-epub.js';
 import { leerMobi } from './lector-mobi.js';
 import { leerChm } from './lector-chm.js';
@@ -31,6 +35,23 @@ import { corroborarISBNporTitulo } from './buscador-local.js';
 import { parsearBloqueCatalogacion } from './cip.js';
 import { validarISBN, variantesISBN } from './identificadores.js';
 import { extraerISBNsConRol } from './multivolumen.js';
+import { isbnsDeCreditos, elegirIsbnDeCreditos, subformatoDeFichero } from './isbn-formato.js';
+
+// Páginas del FRENTE de un PDF donde se busca la página de créditos (las mismas que mira lector-pdf).
+const PAG_FRENTE = Number(process.env.PDF_PAGINAS_FRENTE || 15);
+
+/**
+ * Los ISBN de la PÁGINA DE CRÉDITOS de un fichero PDF o EPUB, con su etiqueta (isbn-formato·isbnsDeCreditos), o []
+ * (otro formato, sin texto, sin página de créditos reconocible). Solo lee; nunca lanza.
+ */
+export async function creditosDeArchivo(abs) {
+    try {
+        const tipo = tipoLibro(abs);
+        if (tipo === 'pdf') return isbnsDeCreditos(await textoRango(abs, 1, PAG_FRENTE));
+        if (tipo === 'epub') return isbnsDeCreditos(await textoInicialEpub(abs));
+    } catch { /* sin texto */ }
+    return [];
+}
 
 // Tipo por extensión — sin importar el orquestador (evita ciclos y peso; solo estos formatos dan un ISBN de
 // texto/metadatos barato). Devuelve null para djvu/cbz/… (no soportados aquí).
@@ -127,6 +148,9 @@ export async function isbnDesdeArchivo(abs, { nombre = '', tituloRef = '', volum
                     if (candidatos.length) isbn = await corroborarISBNporTitulo({ candidatos, titulo: ref }).catch(() => null);
                 }
             }
+            // La página de créditos manda (también sobre el OPF y el nombre).
+            const eleccion = elegirIsbnDeCreditos(isbnsDeCreditos(await textoInicialEpub(abs)), 'epub', isbn);
+            if (eleccion && !mismoISBN(eleccion.isbn, isbnObra)) isbn = eleccion.isbn;
             return { isbn: isbn || null, isbn_obra: isbnObra, titulo: m?.titulo || null, autores: m?.autores || [], editorial: m?.editorial || null };
         }
         if (tipo === 'mobi') {
@@ -152,7 +176,9 @@ export async function isbnDesdeArchivo(abs, { nombre = '', tituloRef = '', volum
         const ref = d?.titulo || tituloRef || base;
         const rol = isbnSegunRol(d?.isbns_rol || [], volumen ?? d?.volumen_numero ?? null);
         const esDeObra = (x) => mismoISBN(x, rol.deObra);
-        let isbn = isbnNombre && !esDeObra(isbnNombre) ? isbnNombre : null;          // 1) el del nombre
+        // 0) el de la PÁGINA DE CRÉDITOS (lector-pdf ya eligió el de la edición electrónica, si lo lista)
+        let isbn = d?.isbn_creditos && !esDeObra(d.isbn_creditos) ? validarISBN(d.isbn_creditos) : null;
+        if (!isbn) isbn = isbnNombre && !esDeObra(isbnNombre) ? isbnNombre : null;   // 1) el del nombre
         if (!isbn) isbn = rol.deVolumen;                                              // 2) el de SU tomo
         if (!isbn && !rol.hayVolumenes) {
             // 3) el propio (DOI o bloque CIP) que no sea el del conjunto

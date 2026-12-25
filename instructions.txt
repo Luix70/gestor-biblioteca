@@ -1856,6 +1856,37 @@ de ficheros clasificado por CDU.
         Gredos), el único de los demás que no la contradice. Que el prefijo de otro «case mejor» no basta: los de
         papel son los más vistos y el ebook perdía siempre. El seco lo cuenta («ISBN de la ficha distinto del de la
         principal») y la ficha unida lleva una alerta con el motivo; el ISBN anterior pasa a los alternativos.
+      · EL ISBN DE LA PÁGINA DE CRÉDITOS MANDA (25-dic, usuario: «un isbn extraído directamente de una página de
+        créditos debería prevalecer»; `utils/isbn-formato.js·isbnsDeCreditos` + `elegirIsbnDeCreditos`): al leer
+        un PDF o un EPUB, los ISBN de su página de créditos se leen CON SU ETIQUETA («Paperback Edition: ISBN …»,
+        «eBook ISBN …», «ISBN 978… (epub)», «e PDF», «Digital Edition», «(cloth)», «(pbk.)»; solo cerca de una señal
+        de copyright y nunca en «Also available / Other titles»). El fichero toma el ISBN electrónico de SU formato
+        (un EPUB el «(epub)», un PDF el «(pdf)»); si no lo hay, el electrónico genérico («eBook ISBN»); si los
+        créditos no listan ninguno electrónico (un escaneo de un libro de papel), el del papel — nunca sin ISBN.
+        Pasa por delante del ISBN del OPF y del nombre del fichero. Si los créditos llevan tomos o ISBN del set no
+        se elige nada (lo decide la regla de tomos). Todos los ISBN etiquetados van a `isbns_alternativos`
+        (fuente `cip`, rol ebook u otro). Los MOBI/AZW no se tocan: no tienen página de créditos legible (solo EXTH).
+        Atraso: `node scripts/isbn-de-creditos.js` (en seco; guion del seco; por defecto las fichas que ya tienen
+        guardado un ISBN de ebook distinto del suyo, ~7.800; `--con-creditos`, `--todos`, `--id`, `--limite`) →
+        `--ejecutar`. El ISBN anterior se conserva en los alternativos (fuente `cip` si estaba en los créditos;
+        `anterior` si no — esas van además a la selección «ISBN de los créditos por revisar», porque pudo ponerse a
+        mano). Medido en 40 fichas desde el PC: 35 cambian (34 al del ebook), 1 ya estaba bien, 4 sin créditos
+        legibles. Tras ejecutarlo, conviene repetir el seco de `--misma-edicion`: más fichas comparten ISBN.
+      · CADA VERSIÓN CON SU ISBN; EL DE LA FICHA ES INTERCAMBIABLE (25-dic, usuario: «cada versión tendrá su enlace
+        identificada con el isbn de sus créditos. El isbn principal del documento podrá ser intercambiable»):
+        `versiones[].isbn` lleva siempre el ISBN de ese fichero, y si la ficha unida toma el ISBN de otra versión,
+        el del fichero principal queda en `isbn_fichero`. «🗂️ Versiones» muestra el ISBN de cada fichero; al separar
+        una versión se lleva el suyo (y si era el de la ficha, la ficha recupera el de su fichero); al eliminar el
+        principal, la versión que asciende conserva el suyo.
+      · DATOS CONSOLIDADOS DE TODOS SUS ISBN (25-dic, `utils/consolidar-isbns.js·consolidarPorIsbns`): al unir
+        versiones se consulta el Fichero (y la BNE) con CADA ISBN de la ficha (el suyo, el de cada versión y los de
+        los créditos; nunca los de obra o tomo), y si un registro con el mismo título trae un autor o un colaborador
+        que la ficha no tiene, SE AÑADE — nunca se quita ni se sustituye nada —; los huecos (sinopsis, páginas…) se
+        rellenan. La ficha lleva una alerta «Datos consolidados con sus N ISBN».
+      · ESCANEO Y PDF ELECTRÓNICO DE LA MISMA EDICIÓN (25-dic): dos PDF con casi las mismas páginas (±15 %) y uno
+        con 3 veces o más bytes por página (el escaneo) no se frenan por ser «el mismo formato»: se unen si coincide
+        todo lo demás. Dos PDF sin esa diferencia siguen en «Ediciones por revisar» (¿otro tomo u otra edición?).
+        Ediciones distintas (1.ª y sucesivas) siguen siendo fichas distintas.
       · ISBN QUE LLEGA DESPUÉS DE LA INGESTA (22-dic): si un libro recibe o cambia su ISBN más tarde (campañas
         «Recuperar ISBN» y «Resolver ediciones», el Conformador, «🔎 Extraer ISBN», «¿Cuál es tu edición?», una
         edición a mano), la campaña «Versiones del mismo libro» (gratis, activa por defecto, cada 15 min) lo mira

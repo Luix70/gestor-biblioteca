@@ -64,7 +64,7 @@ function formatosTrasQuitar(formatos, quitados, quedan) {
  */
 export async function versionesDeDoc(db, id) {
     const doc = await db.collection('biblioteca').findOne({ _id: aId(id) },
-        { projection: { titulo: 1, ruta_base: 1, nombre_archivo: 1, paginas: 1, versiones: 1, cdu: 1, tipo_recurso: 1, isbn: 1 } });
+        { projection: { titulo: 1, ruta_base: 1, nombre_archivo: 1, paginas: 1, versiones: 1, cdu: 1, tipo_recurso: 1, isbn: 1, isbn_fichero: 1 } });
     if (!doc) return { ok: false, motivo: 'documento no encontrado' };
     const carpeta = carpetaDeDoc(doc);
 
@@ -97,11 +97,12 @@ export async function versionesDeDoc(db, id) {
         };
     };
     const ficheros = [];
-    if (doc.nombre_archivo) ficheros.push(await describir(doc.nombre_archivo, { principal: true, paginas: doc.paginas || null }));
+    // El ISBN de CADA fichero (el de sus créditos): el del principal es `isbn_fichero` si el de la ficha es otro.
+    if (doc.nombre_archivo) ficheros.push(await describir(doc.nombre_archivo, { principal: true, paginas: doc.paginas || null, isbn: doc.isbn_fichero || doc.isbn || null }));
     for (const v of doc.versiones || []) {
         if (!v?.nombre_archivo) continue;
         ficheros.push(await describir(v.nombre_archivo, {
-            principal: false, paginas: v.paginas || null, tamano: v.tamano || null, titulo: v.titulo || null,
+            principal: false, paginas: v.paginas || null, tamano: v.tamano || null, titulo: v.titulo || null, isbn: v.isbn || null,
             doc_origen: v.doc_origen ? String(v.doc_origen) : null, fecha_fusion: v.fecha_fusion || null,
             ficha: v.doc_origen ? archivadas.get(String(v.doc_origen)) || null : null,
         }));
@@ -142,6 +143,9 @@ export async function separarVersion(db, id, nombre) {
     if (!nueva) {
         nueva = { ...principal, _id: new ObjectId() };
         if (v.titulo) nueva.titulo = v.titulo;
+        // Su ISBN, el de sus créditos (el de la ficha unida podía ser el de otra versión).
+        if (v.isbn) nueva.isbn = v.isbn;
+        delete nueva.isbn_fichero;
         // Una copia NO hereda lo que es tuyo de la principal (valoración, lectura) ni su historial.
         for (const k of ['valoracion', 'hashes_anteriores', 'alertas_agente', 'fecha_actualizacion']) delete nueva[k];
     }
@@ -192,7 +196,14 @@ export async function separarVersion(db, id, nombre) {
         fecha_actualizacion: ahora,
     };
     const update = { $set: set, $push: { alertas_agente: `Versión «${v.nombre_archivo}» separada a su propia ficha (${nueva._id}).` } };
-    if (textos.length > 1) set.textos = textos; else update.$unset = { textos: '' };
+    const quitar = {};
+    if (textos.length > 1) set.textos = textos; else quitar.textos = '';
+    // Si el ISBN de la ficha era el de la versión que se va, vuelve el del fichero principal.
+    if (principal.isbn_fichero && v.isbn && String(v.isbn) === String(principal.isbn)) {
+        set.isbn = principal.isbn_fichero;
+        quitar.isbn_fichero = '';
+    }
+    if (Object.keys(quitar).length) update.$unset = quitar;
     await col.updateOne({ _id: principal._id }, update);
 
     // 5) Portada de la separada (de su propio fichero), sidecars de las dos e índice de búsqueda.
@@ -249,6 +260,9 @@ export async function eliminarFicherosDeDoc(db, id, nombres) {
         if (nuevoPrincipal.tamano) set.hash_tamano = nuevoPrincipal.tamano; else unset.hash_tamano = '';
         if (nuevoPrincipal.hash_mtime) set.hash_mtime = nuevoPrincipal.hash_mtime; else unset.hash_mtime = '';
         if (nuevoPrincipal.paginas) set.paginas = nuevoPrincipal.paginas; else unset.paginas = '';
+        // El ISBN del fichero que pasa a principal (el de sus créditos), si no es el de la ficha.
+        if (nuevoPrincipal.isbn && String(nuevoPrincipal.isbn) !== String(doc.isbn)) set.isbn_fichero = nuevoPrincipal.isbn;
+        else unset.isbn_fichero = '';
     }
     set.versiones = versiones;
     const quedan = todos.filter((n) => !fuera.has(n));

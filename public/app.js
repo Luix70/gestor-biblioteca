@@ -5167,7 +5167,8 @@ async function verVersiones(id, { eliminar = false } = {}) {
   const fich = r.ficheros || [];
   const rowSt = 'display:flex;gap:10px;align-items:flex-start;padding:9px 6px;border-top:1px solid var(--line)';
   const filas = fich.map((f, i) => {
-    const datos = [String(f.formato || '').toUpperCase(), f.paginas ? `${f.paginas} págs.` : '', f.tamano ? fmtBytes(f.tamano) : ''].filter(Boolean).join(' · ');
+    // El ISBN de CADA fichero (el de sus créditos): el de la ficha es intercambiable entre ellos.
+    const datos = [String(f.formato || '').toUpperCase(), f.isbn ? `ISBN ${f.isbn}` : '', f.paginas ? `${f.paginas} págs.` : '', f.tamano ? fmtBytes(f.tamano) : ''].filter(Boolean).join(' · ');
     // Lo que decía la ficha de esta versión antes de unirse: sirve para ver si en realidad es OTRA edición.
     const antes = f.ficha
       ? [f.ficha.titulo && f.ficha.titulo !== r.titulo ? `«${f.ficha.titulo}»` : '', f.ficha.editorial, f.ficha.año, f.ficha.idioma].filter(Boolean).join(' · ')
