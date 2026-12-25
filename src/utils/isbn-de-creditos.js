@@ -74,7 +74,9 @@ export async function decidirIsbnDeCreditos(doc) {
  */
 export async function aplicarIsbnDeCreditos(db, doc, decision) {
     const col = db.collection('biblioteca');
-    const nuevo = validarISBN(decision.isbn);
+    // De 13 cifras también lo que ya decidió un seco anterior con el ISBN tal cual lo imprimían los créditos (de 10).
+    const valido = validarISBN(decision.isbn);
+    const nuevo = valido ? (isbn10a13(valido) || valido) : null;
     if (!nuevo) return { ok: false, motivo: 'ISBN no válido' };
     // ¿Es el ISBN de la ficha o solo el de su fichero principal (una ficha unida que lleva el de otra versión)?
     const delFichero = !!doc.isbn_fichero && comparable(doc.isbn_fichero) !== comparable(doc.isbn);

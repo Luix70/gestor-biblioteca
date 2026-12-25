@@ -17,6 +17,13 @@ import { validarISBN, isbn10a13 } from './identificadores.js';
 /** ISBN → clave comparable (el de 10 y el de 13 cifras de un mismo libro dan la misma). */
 const comparableDefecto = (v) => { const x = v ? validarISBN(v) : null; return x ? (isbn10a13(x) || x) : null; };
 
+/**
+ * El ISBN elegido, en su forma de 13 cifras: los créditos antiguos lo imprimen de 10 («0-203-40535-8 (Master e-book
+ * ISBN)», 304 de los 4.318 del seco del 25-dic), y la ficha lo lleva mejor de 13 (es el que dan las fuentes y el que
+ * se ve en la ficha). 10 y 13 son el mismo número para todas las comparaciones (y la búsqueda prueba los dos).
+ */
+const enTrece = (v) => { const x = v ? validarISBN(v) : null; return x ? (isbn10a13(x) || x) : v; };
+
 // Etiquetas de un TOMO o del CONJUNTO: su ISBN no es el de este libro sea cual sea el formato («Vol II, ebk»).
 const RE_TOMO_O_SET = /\b(?:vol(?:ume)?s?|tomo|band)\b[.,]?\s*(?:[0-9]{1,3}|[ivxlcdm]{1,7})\b|\bv\.\s*\d|\bset\b|\bobra\b/i;
 const RE_EBOOK = /\be[- ]?books?|\bebk\b|electr[oó]nic|digital|online|\bweb\b|e-?isbn|\be[- ]?pdf\b|\bu?pdf\b|\be[- ]?pub\b|\bmobi\b|kindle|\bprc\b|\bazw3?\b|adobe|glassbook|\bobook\b|e-?reader/i;
@@ -192,7 +199,7 @@ export function elegirIsbnDeCreditos(creditos, sub, actual, comparable = compara
     const elegir = (grupo, motivo) => {
         if (!grupo.length) return undefined;
         if (grupo.some(esActual)) return null;
-        return { isbn: grupo[0].isbn, motivo };
+        return { isbn: enTrece(grupo[0].isbn), motivo };
     };
     const nombreSub = { pdf: 'PDF', epub: 'EPUB', mobi: 'Kindle/MOBI' }[sub] || null;
     const pasos = [
@@ -210,8 +217,8 @@ export function elegirIsbnDeCreditos(creditos, sub, actual, comparable = compara
     // ISBN del PDF solo en el nombre). Usuario: el del papel, «antes que dejarlo sin isbn».
     if (kActual) return null;
     const otroElectronico = lista.find((c) => c.formato === 'ebook');
-    if (otroElectronico) return { isbn: otroElectronico.isbn, motivo: 'es el de la edición electrónica según su página de créditos (de otro formato: este no tiene uno propio)' };
-    return { isbn: lista[0].isbn, motivo: 'es el de su página de créditos (no lista uno electrónico)' };
+    if (otroElectronico) return { isbn: enTrece(otroElectronico.isbn), motivo: 'es el de la edición electrónica según su página de créditos (de otro formato: este no tiene uno propio)' };
+    return { isbn: enTrece(lista[0].isbn), motivo: 'es el de su página de créditos (no lista uno electrónico)' };
 }
 
 /**

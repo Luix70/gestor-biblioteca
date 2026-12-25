@@ -1886,7 +1886,12 @@ de ficheros clasificado por CDU.
         `anterior` si no — esas van además a la selección «ISBN de los créditos por revisar», porque pudo ponerse a
         mano). Medido en 40 fichas desde el PC: 35 cambian (34 al del ebook), 1 ya estaba bien, 4 sin créditos
         legibles. Primer seco del NAS (25-dic, reglas v1, 7.506 candidatas): 4.501 cambiaban, 1.222 ya bien, 1.783 sin
-        créditos legibles — revisado, de ahí las reglas v2 de arriba («se quedan con uno que no listan»). Tras ejecutarlo, conviene repetir el seco de `--misma-edicion`: más fichas comparten ISBN.
+        créditos legibles — revisado, de ahí las reglas v2 de arriba («se quedan con uno que no listan»). Segundo seco
+        (reglas v2, 7.519 candidatas, 3 h 19 min): 4.318 cambian (todas a un ISBN que los créditos etiquetan como
+        electrónico), 1.220 ya bien, 177 se quedan, 1.804 sin créditos legibles; 187 a revisar (el anterior no estaba
+        en los créditos: a menudo un ISBN de otro libro, «9782020010467» en un Princeton). El ISBN elegido se guarda
+        SIEMPRE de 13 cifras (304 venían impresos de 10: «0-203-40535-8 Master e-book ISBN»), también el del guion ya
+        calculado. Tras ejecutarlo, conviene repetir el seco de `--misma-edicion`: más fichas comparten ISBN.
       · CADA VERSIÓN CON SU ISBN; EL DE LA FICHA ES INTERCAMBIABLE (25-dic, usuario: «cada versión tendrá su enlace
         identificada con el isbn de sus créditos. El isbn principal del documento podrá ser intercambiable»):
         `versiones[].isbn` lleva siempre el ISBN de ese fichero, y si la ficha unida toma el ISBN de otra versión,
