@@ -31,6 +31,7 @@ import { ObjectId } from 'mongodb';
 import { fusionarDocumentos, frenosDeGrupo, tamanosDe, isbnComparable, esPapel, PROY_GRUPO } from './fusionar-versiones.js';
 import { mismoNombreAutor } from './huecos-autoridad.js';
 import { claveUtil } from './resolver-editorial.js';
+import { isbn13a10 } from './identificadores.js';
 import { buscar as buscarEnIndice } from './indice-busqueda.js';
 import { crearSeleccion, anadirDocs } from './selecciones.js';
 
@@ -40,7 +41,48 @@ const AÑO_ISBN = 1970;                 // antes no había ISBN: un año menor e
 export const SELECCION_EDICIONES = 'Ediciones por revisar';
 
 /** Campos que necesita la regla (los del grupo por ISBN + los que distinguen una edición). */
-export const PROY_EDICION = { ...PROY_GRUPO, autores: 1, editorial: 1, 'año_edicion': 1, idioma: 1, contribuciones: 1, isbns_alternativos: 1 };
+export const PROY_EDICION = { ...PROY_GRUPO, autores: 1, editorial: 1, 'año_edicion': 1, idioma: 1, contribuciones: 1, isbns_alternativos: 1,
+    isbn_fichero: 1, 'versiones.isbn': 1 };
+
+// ── Enlace por los CRÉDITOS: la editorial dice que el otro ISBN es otro formato de ESTE libro ──────────────
+//
+// Caso (25-dic): «The Norse Myths» (Larrington, Thames & Hudson) en .epub (9780500773772, 2016) y .azw3
+// (9780500773789, 2017): la página de créditos del EPUB lista «e-ISBN for USA only 978-0-500-77378-9». El año de la
+// ficha del AZW3 es el de ese e-ISBN, no otra edición: los créditos de un libro solo listan los formatos de SU
+// edición (impreso, ebook, el ebook de otro país). Salvo cuando la etiqueta dice otra cosa: «first published as …»,
+// «previous edition», «2nd ed.» — esos no enlazan.
+const RE_OTRA_EDICION_ETIQUETA = /\b(?:first|originally|previously|formerly)\s+published|published\s+as\b|\bas\s+[A-Z]|previous|earlier|anterior|\d+\s*(?:st|nd|rd|th|ª|º|e)\.?\s*ed|\bed(?:ition|ici[oó]n)\s*\d|\b(?:second|third|fourth|fifth|revised|segunda|tercera)\s+ed/i;
+
+/** Los ISBN que lleva el FICHERO (o los ficheros) de una ficha: el suyo, su isbn_fichero y los de sus versiones. */
+function isbnsPropios(d) {
+    return [d.isbn, d.isbn_fichero, ...(d.versiones || []).map((v) => v?.isbn)].map(isbnComparable).filter(Boolean);
+}
+
+/** Los ISBN que los CRÉDITOS de una ficha nombran como otro formato de su misma edición. */
+function isbnsDeSusCreditos(d) {
+    return (d.isbns_alternativos || [])
+        .filter((a) => a?.fuente === 'cip' && a.isbn && !['obra', 'volumen'].includes(a.rol) && !RE_OTRA_EDICION_ETIQUETA.test(a.etiqueta || ''))
+        .map((a) => isbnComparable(a.isbn)).filter(Boolean);
+}
+
+/** ¿Los créditos de `a` nombran un ISBN de `b`, o al revés? */
+export function enlazadasPorCreditos(a, b) {
+    const pa = new Set(isbnsPropios(a)), pb = new Set(isbnsPropios(b));
+    return isbnsDeSusCreditos(a).some((k) => pb.has(k)) || isbnsDeSusCreditos(b).some((k) => pa.has(k));
+}
+
+/** ¿Todo el grupo queda conectado por enlaces de créditos? (dos fichas: uno basta) */
+function grupoEnlazadoPorCreditos(docs) {
+    const vistos = new Set([0]);
+    const pila = [0];
+    while (pila.length) {
+        const i = pila.pop();
+        docs.forEach((d, j) => {
+            if (!vistos.has(j) && enlazadasPorCreditos(docs[i], d)) { vistos.add(j); pila.push(j); }
+        });
+    }
+    return vistos.size === docs.length;
+}
 
 // ── Claves comparables ───────────────────────────────────────────────────────────────────────────────────
 
@@ -244,8 +286,13 @@ export function clasificarMismaEdicion(docs, datos, { clasico = false, tamanos =
     const claves = [...new Set(docs.map((d) => claveTituloEdicion(d.titulo)))].sort((a, b) => a.length - b.length);
     const conSubtitulo = claves.length === 2 && claveTituloPrincipal(docs.find((d) => claveTituloEdicion(d.titulo) === claves[1]).titulo) === claves[0];
     if (claves.length > 1 && !conSubtitulo) return { clase: 'otra-edicion', motivo: 'título distinto' };
-    for (let i = 1; i < docs.length; i++) {
-        if (!mismasPersonas(info(docs[0]).autores, info(docs[i]).autores)) return { clase: 'otra-edicion', motivo: 'autores distintos' };
+    // Una ficha SIN autores (el EPUB de BookRags no los trae; el AZW3, sí) no contradice: vale si es la misma tirada
+    // (el mismo nombre de fichero en otro formato). Las que los tienen, las mismas personas.
+    const tiradaUnica = new Set(docs.map((d) => raizFichero(d.nombre_archivo))).size === 1 && raizFichero(docs[0].nombre_archivo).length >= 8;
+    const conAutores = docs.filter((d) => info(d).autores.length);
+    if (conAutores.length < docs.length && !tiradaUnica) return { clase: 'otra-edicion', motivo: 'autores distintos (alguna sin autores)' };
+    for (let i = 1; i < conAutores.length; i++) {
+        if (!mismasPersonas(info(conAutores[0]).autores, info(conAutores[i]).autores)) return { clase: 'otra-edicion', motivo: 'autores distintos' };
     }
     // Traductores: dos fichas que los tienen y no comparten ninguno son dos traducciones.
     const conTrad = docs.map((d) => info(d).traductores).filter((t) => t.length);
@@ -257,10 +304,13 @@ export function clasificarMismaEdicion(docs, datos, { clasico = false, tamanos =
     // Editorial y año: los conocidos, todos iguales.
     const editoriales = new Set(docs.map((d) => info(d).editorial).filter(Boolean));
     if (editoriales.size > 1) return { clase: 'otra-edicion', motivo: 'editorial distinta' };
+    // Los créditos de una nombran el ISBN de la otra como otro formato de su edición: lo dice la editorial. El año
+    // guardado puede ser el de ese ISBN (el e-ISBN de EE. UU. un año después), así que no frena.
+    const porCreditos = grupoEnlazadoPorCreditos(docs);
     const años = new Set(docs.map(añoEdicion).filter(Boolean));
-    if (años.size > 1) return { clase: 'otra-edicion', motivo: 'año de edición distinto' };
+    if (años.size > 1 && !porCreditos) return { clase: 'otra-edicion', motivo: 'año de edición distinto' };
     // Otra edición o año escritos en el NOMBRE (aunque la ficha diga el mismo año).
-    for (let i = 0; i < docs.length; i++) {
+    for (let i = 0; !porCreditos && i < docs.length; i++) {
         for (let j = i + 1; j < docs.length; j++) {
             if (disjuntos(edicionesDe(docs[i]), edicionesDe(docs[j]))) return { clase: 'otra-edicion', motivo: 'el nombre del fichero dice otra edición' };
             if (disjuntos(añosDelNombre(docs[i]), añosDelNombre(docs[j]))) return { clase: 'otra-edicion', motivo: 'el nombre del fichero dice otro año' };
@@ -269,8 +319,9 @@ export function clasificarMismaEdicion(docs, datos, { clasico = false, tamanos =
     // La misma TIRADA: el mismo nombre de fichero (otro formato de la misma descarga).
     const raices = new Set(docs.map((d) => raizFichero(d.nombre_archivo)));
     const mismaTirada = raices.size === 1 && [...raices][0].length >= 8;
+    const segura = mismaTirada || porCreditos;   // lo que sí dice que es la misma edición aunque falten datos
     const idiomas = new Set(docs.map(idiomaDe).filter(Boolean));
-    if (idiomas.size > 1 && !mismaTirada) return { clase: 'otra-edicion', motivo: 'idioma distinto' };
+    if (idiomas.size > 1 && !segura) return { clase: 'otra-edicion', motivo: 'idioma distinto' };
     // Tomos: si alguno lleva marca de tomo, todos la misma.
     const tomos = new Set(docs.map(tomosDe));
     if (tomos.size > 1) return { clase: 'revisar', motivo: 'posibles tomos distintos de una obra (cada uno con su ISBN)' };
@@ -282,14 +333,16 @@ export function clasificarMismaEdicion(docs, datos, { clasico = false, tamanos =
     if (new Set(formatos).size < formatos.length && !mismoEpl && !escaneoYSuElectronico(docs, formatos, tamanos)) {
         return { clase: 'revisar', motivo: 'mismo formato con distinto ISBN (¿otro tomo u otra edición?)' };
     }
-    if (conSubtitulo && !mismaTirada) return { clase: 'revisar', motivo: 'una lleva subtítulo y la otra no (¿la misma edición?)' };
+    if (conSubtitulo && !segura) return { clase: 'revisar', motivo: 'una lleva subtítulo y la otra no (¿la misma edición?)' };
     const faltan = docs.some((d) => !info(d).editorial || !añoEdicion(d));
-    if (faltan && !mismaTirada) return { clase: 'revisar', motivo: 'falta la editorial o el año de alguna (no se sabe si es la misma edición)' };
-    if (clasico && !mismaTirada) return { clase: 'revisar', motivo: 'obra con muchas ediciones (clásico): solo se une la misma tirada; cada edición conserva su ficha' };
+    if (faltan && !segura) return { clase: 'revisar', motivo: 'falta la editorial o el año de alguna (no se sabe si es la misma edición)' };
+    if (clasico && !segura) return { clase: 'revisar', motivo: 'obra con muchas ediciones (clásico): solo se une la misma tirada; cada edición conserva su ficha' };
     if (docs.length > MAX_EDICION) return { clase: 'revisar', motivo: `${docs.length} fichas de la misma edición: demasiadas para unirlas solas` };
     const freno = frenosDeGrupo(docs, { tamanos });
     if (freno) return freno;
-    return { clase: 'seguro', motivo: mismaTirada ? 'misma tirada en otro formato, otro ISBN' : 'misma edición (editorial, año y autores), otro ISBN' };
+    const motivo = porCreditos ? 'sus créditos nombran el otro ISBN como otro formato de la misma edición'
+        : mismaTirada ? 'misma tirada en otro formato, otro ISBN' : 'misma edición (editorial, año y autores), otro ISBN';
+    return { clase: 'seguro', motivo };
 }
 
 /**
@@ -308,7 +361,9 @@ export function gruposDeUnaObra(familia, datos) {
     const fich = familia.map((d) => raizFichero(d.nombre_archivo));
     for (let i = 0; i < n; i++) {
         for (let j = i + 1; j < n; j++) {
-            if ((clave[i] && clave[i] === clave[j]) || (fich[i].length >= 8 && fich[i] === fich[j])) padre[raiz(i)] = raiz(j);
+            if ((clave[i] && clave[i] === clave[j]) || (fich[i].length >= 8 && fich[i] === fich[j]) || enlazadasPorCreditos(familia[i], familia[j])) {
+                padre[raiz(i)] = raiz(j);
+            }
         }
     }
     const grupos = new Map();
@@ -335,9 +390,25 @@ export async function gruposMismaEdicion(db, { onProgreso = null } = {}) {
     };
     const datos = await datosDeEdicion(db, docs, cache);
     const familias = new Map();
+    const sinAutores = [];
+    // título principal + nombre de fichero → familia (para colocar las fichas sin autores en la de su misma tirada)
+    const porTirada = new Map();
+    const tirada = (d) => {
+        const t = claveTituloPrincipal(d.titulo), r = raizFichero(d.nombre_archivo);
+        return t.length >= 4 && r.length >= 8 ? `${t}|${r}` : null;
+    };
     for (const d of docs) {
         const k = claveObraEdicion(d.titulo, datos.get(String(d._id)).autores);
-        if (!k) continue;
+        if (!k) { sinAutores.push(d); continue; }
+        if (!familias.has(k)) familias.set(k, []);
+        familias.get(k).push(d);
+        const kt = tirada(d);
+        if (kt && !porTirada.has(kt)) porTirada.set(kt, k);
+    }
+    for (const d of sinAutores) {
+        const kt = tirada(d);
+        if (!kt) continue;
+        const k = porTirada.get(kt) || `~${kt}`;   // con una ficha con autores de su tirada, o entre ellas
         if (!familias.has(k)) familias.set(k, []);
         familias.get(k).push(d);
     }
@@ -356,7 +427,15 @@ export async function gruposMismaEdicion(db, { onProgreso = null } = {}) {
 /** Las fichas de la misma OBRA que `doc` (mismo título completo y autor), por el índice de búsqueda. */
 async function familiaDe(db, doc, datosDoc) {
     const k = claveObraEdicion(doc.titulo, datosDoc.autores);
-    if (!k) return null;
+    // Sin autores: solo la misma tirada (título principal + el mismo nombre de fichero en otro formato).
+    const kt = claveTituloPrincipal(doc.titulo);
+    const raiz = raizFichero(doc.nombre_archivo);
+    if (!k && (kt.length < 4 || raiz.length < 8)) return null;
+    const deSuFamilia = (d, autores) => {
+        const kd = claveObraEdicion(d.titulo, autores);
+        if (k && kd) return kd === k;
+        return claveTituloPrincipal(d.titulo) === kt && raizFichero(d.nombre_archivo) === raiz;
+    };
     const col = db.collection('biblioteca');
     const filtro = { _id: { $ne: doc._id }, tipo_recurso: 'libro', version_separada: { $exists: false }, formatos: { $ne: 'papel' } };
     // Candidatos: (1) el título exacto en Mongo, sin mayúsculas ni acentos (índice idx_titulo_es, collation es/1),
@@ -374,10 +453,19 @@ async function familiaDe(db, doc, datosDoc) {
     const ya = new Set([String(doc._id), ...porTitulo.map((d) => String(d._id))]);
     const resto = ids.filter((x) => ObjectId.isValid(x) && !ya.has(String(x))).map((x) => new ObjectId(x));
     const porIndice = resto.length ? await col.find({ ...filtro, _id: { $in: resto } }, { projection: PROY_EDICION }).toArray() : [];
-    const cand = [...porTitulo, ...porIndice];
+    // (3) Por ISBN: las fichas cuyo ISBN nombran los créditos de esta, y las que nombran en los suyos el de esta.
+    const ya2 = new Set([...ya, ...porIndice.map((d) => String(d._id))]);
+    const nombrados = isbnsDeSusCreditos(doc);
+    const propios = isbnsPropios(doc);
+    const variantesIsbn = (ks) => ks.flatMap((k) => [k, k.length === 13 && k.startsWith('978') ? isbn13a10(k) : null]).filter(Boolean);
+    const porIsbn = (nombrados.length || propios.length) ? (await col.find({ ...filtro, $or: [
+        ...(nombrados.length ? [{ isbn: { $in: variantesIsbn(nombrados) } }] : []),
+        ...(propios.length ? [{ 'isbns_alternativos.isbn': { $in: variantesIsbn(propios) } }] : []),
+    ] }, { projection: PROY_EDICION }).limit(50).toArray()).filter((d) => !ya2.has(String(d._id))) : [];
+    const cand = [...porTitulo, ...porIndice, ...porIsbn];
     const datos = await datosDeEdicion(db, cand);
     datos.set(String(doc._id), datosDoc);
-    const familia = [doc, ...cand.filter((d) => claveObraEdicion(d.titulo, datos.get(String(d._id)).autores) === k)];
+    const familia = [doc, ...cand.filter((d) => deSuFamilia(d, datos.get(String(d._id)).autores))];
     return { familia, datos };
 }
 
