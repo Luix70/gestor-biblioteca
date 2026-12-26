@@ -4331,9 +4331,11 @@ function pintarDoc(r, ctx) {
     // se elige otro texto, sus páginas no corresponderían.
     else if (r.archivo_url && nom.endsWith('.pdf'))
       iniciarLectorPdf(encUrl(r.archivo_url), { capitulos: r.nombre_archivo === d.nombre_archivo ? d.capitulos : null });
-    else if (/\.(cbz|cbr|cb7|djvu|djv)$/.test(nom)) iniciarLectorComic(d._id);
-    else if (/\.(mobi|azw3?)$/.test(nom)) iniciarLectorMobi(d._id);
-    else if (nom.endsWith('.chm')) iniciarLectorChm(d._id);
+    // Cómic/DjVu, MOBI/AZW3 y CHM se leen en el servidor: se le dice QUÉ fichero (`f`), que puede ser una versión
+    // unida y no el principal (el AZW3 de una ficha cuyo principal es el EPUB daba «no es un MOBI/AZW/EPUB»).
+    else if (/\.(cbz|cbr|cb7|djvu|djv)$/.test(nom)) iniciarLectorComic(d._id, r.nombre_archivo);
+    else if (/\.(mobi|azw3?)$/.test(nom)) iniciarLectorMobi(d._id, r.nombre_archivo);
+    else if (nom.endsWith('.chm')) iniciarLectorChm(d._id, r.nombre_archivo);
     else if (/\.docx?$/.test(nom)) iniciarLectorWord(d._id, r.nombre_archivo);  // `f`: el texto elegido en el selector
     else if (d.tipo_recurso === 'software') iniciarExploradorSoftware(d._id);
     if (r.audios && r.audios.length) iniciarReproductorAudio(r.doc && r.doc._id, r.audios); // audiolibro / lectura con audio: playlist
@@ -4358,7 +4360,7 @@ function pintarDoc(r, ctx) {
 
 // ── visor PAGINADO (cómic .cbz/.cbr/.cb7 y .djvu): páginas servidas por /documentos/:id/paginas[/:n] bajo demanda ──
 let comicState = null;
-async function iniciarLectorComic(id) {
+async function iniciarLectorComic(id, f) {
   const wrap = $('#comicWrap'),
     msg = $('#comicMsg'),
     img = $('#comicImg');
@@ -4366,9 +4368,10 @@ async function iniciarLectorComic(id) {
   if (comicState) {
     for (const u of comicState.blobs.values()) URL.revokeObjectURL(u);
   } // liberar el cómic anterior
-  comicState = { id, n: 0, total: 0, blobs: new Map() };
+  // `q`: el fichero elegido (una versión del documento), en cada petición de páginas.
+  comicState = { id, n: 0, total: 0, blobs: new Map(), q: f ? '?f=' + encodeURIComponent(f) : '' };
   try {
-    const r = await api('/documentos/' + encodeURIComponent(id) + '/paginas');
+    const r = await api('/documentos/' + encodeURIComponent(id) + '/paginas' + comicState.q);
     const total = r.paginas || 0;
     if (!total) {
       if (msg) msg.textContent = 'No se pudieron extraer las páginas de este documento.';
@@ -4393,7 +4396,7 @@ async function iniciarLectorComic(id) {
 }
 async function comicBlob(n) {
   if (comicState.blobs.has(n)) return comicState.blobs.get(n);
-  const res = await fetch('/api/documentos/' + encodeURIComponent(comicState.id) + '/paginas/' + n, {
+  const res = await fetch('/api/documentos/' + encodeURIComponent(comicState.id) + '/paginas/' + n + (comicState.q || ''), {
     headers: TOKEN ? { Authorization: 'Bearer ' + TOKEN } : {},
   });
   if (!res.ok) throw new Error('no se pudo cargar la página ' + (n + 1));
@@ -5836,11 +5839,12 @@ async function extraerLazy(id, cfg) {
 // backend extrae el TEXTO best-effort conservando la estructura (títulos, negrita/cursiva) y detecta DRM /
 // compresión no soportada (HUFF/CDIC). Se renderiza en un iframe SANDBOX (sin scripts) para AISLAR el HTML
 // del libro. Con DRM → aviso + descarga (como pedía el usuario: "siempre que no fueran DRM").
-async function iniciarLectorMobi(id) {
+async function iniciarLectorMobi(id, f) {
   const wrap = $('#mobiWrap'), msg = $('#mobiMsg');
   if (!wrap) return;
   let r;
-  try { r = await api('/documentos/' + encodeURIComponent(id) + '/pagina-texto'); }
+  const q = f ? '?f=' + encodeURIComponent(f) : '';   // `f`: el fichero elegido (una versión del documento)
+  try { r = await api('/documentos/' + encodeURIComponent(id) + '/pagina-texto' + q); }
   catch (e) { if (msg) msg.textContent = 'No se pudo leer el documento: ' + e.message; return; }
   if (r.drm) { if (msg) msg.innerHTML = '🔒 Fichero con DRM: no se puede previsualizar. Descárgalo para abrirlo en tu lector.'; return; }
   if (r.noSoportado) { if (msg) msg.textContent = 'Compresión no soportada (HUFF/CDIC): no se pudo extraer el texto para previsualizar.'; return; }
@@ -5886,11 +5890,12 @@ async function iniciarLectorWord(id, f) {
   wrap.appendChild(ifr);
 }
 
-async function iniciarLectorChm(id) {
+async function iniciarLectorChm(id, f) {
   const body = $('#chmBody'), toc = $('#chmToc'), msg = $('#chmMsg');
   if (!body) return;
   let r;
-  try { r = await api('/documentos/' + encodeURIComponent(id) + '/chm'); }
+  const q = f ? 'f=' + encodeURIComponent(f) : '';   // `f`: el fichero elegido (una versión del documento)
+  try { r = await api('/documentos/' + encodeURIComponent(id) + '/chm' + (q ? '?' + q : '')); }
   catch (e) { if (msg) msg.textContent = 'No se pudo leer el CHM: ' + e.message; return; }
   if (!r.ok) { if (msg) msg.textContent = r.motivo || 'No se pudo previsualizar el CHM.'; return; }
   // Pinta un tema (HTML autocontenido) en un iframe sandbox (sin scripts).
@@ -5911,7 +5916,7 @@ async function iniciarLectorChm(id) {
     if (el) { $$('#chmToc a').forEach((a) => (a.style.fontWeight = '')); el.style.fontWeight = '700'; }
     body.innerHTML = '<div class="epubmsg" style="color:#555">Cargando…</div>';
     try {
-      const p = await api('/documentos/' + encodeURIComponent(id) + '/chm/pagina?href=' + encodeURIComponent(href));
+      const p = await api('/documentos/' + encodeURIComponent(id) + '/chm/pagina?href=' + encodeURIComponent(href) + (q ? '&' + q : ''));
       pintar(p.ok ? p.html : '', href);
     } catch { pintar('', href); }
   };

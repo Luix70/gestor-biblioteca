@@ -164,10 +164,117 @@ function descomprimirPalmDoc(buf) {
 }
 
 /**
+ * COLAS de un registro de texto («trailing entries»): bytes que el MOBI añade al FINAL de cada registro (índices de
+ * navegación, el resto de un carácter multibyte) y que NO son texto comprimido. `flags` = el campo «extra data
+ * flags» de la cabecera MOBI (registro 0, offset 0xF2): cada bit desde el 1 es una cola de tamaño codificado hacia
+ * atrás; el bit 0, la cola multibyte. Sin quitarlas, la descompresión HUFF lee basura al final (y PalmDOC añade
+ * algún carácter suelto). Referencia: Calibre, mobi/reader · getSizeOfTrailingDataEntries.
+ */
+function tamanoColas(rec, flags) {
+    const colaHaciaAtras = (fin) => {
+        let res = 0, bits = 0;
+        while (fin > 0) {
+            const v = rec[fin - 1];
+            res |= (v & 0x7f) << bits;
+            bits += 7;
+            fin--;
+            if ((v & 0x80) || bits >= 28) break;
+        }
+        return res;
+    };
+    let n = 0;
+    for (let f = flags >> 1; f; f >>= 1) if (f & 1) n += colaHaciaAtras(rec.length - n);
+    if ((flags & 1) && rec.length - n - 1 >= 0) n += (rec[rec.length - n - 1] & 0x3) + 1;
+    return Math.min(n, rec.length);
+}
+
+/**
+ * Descompresor HUFF/CDIC (la compresión de los MOBI/AZW3 que genera Amazon: código de Huffman sobre un diccionario
+ * de frases, que a su vez pueden estar comprimidas). `registros` = el registro HUFF y los CDIC que le siguen (la
+ * cabecera MOBI dice dónde empiezan y cuántos son: offsets 0x70/0x74 del registro 0). Devuelve una función que
+ * descomprime un registro de texto, o null si las tablas no son válidas. Nunca lanza con datos corruptos: corta.
+ * Referencia: Calibre, ebooks/mobi/huffcdic.py (HuffReader), mismo algoritmo.
+ */
+function lectorHuffCdic(registros) {
+    const huff = registros[0];
+    if (!huff || huff.length < 24 || huff.toString('latin1', 0, 4) !== 'HUFF') return null;
+    const off1 = huff.readUInt32BE(8), off2 = huff.readUInt32BE(12);
+    if (off1 + 256 * 4 > huff.length || off2 + 64 * 4 > huff.length) return null;
+    const pot = (k) => 2 ** k;   // potencias sin desbordar los 32 bits de los operadores de bits de JS
+    // Tabla 1: por los 8 bits altos del código → longitud, si es terminal y el código máximo.
+    const dict1 = [];
+    for (let i = 0; i < 256; i++) {
+        const v = huff.readUInt32BE(off1 + i * 4);
+        const largo = v & 0x1f;
+        dict1.push({ largo, terminal: !!(v & 0x80), maximo: (Math.floor(v / 256) + 1) * pot(32 - largo) - 1 });
+    }
+    // Tabla 2: código mínimo y máximo por longitud (1..32).
+    const minimo = [0], maximo = [pot(32) - 1];
+    for (let l = 1; l <= 32; l++) {
+        minimo.push(huff.readUInt32BE(off2 + (l - 1) * 8) * pot(32 - l));
+        maximo.push((huff.readUInt32BE(off2 + (l - 1) * 8 + 4) + 1) * pot(32 - l) - 1);
+    }
+    // Diccionario de frases: cada CDIC trae hasta 2^bits frases; la marca 0x8000 = la frase ya está descomprimida.
+    const frases = [];
+    for (const cdic of registros.slice(1)) {
+        if (!cdic || cdic.length < 16 || cdic.toString('latin1', 0, 4) !== 'CDIC') break;
+        const total = cdic.readUInt32BE(8), bits = cdic.readUInt32BE(12);
+        const n = Math.min(pot(bits), total - frases.length);
+        for (let i = 0; i < n && 16 + i * 2 + 2 <= cdic.length; i++) {
+            const off = cdic.readUInt16BE(16 + i * 2);
+            if (18 + off > cdic.length) { frases.push({ buf: Buffer.alloc(0), lista: true }); continue; }
+            const lon = cdic.readUInt16BE(16 + off);
+            frases.push({ buf: cdic.subarray(18 + off, 18 + off + (lon & 0x7fff)), lista: !!(lon & 0x8000) });
+        }
+    }
+    if (!frases.length) return null;
+
+    const descomprimir = (datos, prof = 0) => {
+        if (prof > 32) return Buffer.alloc(0);   // frases que se citan a sí mismas: fichero corrupto
+        const relleno = Buffer.concat([datos, Buffer.alloc(8)]);
+        let bitsQuedan = datos.length * 8;
+        let pos = 0;
+        let x = relleno.readBigUInt64BE(0);
+        let n = 32;
+        const trozos = [];
+        for (;;) {
+            if (n <= 0) {
+                pos += 4;
+                if (pos + 8 > relleno.length) break;
+                x = relleno.readBigUInt64BE(pos);
+                n += 32;
+            }
+            const codigo = Number((x >> BigInt(n)) & 0xffffffffn);
+            let { largo, terminal, maximo: max } = dict1[codigo >>> 24];
+            if (!largo) break;
+            if (!terminal) {
+                while (largo < 32 && codigo < minimo[largo]) largo++;
+                max = maximo[largo];
+            }
+            n -= largo;
+            bitsQuedan -= largo;
+            if (bitsQuedan < 0) break;
+            const r = Math.floor((max - codigo) / pot(32 - largo));
+            const frase = frases[r];
+            if (!frase) break;
+            if (!frase.lista) {
+                // Frase comprimida: se descomprime una vez y se guarda ya lista.
+                frase.lista = true;
+                frase.buf = descomprimir(frase.buf, prof + 1);
+            }
+            trozos.push(frase.buf);
+        }
+        return Buffer.concat(trozos);
+    };
+    return descomprimir;
+}
+
+/**
  * HTML (best-effort) del comienzo de un MOBI/AZW/AZW3, para RASTERIZAR una «página» conservando la
  * ESTRUCTURA (encabezados, negrita/cursiva, párrafos) — el navegador lo pinta con foreignObject. Descomprime
  * los registros de texto (PalmDOC / sin comprimir), retira lo no renderizable (script/style/head/img externas)
- * y conserva las etiquetas de estructura. `noSoportado:true` si la compresión es HUFF/CDIC (no trivial) o KF8.
+ * y conserva las etiquetas de estructura. Compresión: ninguna, PalmDOC o HUFF/CDIC; `noSoportado:true` si es otra
+ * o sus tablas HUFF/CDIC no son válidas.
  * `drm:true` ⇒ cifrado.
  * @returns {{ drm:boolean, html:string, noSoportado?:boolean }}
  */
@@ -186,13 +293,27 @@ export async function leerTextoMobi(ruta, { maxChars = 4000 } = {}) {
     if (r0.readUInt16BE(12) !== 0) return { drm: true, html: '' };      // cifrado
     const compresion = r0.readUInt16BE(0);                              // 1=ninguna, 2=PalmDOC, 17480=HUFF/CDIC
     const numRegTexto = r0.readUInt16BE(8);
-    if (compresion !== 1 && compresion !== 2) return { drm: false, html: '', noSoportado: true };
-    const encoding = (r0.length >= 32 && r0.toString('ascii', 16, 20) === 'MOBI') ? r0.readUInt32BE(28) : 1252;
+    const esMobi = r0.length >= 32 && r0.toString('ascii', 16, 20) === 'MOBI';
+    const encoding = esMobi ? r0.readUInt32BE(28) : 1252;
+    // Colas de cada registro de texto (ver tamanoColas): el campo existe con una cabecera MOBI de 0xE4+ bytes.
+    const flagsColas = esMobi && r0.readUInt32BE(20) >= 0xE4 && r0.length >= 0xF4 ? r0.readUInt16BE(0xF2) : 0;
+    let descomprimir;
+    if (compresion === 1) descomprimir = (b) => Buffer.from(b);
+    else if (compresion === 2) descomprimir = descomprimirPalmDoc;
+    else if (compresion === 17480 && esMobi && r0.length >= 0x78) {
+        // HUFF/CDIC (26-dic: la de los AZW3 de Amazon; antes «Compresión no soportada» en casi todos).
+        const primero = r0.readUInt32BE(0x70), cuantos = r0.readUInt32BE(0x74);
+        const regs = [];
+        for (let i = 0; i < cuantos && primero + i < numRegistros; i++) regs.push(registro(primero + i));
+        descomprimir = lectorHuffCdic(regs);
+    }
+    if (!descomprimir) return { drm: false, html: '', noSoportado: true };
 
     const bufs = [];
     let bytes = 0;
     for (let i = 1; i <= Math.min(numRegTexto, numRegistros - 1) && bytes < maxChars * 4; i++) {
-        const rr = compresion === 2 ? descomprimirPalmDoc(registro(i)) : Buffer.from(registro(i));
+        const rec = registro(i);
+        const rr = descomprimir(rec.subarray(0, rec.length - (flagsColas ? tamanoColas(rec, flagsColas) : 0)));
         bufs.push(rr); bytes += rr.length;
     }
     const raw = Buffer.concat(bufs).toString(encoding === 65001 ? 'utf8' : 'latin1');

@@ -5212,8 +5212,19 @@ APÉNDICE — MANUAL DE LOS SCRIPTS DE scripts/  (qué hacen, cómo se usan, cu�
     * MOBI/AZW3 se PREVISUALIZAN en la ficha («📖 Leer»): el backend extrae el TEXTO
       (/documentos/:id/pagina-texto, conservando estructura) y el front lo renderiza en
       un iframe SANDBOX (sin scripts, aislado). Con DRM o compresion no soportada
-      (HUFF/CDIC) → aviso + descarga. (No hay lector nativo de mobi en el navegador como
+      → aviso + descarga. (No hay lector nativo de mobi en el navegador como
       para EPUB/PDF; esto es una previsualizacion del texto, no un lector paginado.)
+      HUFF/CDIC (26-dic): la compresion de los MOBI/AZW3 que genera Amazon (~30 % de los de
+      la biblioteca; antes «Compresion no soportada» en casi todos los AZW3 [Retail]) se
+      descomprime ya en JS puro (lector-mobi · lectorHuffCdic, el algoritmo de Calibre;
+      15-50 ms por libro), y se quitan las «colas» de cada registro de texto (tamanoColas,
+      campo extra-data-flags) en todas las compresiones. Medido: 126 HUFF con su texto;
+      79 PalmDOC sin cambios ni basura.
+    * VERSIONES EN EL VISOR (26-dic): los visores que leen en el servidor (cómic/DjVu,
+      MOBI/AZW3, CHM, Word) reciben el fichero ELEGIDO en el selector (`?f=`), validado
+      contra los de la ficha (principal, versiones[], textos[]; api-panel · ficheroPedido).
+      Abrian siempre el principal: tras unir versiones, el AZW3 de una ficha cuyo principal
+      es el EPUB o el PDF daba «no es un MOBI/AZW/EPUB».
     * Ficha de AUTOR: junto a «Libros (N)» se muestra el DESGLOSE por rol —siempre
       «autor N» (aunque sea 0) + cada funcion con libros (ilustrador/traductor/…)—, para
       que un ilustrador no parezca «autor de 0 libros». (El recuento de la LISTA de

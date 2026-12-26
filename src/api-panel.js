@@ -2827,14 +2827,38 @@ export function rutasPanel() {
     // BD tiene «й»: el DjVu ruso no se podía paginar). Si no aparece, la ruta literal (el llamador dará «no existe»).
     const rutaFicheroDoc = async (doc) => (await archivoOriginal(carpetaDeDoc(doc), doc.nombre_archivo).catch(() => null))
         || path.join(carpetaDeDoc(doc), doc.nombre_archivo);
+    // EL FICHERO QUE SE PIDE (`?f=`, el elegido en el selector de textos de la ficha): el principal o uno de sus
+    // otros ficheros — una VERSIÓN unida (`versiones[]`) o un texto (`textos[]`) —, que viven en su misma carpeta.
+    // Sin `f`, el principal; un nombre que no es de la ficha, null (nunca se abre otro fichero de la carpeta).
+    // Antes estos visores abrían SIEMPRE el principal: tras unir versiones (26-dic), el AZW3 de una ficha cuyo
+    // principal es el EPUB o el PDF daba «no es un MOBI/AZW/EPUB».
+    const ficheroPedido = (doc, f) => {
+        const pedido = path.basename(String(f || ''));
+        if (!pedido) return doc.nombre_archivo || '';
+        const propios = new Set([
+            doc.nombre_archivo,
+            ...(doc.versiones || []).map((v) => v && v.nombre_archivo),
+            ...(doc.textos || []).map((t) => String((t && t.ruta) || '').split('/').pop()),
+        ].filter(Boolean));
+        const decodificar = (x) => { try { return decodeURIComponent(x); } catch { return x; } };
+        for (const n of propios) if (n === pedido || decodificar(n) === pedido) return decodificar(n);
+        return null;
+    };
+    // La ficha con `nombre_archivo` = el fichero pedido (para rutaFicheroDoc), o null con el error ya enviado.
+    const conFicheroPedido = (req, res, doc) => {
+        const nombre = ficheroPedido(doc, req.query.f);
+        if (nombre === null) { res.status(400).json({ ok: false, motivo: 'ese fichero no es de este documento' }); return null; }
+        return { ...doc, nombre_archivo: nombre };
+    };
     const docPaginable = async (req, res) => {
         if (!ObjectId.isValid(req.params.id)) { res.status(400).json({ ok: false, motivo: 'id inválido' }); return null; }
         const db = await conectarDB();
         const doc = await db.collection('biblioteca').findOne({ _id: new ObjectId(req.params.id) });
         if (!doc) { res.status(404).json({ ok: false, motivo: 'documento no encontrado' }); return null; }
         if (await ocultarNsfw(req.usuario) && await docOcultoParaGuest(db, doc)) { res.status(404).json({ ok: false, motivo: 'documento no encontrado' }); return null; }
-        if (!doc.nombre_archivo || !EXT_PAGINABLE.has(path.extname(doc.nombre_archivo).toLowerCase())) { res.status(400).json({ ok: false, motivo: 'no es paginable (.cbz/.cbr/.cb7/.djvu)' }); return null; }
-        return rutaFicheroDoc(doc);
+        const elegido = conFicheroPedido(req, res, doc); if (!elegido) return null;
+        if (!elegido.nombre_archivo || !EXT_PAGINABLE.has(path.extname(elegido.nombre_archivo).toLowerCase())) { res.status(400).json({ ok: false, motivo: 'no es paginable (.cbz/.cbr/.cb7/.djvu)' }); return null; }
+        return rutaFicheroDoc(elegido);
     };
     const esDjvu = (ruta) => ['.djvu', '.djv'].includes(path.extname(ruta).toLowerCase());
     r.get('/documentos/:id/paginas', async (req, res) => {
@@ -2876,11 +2900,13 @@ export function rutasPanel() {
         const doc = await db.collection('biblioteca').findOne({ _id: new ObjectId(req.params.id) });
         if (!doc) { res.status(404).json({ ok: false, motivo: 'documento no encontrado' }); return null; }
         if (await ocultarNsfw(req.usuario) && await docOcultoParaGuest(db, doc)) { res.status(404).json({ ok: false, motivo: 'documento no encontrado' }); return null; }
-        const ext = path.extname(doc.nombre_archivo || '').toLowerCase();
+        const elegido = conFicheroPedido(req, res, doc); if (!elegido) return null;
+        const ext = path.extname(elegido.nombre_archivo || '').toLowerCase();
         if (!['.mobi', '.azw', '.azw3', '.epub'].includes(ext)) { res.status(400).json({ ok: false, motivo: 'no es un MOBI/AZW/EPUB' }); return null; }
         // Usa el nombre_archivo del PROPIO documento (no el 1.º de la carpeta): correcto aunque varios libros
-        // compartan carpeta. El `formato` decide el extractor (epub ordenado por spine vs registros MOBI).
-        return { doc, ruta: await rutaFicheroDoc(doc), formato: ext === '.epub' ? 'epub' : 'mobi' };
+        // compartan carpeta — o el de la versión pedida. El `formato` decide el extractor (epub ordenado por spine
+        // vs registros MOBI).
+        return { doc, ruta: await rutaFicheroDoc(elegido), formato: ext === '.epub' ? 'epub' : 'mobi' };
     };
     const leerImagenesDoc = (m) => (m.formato === 'epub' ? leerImagenesEpub(m.ruta, { max: 120 }) : leerImagenesMobi(m.ruta, { max: 120 }));
     // Nº de imágenes embebidas (para la rejilla perezosa; NO devuelve las imágenes: se piden una a una).
@@ -2925,8 +2951,9 @@ export function rutasPanel() {
         const doc = await db.collection('biblioteca').findOne({ _id: new ObjectId(req.params.id) });
         if (!doc) { res.status(404).json({ ok: false, motivo: 'documento no encontrado' }); return null; }
         if (await ocultarNsfw(req.usuario) && await docOcultoParaGuest(db, doc)) { res.status(404).json({ ok: false, motivo: 'documento no encontrado' }); return null; }
-        if (path.extname(doc.nombre_archivo || '').toLowerCase() !== '.chm') { res.status(400).json({ ok: false, motivo: 'no es un CHM' }); return null; }
-        return { doc, ruta: await rutaFicheroDoc(doc) };
+        const elegido = conFicheroPedido(req, res, doc); if (!elegido) return null;
+        if (path.extname(elegido.nombre_archivo || '').toLowerCase() !== '.chm') { res.status(400).json({ ok: false, motivo: 'no es un CHM' }); return null; }
+        return { doc, ruta: await rutaFicheroDoc(elegido) };
     };
     // WORD (.docx/.doc) → HTML para el visor de la ficha. El .docx se lee con adm-zip+cheerio (sin dependencias
     // nuevas); el .doc necesita antiword/catdoc en el servidor y, si no están, se avisa con claridad y queda la
@@ -2938,7 +2965,8 @@ export function rutasPanel() {
             const doc = await db.collection('biblioteca').findOne({ _id: new ObjectId(req.params.id) });
             if (!doc) return res.status(404).json({ ok: false, motivo: 'documento no encontrado' });
             if (await ocultarNsfw(req.usuario) && await docOcultoParaGuest(db, doc)) return res.status(404).json({ ok: false, motivo: 'documento no encontrado' });
-            const sub = String(req.query.f || doc.nombre_archivo || '');   // `f`: otro texto del doc (selector de textos[])
+            const sub = ficheroPedido(doc, req.query.f);   // `f`: otro texto/versión del doc (selector de textos[])
+            if (sub === null) return res.status(400).json({ ok: false, motivo: 'ese fichero no es de este documento' });
             if (!/\.(docx?)$/i.test(sub)) return res.status(400).json({ ok: false, motivo: 'no es un documento de Word' });
             const abs = path.join(carpetaDeDoc(doc), path.basename(sub));
             const w = await leerWord(abs);
