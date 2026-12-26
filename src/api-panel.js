@@ -1393,11 +1393,32 @@ export function rutasPanel() {
                 n: { $sum: 1 },
                 cabecera: { $max: cabeceras ? { $cond: [esNumeroDeCabecera, 1, 0] } : 0 },
             };
+            // SOLO SE AGRUPA LO QUE SE PUEDE AGRUPAR (26-dic): el $group sobre TODO el catálogo guarda un grupo por
+            // documento suelto, y con 95.000 pasó del tope de 100 MB del $group en el Atlas gratuito (sin allowDiskUse:
+            // «Exceeded memory limit for $group») con cualquier orden que calcula claves antes (autor, editorial,
+            // colección, posición, aleatorio; fecha y título aún cabían). Ahora el catálogo va en DOS ramas que se
+            // juntan antes del $sort:
+            //   · los SUELTOS (sin obra; sin cabecera si se colapsan) salen tal cual, ya con la forma del grupo (n=1);
+            //   · los que AGRUPAN (tomos de una obra, números de una cabecera: ~12.000) pasan por el $group.
+            // El $sort+$skip+$limit final sigue siendo un top-K sobre filas diminutas.
+            const condAgrupable = agrupar && cabeceras
+                ? { $or: [{ obra: { $ne: null } }, { tipo_recurso: 'revista', coleccion: { $ne: null } }] }
+                : agrupar ? { obra: { $ne: null } } : { tipo_recurso: 'revista', coleccion: { $ne: null } };
+            const proyectarSuelto = { _id: 0, id: '$_id', obra: 1, coleccion: 1, n: { $literal: 1 }, cabecera: { $literal: 0 } };
+            for (const k of clavesOrden) proyectarSuelto[k] = 1;
             const etapasIdsAgr = [
+                // Rama de los sueltos (el $match de la consulta va delante, en la tubería que usa estas etapas).
+                { $match: { $nor: [condAgrupable] } },
                 ...porOrden.pre,
-                { $project: { ...projClaves, obra: 1, coleccion: 1, tipo_recurso: 1 } },
-                { $group: grupoObra },
-                { $replaceWith: { $mergeObjects: ['$rep', { n: '$n', cabecera: '$cabecera' }] } },
+                { $project: proyectarSuelto },
+                // Rama de los que agrupan: la misma consulta, solo ellos, y el $group de siempre.
+                { $unionWith: { coll: 'biblioteca', pipeline: [
+                    { $match: { $and: [consulta, condAgrupable] } },
+                    ...porOrden.pre,
+                    { $project: { ...projClaves, obra: 1, coleccion: 1, tipo_recurso: 1 } },
+                    { $group: grupoObra },
+                    { $replaceWith: { $mergeObjects: ['$rep', { n: '$n', cabecera: '$cabecera' }] } },
+                ] } },
                 { $sort: { ...porOrden.orden, id: 1 } },
             ];
 
@@ -1435,12 +1456,14 @@ export function rutasPanel() {
             }
             // Total: con colapso, lo que se cuenta son GRUPOS (una obra = 1 resultado), no documentos — si no,
             // la paginación y el «N resultados» mentirían respecto a lo que se ve.
+            // (Con colapso: los sueltos se cuentan sin $group, y solo se agrupan los que agrupan — mismo tope de memoria.)
             const total = agruparEfectivo
-                ? ((await db.collection('biblioteca').aggregate([
-                    { $match: consulta },
-                    { $group: { _id: claveGrupo } },
-                    { $count: 'n' },
-                ], opciones).toArray())[0]?.n || 0)
+                ? (await db.collection('biblioteca').countDocuments({ $and: [consulta, { $nor: [condAgrupable] }] }, opciones))
+                    + ((await db.collection('biblioteca').aggregate([
+                        { $match: { $and: [consulta, condAgrupable] } },
+                        { $group: { _id: claveGrupo } },
+                        { $count: 'n' },
+                    ], opciones).toArray())[0]?.n || 0)
                 : await db.collection('biblioteca').countDocuments(consulta);
             // 1) _ids de la PÁGINA, ya ordenados (el $sort trabaja sobre documentos diminutos → sin tope de 32 MB).
             //    Con colapso, cada fila es un GRUPO: `_id` = el tomo REPRESENTANTE y `n` = cuántos tomos tiene.

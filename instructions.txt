@@ -490,6 +490,14 @@ de ficheros clasificado por CDU.
       (setup-mongo): idx_fecha_ingreso (orden por defecto), idx_titulo_es (con la MISMA
       collation española que la consulta — si no, el índice no sirve al $sort) e idx_doi.
       ⚠ Hay que correr `node scripts/setup-mongo.js` para crearlos.
+      COLAPSO DE OBRAS/CABECERAS SIN TOPE DE MEMORIA (26-dic): el $group que junta los tomos
+      de una obra (y los números de una cabecera) recorría TODO el catálogo y guardaba un grupo
+      por libro suelto; con ~95.000 documentos pasó del tope de 100 MB del $group del Atlas
+      gratuito («Exceeded memory limit for $group») al ordenar por autor, editorial, colección,
+      posición o al azar (fecha y título aún cabían) y el Catálogo no se veía. Ahora van dos
+      ramas unidas con $unionWith antes del $sort: los SUELTOS salen tal cual (n=1) y solo los
+      que agrupan (~12.000) pasan por el $group; el total se cuenta igual. Medido: las mismas
+      tarjetas y el mismo total que antes con fecha y título, y todos los órdenes funcionan.
     · VALORACIÓN por estrellas (estilo Lightroom) y marca 🔞 NSFW desde cada tarjeta.
     · PALABRAS CLAVE EN LOTE + BÚSQUEDA «#»:
 
