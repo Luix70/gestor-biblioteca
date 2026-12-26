@@ -28,9 +28,10 @@ fallos corregidos (Harvard pasaba al ISBN del papel, la lista de otros títulos 
 imprimen de 10 (arreglado en 1381, también al aplicar el guion ya guardado — no hace falta repetir el seco).
 - [x] Desplegar (1379)
 - [x] `sudo docker exec -t gestor-biblioteca node scripts/isbn-de-creditos.js` (seco v2) → revisado
-- [ ] Desplegar 1381 (antes de que caduque el guion: 24 h desde el 25-dic 22:27)
-- [ ] Copia de la base
-- [ ] Con OK `sudo docker exec -t gestor-biblioteca node scripts/isbn-de-creditos.js --ejecutar`
+- [x] Desplegar 1381
+- [x] Copia de la base
+- [x] `--ejecutar` (26-dic, 45 min): 4.318 fichas al ISBN de sus créditos, 187 a revisar; verificado (0 de 10 cifras, todas con alternativos)
+- [x] Con OK `sudo docker exec -t gestor-biblioteca node scripts/isbn-de-creditos.js --ejecutar`
 - [ ] Panel: «ISBN de los créditos por revisar» (el ISBN anterior no estaba en los créditos: ¿puesto a mano?)
 - [ ] Después, repetir el seco de la 0.485
 
