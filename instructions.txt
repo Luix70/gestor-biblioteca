@@ -1866,7 +1866,9 @@ de ficheros clasificado por CDU.
         otro libro: el de «Norse Mythology» de Oxford en «The Vikings» de Mentz, el de la Loeb en la «Apología» de
         Gredos), el único de los demás que no la contradice. Que el prefijo de otro «case mejor» no basta: los de
         papel son los más vistos y el ebook perdía siempre. El seco lo cuenta («ISBN de la ficha distinto del de la
-        principal») y la ficha unida lleva una alerta con el motivo; el ISBN anterior pasa a los alternativos.
+        principal») y la ficha unida lleva una alerta con el motivo; el ISBN anterior pasa a los alternativos. El
+        elegido se guarda SIEMPRE en 13 cifras aunque venga en 10 del nombre o de la ficha (seco del NAS 26-dic:
+        «The Universe Inside You» → 1848313535).
       · LOS CRÉDITOS ENLAZAN LAS FICHAS (25-dic, `misma-edicion·enlazadasPorCreditos`): si la página de créditos de
         una ficha nombra el ISBN de otra como otro formato de su edición («e-ISBN for USA only 978-0-500-77378-9» en el
         EPUB de «The Norse Myths» de Larrington, Thames & Hudson; el AZW3 lleva ese ISBN), es la misma edición aunque

@@ -270,6 +270,12 @@ export function etiquetaTexto({ formato, paginas, tamano, principal = false, n =
     return partes.join(' · ');
 }
 
+/** Un ISBN válido, en 13 cifras (un ISBN-10 pasa a su forma de 13; lo inválido, tal cual). */
+function enTrece(isbn) {
+    const valido = isbn ? validarISBN(isbn) : null;
+    return valido ? (isbn10a13(valido) || valido) : isbn;
+}
+
 /**
  * MISMA EDICIÓN CON OTRO ISBN: ¿cuál de los ISBN se queda como el de la ficha?
  *
@@ -286,11 +292,13 @@ export function etiquetaTexto({ formato, paginas, tamano, principal = false, n =
  * Solo LEE. Devuelve { isbn, motivo } o null (= se queda el del principal).
  */
 export async function isbnDeLaEdicion(db, docs, principal) {
-    // ISBN distintos del grupo (en 13 cifras: un ISBN-10 y su 13 son el mismo).
+    // ISBN distintos del grupo (en 13 cifras: un ISBN-10 y su 13 son el mismo). El que se elige se guarda SIEMPRE en
+    // 13 cifras, aunque la ficha o el nombre del fichero lo traigan en 10 (seco del NAS 26-dic: «The Universe Inside
+    // You» → 1848313535, «Developing Analytic Talent» → 1118810090); como en isbn-formato·elegirIsbnDeCreditos.
     const candidatos = new Map();   // comparable → { isbn, doc }
     for (const d of docs) {
         const k = isbnComparable(d.isbn);
-        if (k && !candidatos.has(k)) candidatos.set(k, { isbn: d.isbn, doc: d });
+        if (k && !candidatos.has(k)) candidatos.set(k, { isbn: enTrece(d.isbn), doc: d });
     }
     if (candidatos.size < 2) return null;
     const actual = isbnComparable(principal.isbn);
