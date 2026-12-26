@@ -9,20 +9,38 @@
  *
  * @returns {Promise<{_id: import('mongodb').ObjectId, creada: boolean, nombre: string}|null>}
  */
-import { normalizarAutor, claveAutor } from './autor-normalizar.js';
+import { normalizarAutor, claveAutor, claveAutorNatural, esFormaApellidoNombre } from './autor-normalizar.js';
 import { latinizarNombre } from './transliterar.js';
 
-// Una vez por proceso: índice sobre `clave` y la clave de los autores que aún no la tienen.
+/**
+ * Campos de CLAVE de un autor por su nombre: `clave` (claveAutor) y, solo si está escrito «Apellido, Nombre»,
+ * `clave_natural` (la clave leída «Nombre Apellido»). Un nombre en orden natural no la necesita: su `clave` ya es
+ * la natural. Así «George Orwell» encuentra a «Orwell, George» por `clave_natural` y al revés por `clave`, sin
+ * guardar una segunda clave en los ~100.000 autores (espacio en el Atlas). Lo usan la ingesta, la edición y la
+ * fusión de autores.
+ */
+export function clavesDeAutor(nombre) {
+    const claves = { clave: claveAutor(nombre) };
+    const natural = esFormaApellidoNombre(nombre) ? claveAutorNatural(nombre) : null;
+    if (natural && natural !== claves.clave) claves.clave_natural = natural;
+    return claves;
+}
+
+// Una vez por proceso: índices sobre `clave` y `clave_natural`, y las claves de los autores que aún no las tienen
+// (`clave_natural`, desde el 26-dic: solo los escritos con coma).
 let clavesAseguradas = null;
 export function asegurarClavesAutores(db) {
     if (!clavesAseguradas) {
         clavesAseguradas = (async () => {
             const col = db.collection('autores');
             await col.createIndex({ clave: 1 }).catch(() => {});
-            const sinClave = await col.find({ clave: { $exists: false } }, { projection: { nombre: 1 } }).toArray();
+            await col.createIndex({ clave_natural: 1 }, { sparse: true }).catch(() => {});
+            const sinClave = await col.find({
+                $or: [{ clave: { $exists: false } }, { nombre: /,/, clave_natural: { $exists: false } }],
+            }, { projection: { nombre: 1 } }).toArray();
             for (let i = 0; i < sinClave.length; i += 1000) {
                 const lote = sinClave.slice(i, i + 1000).map((a) => ({
-                    updateOne: { filter: { _id: a._id }, update: { $set: { clave: claveAutor(a.nombre) } } },
+                    updateOne: { filter: { _id: a._id }, update: { $set: clavesDeAutor(a.nombre) } },
                 }));
                 await col.bulkWrite(lote, { ordered: false });
             }
@@ -59,19 +77,36 @@ export async function resolverPersona(db, autorStr) {
         await asegurarClavesAutores(db).catch(() => {});
         existente = await col.findOne({ clave: k }, { sort: { _id: 1 } });
     }
+    // …y en el OTRO ORDEN (26-dic, usuario: «Apellido, Nombre» y «Nombre Apellido» son la misma persona, y se queda
+    // «Apellido, Nombre»). «Carolyne Larrington» encuentra a «Larrington, Carolyne» (su `clave_natural`) y al revés
+    // (la `clave` del que está sin coma). Entre varios, el escrito con coma.
+    let renombrar = null;
+    const kn = claveAutorNatural(nombre);
+    if (!existente && kn && kn.length >= 6) {
+        await asegurarClavesAutores(db).catch(() => {});
+        const cand = await col.find({ $or: [{ clave_natural: kn }, { clave: kn }] }, { sort: { _id: 1 }, limit: 5 }).toArray();
+        existente = cand.find((a) => esFormaApellidoNombre(a.nombre)) || cand[0] || null;
+        // Llega «Apellido, Nombre» y lo que había estaba sin coma: la ficha del autor pasa a la forma con coma (la
+        // de antes queda como nombre alternativo). Solo si lo que llega está limpio (normalizarAutor no lo cambió).
+        if (existente && esFormaApellidoNombre(nombre) && !esFormaApellidoNombre(existente.nombre) && nombre === limpio) {
+            renombrar = nombre;
+        }
+    }
     if (existente) {
         const upd = {};
-        if (limpio !== existente.nombre) upd.$addToSet = { nombres_alternativos: limpio };
+        const alternativo = renombrar ? existente.nombre : (limpio !== existente.nombre ? limpio : null);
+        if (alternativo) upd.$addToSet = { nombres_alternativos: alternativo };
         const setBio = {};
         if (bio.nacimiento && !existente.nacimiento) setBio.nacimiento = bio.nacimiento;
         if (bio.fallecimiento && !existente.fallecimiento) setBio.fallecimiento = bio.fallecimiento;
+        if (renombrar) Object.assign(setBio, { nombre: renombrar, ...clavesDeAutor(renombrar), fecha_actualizacion: new Date() });
         if (Object.keys(setBio).length) upd.$set = setBio;
         if (Object.keys(upd).length) await col.updateOne({ _id: existente._id }, upd).catch(() => {});
-        return { _id: existente._id, creada: false, nombre: existente.nombre };
+        return { _id: existente._id, creada: false, nombre: renombrar || existente.nombre };
     }
 
     const doc = { nombre };
-    if (k) doc.clave = k;
+    if (k) Object.assign(doc, clavesDeAutor(nombre));
     if (alternativos.length) doc.nombres_alternativos = alternativos;
     if (bio.nacimiento) doc.nacimiento = bio.nacimiento;
     if (bio.fallecimiento) doc.fallecimiento = bio.fallecimiento;

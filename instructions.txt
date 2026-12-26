@@ -1507,6 +1507,23 @@ de ficheros clasificado por CDU.
         persona (674 grupos; se queda la mejor escrita: «René Chartrand»), 2 quita los «[?]_» de los libros que tienen
         sus autores de verdad (194) o los sustituye por los de la autoridad del ISBN, 3 retira los «[?]_» sin libros.
         Los que no tienen sustituto (~160) → selección «Autor artefacto sin sustituto».
+      · NOMBRE EN OTRO ORDEN (26-dic, decisión del usuario: «Apellido, Nombre» y «Nombre Apellido» son la misma
+        persona y se queda «Apellido, Nombre»). `claveAutor` no cambiaba el orden de las palabras: había 6.069
+        parejas («Orwell, George» / «George Orwell», «García Hortelano, Juan» / «Juan García Hortelano») en ~25.000
+        usos. Regla pura en `autor-normalizar`: `partesApellidoNombre` (una coma, o coma + sufijo «Jr.»; partes de
+        ≤4 palabras — si no, es una lista o una institución), `claveAutorNatural` (la clave leída «Nombre Apellido»)
+        y `nombreCanonicoApellidoNombre` (la grafía MEJOR ESCRITA del grupo — sin mala decodificación, sin punto
+        final, con mayúsculas, acentos y espacios tras las iniciales — puesta con coma, con tantas palabras de
+        apellido como la grafía con coma: «Jasanoff, Sheila.» + «Sheila Jasanoff» → «Jasanoff, Sheila»).
+        INGESTA: `resolver-persona` busca también por la clave en el otro orden (campo `clave_natural`, solo en los
+        autores escritos con coma, índice disperso; `clavesDeAutor` lo calcula y lo usan también la edición y la
+        fusión), y si llega «Apellido, Nombre» y lo que había estaba sin coma, la ficha del autor pasa a la forma con
+        coma. Un nombre NUEVO sin coma se guarda tal cual (no se sabe dónde empieza el apellido). ATRASO: fase 4 de
+        `scripts/depurar-autores.js` (`--fases 4`, seco por defecto; medido en el PC: 6.069 grupos, 6.103 autores,
+        765 cambian de grafía). Se queda el registro con biografía/foto, luego el escrito con coma, luego el de más
+        libros. `fusionarAutores` re-apunta ahora también las fichas archivadas (`biblioteca_fusionados.ficha`), para
+        que separar una versión no traiga un autor borrado. Partículas: «van Creveld, Martin», «de Hamel,
+        Christopher» (forma de biblioteca); el epíteto «Procopio de Cesarea» queda «de Cesarea, Procopio» (a mano).
     PORTADA QUE NO EXISTE (2026-10-07). Si el fichero de `portada` no está (aunque apunte dentro de su carpeta), la
       carátula del catálogo salía en blanco con el carrusel bueno: Integridad («Imágenes fuera de su carpeta») y
       reparar-rutas-imagenes toman la del carrusel marcada como portada. separar-carpetas-compartidas ya no apunta

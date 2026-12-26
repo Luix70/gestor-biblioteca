@@ -16,7 +16,7 @@ import { DIR_CDU } from '../mantenimiento/util-mantenimiento.js';
 import { decodificarImagen } from './imagen-base64.js';
 import { ROLES_VALIDOS } from './contribuciones.js';
 import { indexarDoc } from './indice-busqueda.js';
-import { claveAutor } from './autor-normalizar.js';
+import { clavesDeAutor } from './resolver-persona.js';
 
 const oid = (id) => (ObjectId.isValid(id) ? new ObjectId(id) : null);
 
@@ -297,7 +297,13 @@ export async function editarAutor(db, id, cambios = {}) {
 
     if ('nombre' in cambios) {
         const n = String(cambios.nombre || '').trim();
-        if (n) { set.nombre = n; set.clave = claveAutor(n); } // el nombre principal no se borra: si viene vacío, se ignora
+        // El nombre principal no se borra: si viene vacío, se ignora. Las claves (`clave` y, con coma, `clave_natural`)
+        // siguen al nombre; la natural sobra si deja de estar escrito «Apellido, Nombre».
+        if (n) {
+            Object.assign(set, clavesDeAutor(n));
+            set.nombre = n;
+            if (!set.clave_natural) unset.clave_natural = '';
+        }
     }
     if ('biografia' in cambios) {
         const b = String(cambios.biografia || '').trim();
@@ -416,6 +422,14 @@ export async function fusionarAutores(db, destinoId, ids = []) {
         reasignadosContrib++;
         tocados.add(String(doc._id));
     }
+
+    // 3) Fichas ARCHIVADAS al unir versiones (`biblioteca_fusionados.ficha`): al separar una versión se restaura su
+    //    ficha tal cual, y con el id de una A apuntaría a un autor borrado (26-dic). Se re-apuntan también.
+    const colFus = db.collection('biblioteca_fusionados');
+    await colFus.updateMany({ 'ficha.autores': { $in: absorbidosIds } },
+        { $set: { 'ficha.autores.$[a]': destino._id } }, { arrayFilters: [{ a: { $in: absorbidosIds } }] }).catch(() => {});
+    await colFus.updateMany({ 'ficha.contribuciones.persona': { $in: absorbidosIds } },
+        { $set: { 'ficha.contribuciones.$[c].persona': destino._id } }, { arrayFilters: [{ 'c.persona': { $in: absorbidosIds } }] }).catch(() => {});
 
     // Borrar las A (ya sin referencias en autores[] ni en contribuciones[]).
     await colAutores.deleteMany({ _id: { $in: absorbidosIds } });

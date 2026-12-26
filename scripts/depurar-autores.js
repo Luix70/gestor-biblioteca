@@ -11,22 +11,28 @@
  *      sustituye por los de la autoridad de su ISBN (Fichero local; con `--online`, también la BNE y OpenLibrary en
  *      línea). Sin sustituto, se deja y va a la selección «Autor artefacto sin sustituto».
  *   3. Los «[?]_» que se quedan sin libros se retiran.
+ *   4. NOMBRE EN OTRO ORDEN (26-dic, decisión del usuario: son la misma persona y se queda «Apellido, Nombre»):
+ *      «Orwell, George» / «George Orwell», «García Hortelano, Juan» / «Juan García Hortelano» se funden en uno
+ *      (autor-normalizar · claveAutorNatural). El nombre que queda es la grafía MEJOR ESCRITA del grupo puesta con
+ *      coma (nombreCanonicoApellidoNombre: «Jasanoff, Sheila.» + «Sheila Jasanoff» → «Jasanoff, Sheila»); las demás,
+ *      a sus nombres alternativos. Medido el 26-dic: 6.069 grupos, 6.103 autores que se funden. La ingesta ya no
+ *      los repite (resolver-persona busca también por `clave_natural`).
  * Antes de fundir o retirar, cada autor se copia en `autores_retirados`; en cada libro, diario `deshacer[]`.
  * La ingesta ya no los crea (autor-normalizar · depurarAutores; resolver-persona reconoce las grafías).
  *
  *   sudo docker exec -it gestor-biblioteca node scripts/depurar-autores.js                       (en seco)
  *   sudo docker exec -it gestor-biblioteca node scripts/depurar-autores.js --ejecutar [--online]
- *   … --fases 1,2,3    solo esas fases
+ *   … --fases 1,2,3    solo esas fases (por defecto, las cuatro; la 4 sola: --fases 4)
  */
 import 'dotenv/config';
 import '../src/utils/log-script.js';   // marca de tiempo en pantalla + registro en logs/scripts (estándar)
 import '../src/config.js';
 import { conectarDB } from '../src/database.js';
 import { progreso } from '../src/utils/progreso-cli.js';
-import { claveAutor, normalizarAutor, depurarAutores } from '../src/utils/autor-normalizar.js';
+import { claveAutor, normalizarAutor, depurarAutores, claveAutorNatural, esFormaApellidoNombre, nombreCanonicoApellidoNombre } from '../src/utils/autor-normalizar.js';
 import { esAutorArtefacto } from '../src/utils/parsear-nombre.js';
 import { fusionarAutores } from '../src/utils/gestion-autores.js';
-import { resolverPersona, asegurarClavesAutores } from '../src/utils/resolver-persona.js';
+import { resolverPersona, asegurarClavesAutores, clavesDeAutor } from '../src/utils/resolver-persona.js';
 import { buscarAutoridadPorISBN } from '../src/utils/autoridad-isbn.js';
 import { buscarPorCriterios } from '../src/utils/buscador-bibliografico.js';
 import { variantesISBN } from '../src/utils/identificadores.js';
@@ -37,7 +43,7 @@ const args = process.argv.slice(2);
 const arg = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : null; };
 const EJECUTAR = args.includes('--ejecutar');
 const ONLINE = args.includes('--online');
-const FASES = new Set(String(arg('--fases') || '1,2,3').split(',').map((x) => x.trim()));
+const FASES = new Set(String(arg('--fases') || '1,2,3,4').split(',').map((x) => x.trim()));
 const ORIGEN = 'depurar-autores';
 const PREFIJO_BASURA = '[?]_';
 const SELECCION = 'Autor artefacto sin sustituto';
@@ -203,6 +209,63 @@ if (FASES.has('3')) {
       await colAut.deleteOne({ _id: a._id });
     }
   }
+}
+
+// ─── 4. La misma persona con el nombre en otro orden ──────────────────────────────────────────────────────
+if (FASES.has('4')) {
+  const autores = await colAut.find({}, { projection: { nombre: 1, biografia: 1, foto: 1 } }).toArray();
+  // Libros por autor (como autor o como colaborador): para elegir el registro que se queda.
+  const usos = new Map();
+  for (const f of await bib.aggregate([{ $project: { a: { $setUnion: [{ $ifNull: ['$autores', []] }, { $ifNull: ['$contribuciones.persona', []] }] } } },
+    { $unwind: '$a' }, { $group: { _id: '$a', n: { $sum: 1 } } }]).toArray()) usos.set(String(f._id), f.n);
+  const grupos = new Map();
+  for (const a of autores) {
+    if (String(a.nombre || '').startsWith(PREFIJO_BASURA)) continue;
+    const k = claveAutorNatural(a.nombre);
+    if (!k || k.length < 6) continue;
+    if (!grupos.has(k)) grupos.set(k, []);
+    grupos.get(k).push({ ...a, n: usos.get(String(a._id)) || 0 });
+  }
+  // Solo los grupos con las DOS formas (una con coma y otra sin): los de la misma forma son de la fase 1.
+  const lista = [...grupos.values()]
+    .filter((g) => g.some((a) => esFormaApellidoNombre(a.nombre)) && g.some((a) => !esFormaApellidoNombre(a.nombre)))
+    .map((g) => {
+      // El REGISTRO que se queda: el de trabajo hecho (biografía/foto), el escrito con coma, el de más libros, el más
+      // antiguo. Su NOMBRE: la grafía mejor escrita del grupo, con coma.
+      const destino = [...g].sort((a, b) => (!!(b.biografia || b.foto) - !!(a.biografia || a.foto))
+        || (esFormaApellidoNombre(b.nombre) - esFormaApellidoNombre(a.nombre)) || (b.n - a.n) || (String(a._id) < String(b._id) ? -1 : 1))[0];
+      return { destino, grupo: g, canon: nombreCanonicoApellidoNombre(g.map((a) => a.nombre)) || destino.nombre };
+    });
+  const libros = lista.reduce((s, x) => s + x.grupo.reduce((t, a) => t + a.n, 0), 0);
+  const renombrados = lista.filter((x) => x.canon !== x.destino.nombre).length;
+  console.log(`4 · La misma persona con el nombre en otro orden: ${lista.length} grupos · ${lista.reduce((s, x) => s + x.grupo.length - 1, 0)} autores se funden · ${libros} usos en libros (como autor o colaborador)`);
+  console.log(`     el que se queda cambia de grafía (la mejor escrita, con coma): ${renombrados}`);
+  for (const { canon, grupo } of lista.slice(0, 25)) {
+    console.log(`     «${canon}» ← ${grupo.map((a) => `«${a.nombre}» (${a.n})`).join(', ')}`);
+  }
+  if (EJECUTAR && lista.length) {
+    await asegurarClavesAutores(db).catch(() => {});   // índice de `clave_natural` y las que falten
+    const p = progreso(lista.length, 'Fundiendo nombres en otro orden');
+    for (const { destino, grupo, canon } of lista) {
+      p.paso(canon);
+      const otros = grupo.filter((a) => a !== destino);
+      for (const a of otros) await retirarCopia(await colAut.findOne({ _id: a._id }) || a, 'el mismo nombre en otro orden', { fundido_en: destino._id });
+      const r = await fusionarAutores(db, String(destino._id), otros.map((a) => String(a._id)));
+      if (!r.ok) { p.nota(`  ⚠ «${canon}»: ${r.motivo}`); continue; }
+      // Nombre canónico y sus claves; la grafía de antes, a los alternativos.
+      const upd = { $set: { nombre: canon, ...clavesDeAutor(canon), fecha_actualizacion: new Date() } };
+      if (canon !== destino.nombre) {
+        await colAut.updateOne({ _id: destino._id }, { $addToSet: { nombres_alternativos: destino.nombre } });
+        // Los libros que ya eran suyos también cambian de nombre de autor: sus sidecars (registro.json) se rehacen
+        // con la campaña «sidecars», que mira la fecha de modificación.
+        await bib.updateMany({ $or: [{ autores: destino._id }, { 'contribuciones.persona': destino._id }] }, { $set: { fecha_actualizacion: new Date() } });
+      }
+      await colAut.updateOne({ _id: destino._id }, upd);
+      await colAut.updateOne({ _id: destino._id }, { $pull: { nombres_alternativos: canon } });
+    }
+    p.fin();
+  }
+  console.log('');
 }
 
 console.log(`\n=== ${EJECUTAR ? 'HECHO' : 'DRY-RUN'} ===`);

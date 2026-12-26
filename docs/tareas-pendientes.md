@@ -51,6 +51,16 @@ del nombre / el que no contradice a la editorial): **repetir el seco** antes de 
 - [ ] Panel: «Ediciones por revisar» (991 fichas, 458 grupos)
 - [ ] Reindexar la búsqueda (3 fichas quedaron sin actualizar en el índice: «database is locked» durante la unión)
 
+### 0.487 La misma persona con el nombre en otro orden (26-dic) — en el NAS
+«Orwell, George» / «George Orwell»: 6.069 parejas, ~25.000 usos en libros. Se queda «Apellido, Nombre» (usuario).
+Ingesta arreglada (`resolver-persona` busca por `clave_natural`). Seco en el PC: 6.069 grupos, 6.103 autores se
+funden, 765 cambian de grafía.
+- [ ] Desplegar
+- [ ] Copia de la base
+- [ ] `sudo docker exec -t gestor-biblioteca node scripts/depurar-autores.js --fases 4` → revisar → con OK `--fases 4 --ejecutar`
+- [ ] Después: reindexar la búsqueda (los nombres de autor cambian en ~25.000 libros) y dejar que la campaña «sidecars» rehaga los registro.json
+- [ ] A mano en Autores: «de Cesarea, Procopio» → «Procopio de Cesarea»
+
 ### 0.49 Autores que no son el autor + revisión de títulos (23-dic) — en el NAS
 Cuentas («Administrator», «Unknown», «cmolinab»…) y autores que el nombre del fichero desmiente sin duda («Bruno» en
 Rayuela). Ingesta arreglada (lector-pdf, lector-epub, autoresConAncla con `protegidos`). En seco desde el PC: **1.527

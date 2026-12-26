@@ -63,6 +63,89 @@ export function claveAutor(nombre) {
         .trim();
 }
 
+// ─── «Apellido, Nombre» y «Nombre Apellido»: la misma persona (usuario 26-dic) ──────────────────────────────
+// Medido el 26-dic: 6.069 parejas de autores («Orwell, George» / «George Orwell», «García Hortelano, Juan» / «Juan
+// García Hortelano») en ~19.000 libros, porque claveAutor no cambia el orden de las palabras. La forma que se queda
+// es «Apellido, Nombre» (decisión del usuario).
+const RE_SUFIJO_NOMBRE = /^(?:jr|sr|ii|iii|iv|v|phd|ph\.\s*d|md|esq)\.?$/i;
+const MAX_PALABRAS_PARTE = 4;   // «Gallego Urrutia, María Teresa» cabe; una lista de personas con comas, no
+
+/**
+ * Las PARTES de un nombre escrito «Apellido, Nombre[, Jr.]», o null si no tiene esa forma (sin coma; varias comas
+ * que no son un sufijo — una lista de personas —; partes de más de 4 palabras — una institución —).
+ * @returns {{ apellido: string, nombre: string, sufijo: string }|null}
+ */
+export function partesApellidoNombre(texto) {
+    const t = String(texto || '').trim();
+    if (!t.includes(',')) return null;
+    const partes = t.split(',').map((x) => x.trim()).filter(Boolean);
+    let sufijo = '';
+    if (partes.length >= 3 && RE_SUFIJO_NOMBRE.test(partes[partes.length - 1])) sufijo = partes.pop();
+    if (partes.length !== 2) return null;
+    const [apellido, nombre] = partes;
+    const palabras = (x) => x.split(/\s+/).length;
+    if (palabras(apellido) > MAX_PALABRAS_PARTE || palabras(nombre) > MAX_PALABRAS_PARTE) return null;
+    return { apellido, nombre, sufijo };
+}
+
+/**
+ * CLAVE EN ORDEN NATURAL: la de claveAutor, pero leyendo «Apellido, Nombre» como «Nombre Apellido». «Orwell,
+ * George» y «George Orwell» dan la misma. Un nombre sin coma da su claveAutor de siempre; uno con comas que no tiene
+ * la forma «Apellido, Nombre» (partesApellidoNombre), null — no se empareja con nadie por el orden.
+ */
+export function claveAutorNatural(texto) {
+    const t = String(texto || '').trim();
+    if (!t.includes(',')) return claveAutor(t);
+    const p = partesApellidoNombre(t);
+    return p ? claveAutor(`${p.nombre} ${p.apellido} ${p.sufijo}`) : null;
+}
+
+/** ¿Está escrito «Apellido, Nombre»? */
+export const esFormaApellidoNombre = (texto) => !!partesApellidoNombre(texto);
+
+// Letras fuera del alfabeto latino dentro de un nombre latino: texto mal decodificado («Stojmenovic鑴よ仜, Ivan.»).
+const RE_NO_LATINO = /[^\p{Script=Latin}\p{M}\s.,'’`´\-()]/u;
+
+/**
+ * NOMBRE CANÓNICO de un grupo de grafías de la MISMA persona en distinto orden (misma claveAutorNatural): la grafía
+ * mejor escrita — sin restos de mala decodificación, limpia (normalizarAutor no la cambia: sin punto final ni «..»),
+ * con mayúsculas y minúsculas, con acentos, con los espacios tras las iniciales —, puesta en la forma «Apellido,
+ * Nombre». Cuántas palabras son apellido lo dice una grafía que ya está con coma («García Hortelano, Juan» → 2): de
+ * «Juan García Hortelano» sale «García Hortelano, Juan». Si el resultado no conserva la clave (las palabras no se
+ * corresponden), se queda la mejor de las que ya tienen coma, tal cual.
+ * @param nombres grafías del grupo (al menos una con coma)
+ */
+export function nombreCanonicoApellidoNombre(nombres) {
+    const lista = [...new Set((nombres || []).map((x) => String(x || '').trim()).filter(Boolean))];
+    const conComa = lista.filter(esFormaApellidoNombre);
+    if (!conComa.length) return null;
+    const nota = (t) => [
+        !RE_NO_LATINO.test(t),
+        normalizarAutor(t).nombre === t,
+        /\p{Ll}/u.test(t) && /\p{Lu}/u.test(t),
+        /[À-ſ]/.test(t),
+        (t.match(/\. /g) || []).length,
+    ];
+    const mejor = (a, b) => {
+        const [x, y] = [nota(a), nota(b)];
+        for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return Number(y[i]) - Number(x[i]);
+        return 0;
+    };
+    const mejorConComa = [...conComa].sort(mejor)[0];
+    const elegida = [...lista].sort(mejor)[0];
+    if (esFormaApellidoNombre(elegida)) return elegida;
+    // La mejor está en orden natural: se pone con coma, con tantas palabras de apellido como la mejor con coma.
+    const ref = partesApellidoNombre(mejorConComa);
+    let palabras = elegida.split(/\s+/);
+    let sufijo = '';
+    if (palabras.length > 2 && RE_SUFIJO_NOMBRE.test(palabras[palabras.length - 1].replace(/,$/, ''))) sufijo = palabras.pop().replace(/,$/, '');
+    palabras = palabras.map((w) => w.replace(/,$/, ''));
+    const nAp = ref.apellido.split(/\s+/).length;
+    if (palabras.length <= nAp) return mejorConComa;
+    const canon = `${palabras.slice(-nAp).join(' ')}, ${palabras.slice(0, -nAp).join(' ')}${sufijo ? `, ${sufijo}` : ''}`;
+    return claveAutorNatural(canon) === claveAutorNatural(mejorConComa) ? canon : mejorConComa;
+}
+
 /**
  * DEPURA la lista de autores de un documento antes de resolverla: separa las cadenas con varias personas
  * («A & B & C»), quita los ARTEFACTOS uno a uno (antes solo si lo eran TODOS: «Canada Research Chair In
