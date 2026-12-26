@@ -41,10 +41,15 @@ Solo la misma edición: nunca otra editorial, año, traductor ni los clásicos c
 (paso 5d). En seco desde el PC (sin ver los ficheros): ~925 grupos seguros, ~940 fichas sobrantes. Seco del NAS
 24-dic: 928 seguros / 298 por revisar. Ampliado el 25-dic (subtítulo, «[Retail]», ISBN que queda = el del ebook / el
 del nombre / el que no contradice a la editorial): **repetir el seco** antes de ejecutar.
-- [ ] Desplegar
-- [ ] Copia de la base
-- [ ] `sudo docker exec -t gestor-biblioteca node scripts/fusionar-versiones.js --misma-edicion` → revisar ejemplos → con OK `--misma-edicion --ejecutar`
-- [ ] Panel: «Ediciones por revisar»
+- [x] Desplegar (1384)
+- [x] Copia de la base
+- [x] `sudo docker exec -t gestor-biblioteca node scripts/fusionar-versiones.js --misma-edicion` → revisar ejemplos → con OK `--misma-edicion --ejecutar`
+  — **ejecutado 26-dic** (19:15-21:00): 1.163 grupos unidos, 1.190 fichas retiradas (archivadas, con redirección),
+  173 fichas con el ISBN de otra versión (`isbn_fichero` = el de su fichero; ninguna en 10 cifras). Verificado: 0
+  `doc_origen` vivos; las 132 versiones sin ISBN son ficheros que no lo tenían. Marca `ajustes.versiones.misma_edicion`
+  fijada: la campaña aplica la regla desde ahora.
+- [ ] Panel: «Ediciones por revisar» (991 fichas, 458 grupos)
+- [ ] Reindexar la búsqueda (3 fichas quedaron sin actualizar en el índice: «database is locked» durante la unión)
 
 ### 0.49 Autores que no son el autor + revisión de títulos (23-dic) — en el NAS
 Cuentas («Administrator», «Unknown», «cmolinab»…) y autores que el nombre del fichero desmiente sin duda («Bruno» en
