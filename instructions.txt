@@ -1819,7 +1819,18 @@ de ficheros clasificado por CDU.
         partes, `--limite N` para probar. En seco el 22-dic: 5.708 grupos SEGUROS (2.503 de formatos distintos,
         3.205 del mismo formato) con 6.593 fichas sobrantes, ~21 MB de la base principal; 624 por revisar; 732
         de títulos distintos con el mismo ISBN.
-      · «🔗 Fusionar versiones» (selección del panel) ya acepta formatos distintos.
+      · UNIR A MANO (26-dic, usuario: «faltará una acción para unir dos documentos en uno, con los archivos como
+        versiones»): «🔗 Fusionar versiones» en la barra de la selección del Catálogo y «🔗 Unir con otro
+        documento…» en las ⚙️ Acciones de la ficha (busca el otro por título/autor/ISBN y lo marcas). Las dos
+        enseñan antes el PLAN (`POST /documentos/fusionar-versiones/plan`, `fusionar-versiones·planFusionManual`,
+        sin tocar nada): cada documento con su fichero, formato, ISBN, páginas, año y CDU, y TÚ marcas cuál se queda
+        (por defecto la regla general: la de más trabajo tuyo / más completa); avisos de lo que la fusión automática
+        habría frenado (títulos distintos, ISBN distintos, tomos, páginas muy distintas, ISBN dudoso…). Acepta
+        formatos distintos y otro ISBN (cada fichero conserva el suyo). Nunca se RETIRA un documento con material
+        propio (adjuntos, audio, libro HTML/con material/audiolibro, árbol fijo de colección, tomo de una obra —
+        `motivoNoRetirable`): ese puede quedarse, no irse; y el papel nunca se une. Se deshace con «🗂️ Versiones →
+        ✂️ Separar». Al unir, la misma persona con otra grafía en las dos fichas («Larrington, Carolyne» /
+        «Carolyne Larrington») no se pone dos veces (`mismoNombreAutor`).
       · EL PAPEL NUNCA SE UNE (22-dic, usuario): un ejemplar en papel es un objeto físico (estantería, etiqueta NFC)
         con su propia ficha. No se une con su PDF/EPUB ni con otro ejemplar en papel, AUNQUE TENGAN EL MISMO ISBN: ni
         el script, ni la campaña, ni la ingesta (una captura de cámara con el ISBN de un PDF ya catalogado), ni
@@ -2230,7 +2241,7 @@ de ficheros clasificado por CDU.
         las versiones solo acababan en la Papelera con la carpeta).
       · scripts/fusionar-versiones.js: por defecto clasifica y crea selecciones «Versiones por revisar <ISBN> (N)»
         y «ISBN compartido <ISBN> (N)» (sin tocar documentos); --ejecutar fusiona los seguros (--isbn, --limite).
-      · Acción «🔗 Fusionar versiones» (barra de la selección): fusiona los que TÚ elijas (rechaza formatos distintos).
+      · Acción «🔗 Fusionar versiones» (barra de la selección) y «🔗 Unir con otro documento…» (ficha): fusiona los que TÚ elijas, con plan previo y eligiendo cuál se queda (ver «UNIR A MANO»).
       · detectar-portadas-artefacto: el mismo ISBN ya es la misma obra (822 selecciones «Portada sospechosa» cuyos
         documentos compartían ISBN, borradas a petición del usuario el 29-sep).
 

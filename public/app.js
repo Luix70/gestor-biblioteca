@@ -4050,6 +4050,7 @@ function pintarDoc(r, ctx) {
       ${r.archivo_url ? `<button class="fbtn admin-only" id="actSustFich" title="La ficha es buena pero el FICHERO no (un capítulo suelto, una copia mutilada, otra edición): subir el bueno conservando todos los datos de la ficha. Con el anterior eliges: Papelera, catalogarlo aparte o apartarlo para revisión.">🔁 Sustituir fichero</button>` : ''}
       <button class="fbtn admin-only" id="actConfEd" title="${d.editorial_confirmada ? 'La editorial ya está confirmada. Pulsa para QUITAR la confirmación.' : 'Dar por BUENA la editorial de este documento: sale de las selecciones «Editorial sin confirmar / a revisar» y los scripts de editoriales ya no la tocan.'}">${d.editorial_confirmada ? '✅ Editorial confirmada' : '✅ Confirmar editorial'}</button>
       <button class="fbtn admin-only" id="actRehash" title="Recalcular el hash del fichero de ESTE documento (tras modificarlo: quitar una página, anotarlo…). El anterior se conserva.">#️⃣ Regenerar hash</button>
+      <button class="fbtn admin-only" id="actUnirOtro" title="Este libro está catalogado OTRA vez (otro formato, otro escaneo, la misma edición con otro ISBN): buscar esa otra ficha y unir las dos en una, con los ficheros como versiones. Antes verás el plan y elegirás cuál se queda.">🔗 Unir con otro documento…</button>
       <button class="fbtn admin-only" id="actCoCap" title="¿Es este documento un CAPÍTULO de un libro mayor? Busca en el catálogo sus co-capítulos (misma obra, mismo ISBN, mismo título, nombres de la misma serie ingeridos a la vez) para unirlos en un solo PDF.">📑 Co-capítulos</button>
       <button class="fbtn admin-only" id="actPortSosp" title="Portada FALSA (la misma imagen en libros distintos): quitarla, re-extraerla omitiendo la sospechosa, o poner la primera página de texto. Solo cambia la portada.">🚩 Portada sospechosa…</button>
       <button class="fbtn admin-only" id="actSinopsis" title="Busca la sinopsis de ESTE documento por su ISBN en el Fichero local y, si no está, en OpenLibrary y Google Books. Sin IA. Opciones: forzar (reemplazar la que tenga) y solo Fichero local (sin salir a internet).">📝 Buscar sinopsis</button>
@@ -4141,6 +4142,7 @@ function pintarDoc(r, ctx) {
     if ($('#actPortSosp')) $('#actPortSosp').onclick = () => portadaSospechosaLote([d._id], { alTerminar: () => verDoc(d._id, detalle && detalle.ctx) });
     if ($('#actRehash')) $('#actRehash').onclick = () => regenerarHashLote([d._id], { alTerminar: () => verDoc(d._id, detalle && detalle.ctx) });
     if ($('#actCoCap')) $('#actCoCap').onclick = () => coCapitulosFicha(d._id);
+    if ($('#actUnirOtro')) $('#actUnirOtro').onclick = () => unirConOtroFicha(d);
     if ($('#actConfEd')) $('#actConfEd').onclick = () => confirmarEditorialLote([d._id], { quitar: !!d.editorial_confirmada, alTerminar: () => verDoc(d._id, detalle && detalle.ctx) });
     if ($('#actSinopsis')) $('#actSinopsis').onclick = () => sinopsisLote([d._id], { alTerminar: () => verDoc(d._id, detalle && detalle.ctx) });
     if (cr) cr.onclick = () => fichaReprocesar(d._id);
@@ -9214,7 +9216,7 @@ function renderBulk() {
     ${ROL === 'admin' ? '<button class="btn pri" id="bkSelShare" title="Compartir estos documentos: enlace/QR de SOLO LECTURA (ver + descargar), con caducidad opcional. Es una foto fija; no crea una selección guardada.">🔗 Compartir selección</button>' : ''}
     <button class="btn" id="bkPortada" title="Asignar la MISMA imagen de portada a todos los seleccionados. Se añade como portada; las imágenes que ya tengan se conservan en el carrusel.">🖼️ Portada común</button>
     ${ROL === 'admin' ? '<button class="btn admin-only" id="bkReimg" title="Re-extraer del PROPIO fichero la portada Y las imágenes de catalogación (5 páginas frontales + contraportada, saltando las páginas en blanco), reemplazando las actuales (equivocadas). Conserva las imágenes que hayas añadido a mano. Trabajo en 2º plano.">🖼️ Reextraer imágenes</button>' : ''}
-    ${ROL === 'admin' ? '<button class="btn admin-only" id="bkFusion" title="Los documentos seleccionados son el MISMO libro (otro formato —PDF, EPUB, MOBI—, otro escaneo, otra conversión): se fusionan en UNA ficha, conservando TODOS los ficheros como versiones.">🔗 Fusionar versiones</button>' : ''}
+    ${ROL === 'admin' ? '<button class="btn admin-only" id="bkFusion" title="Los documentos seleccionados son el MISMO libro (otro formato —PDF, EPUB, MOBI—, otro escaneo, otra conversión, la misma edición con otro ISBN): se unen en UNA ficha, conservando TODOS los ficheros como versiones. Antes verás el plan y elegirás cuál se queda.">🔗 Fusionar versiones</button>' : ''}
     ${ROL === 'admin' ? '<button class="btn admin-only" id="bkUnirCap" title="Los documentos seleccionados son CAPÍTULOS de un mismo libro (se colaron uno a uno): se cosen en un solo PDF en orden de lectura, con índice de capítulos, y los capítulos quedan como adjunto. El más completo se queda con los datos de todos; los demás redirigen a él. Antes de unir verás el plan.">📑 Unir capítulos</button>' : ''}
     ${ROL === 'admin' ? '<button class="btn admin-only" id="bkRehash" title="Recalcular el hash (SHA-256) del fichero de cada documento: tras MODIFICARLO (quitar una página, anotarlo…) el de la ingesta queda viejo. El anterior se conserva; en un PDF se recuentan las páginas. Trabajo en 2º plano.">#️⃣ Regenerar hash</button>' : ''}
     ${ROL === 'admin' ? '<button class="btn admin-only" id="bkPortSosp" title="Para portadas FALSAS (la misma imagen en libros distintos: banner de un grupo de ripeo, «cover not available»…): quitar la portada, re-extraerla omitiendo la sospechosa, o poner la primera página de texto. Solo cambia la portada; conserva las demás imágenes.">🚩 Portada sospechosa…</button>' : ''}
@@ -9572,15 +9574,63 @@ async function seguirReextraccion(total) {
     cancelado || e.fallidos ? 'warn' : 'ok',
   );
 }
-// FUSIONAR VERSIONES: los documentos elegidos son el MISMO libro catalogado varias veces (mismo ISBN y formato,
-// ficheros algo distintos). Quedan en uno: el principal (el de más trabajo tuyo / más completo) hereda los datos que
-// le falten, los ficheros de los demás pasan a su carpeta como versiones (se abren desde el selector del visor), las
-// selecciones y fichas de lectura apuntan a él y los ids retirados redirigen a él. Rechaza formatos distintos.
-async function fusionarVersionesLote(ids) {
+// FUSIONAR VERSIONES (a mano): los documentos elegidos son el MISMO libro (otro formato, otro escaneo, la misma
+// edición con otro ISBN). Quedan en UNA ficha: la que eliges (por defecto la de más trabajo tuyo / más completa)
+// hereda lo que le falte —los autores y colaboradores se UNEN—, los ficheros de los demás pasan a su carpeta como
+// versiones (cada uno con su ISBN; «🗂️ Versiones» los lista y deja separarlos otra vez), las selecciones y fichas de
+// lectura apuntan a ella y los ids retirados redirigen a ella. Antes se ve el PLAN: los documentos, cuál se queda y
+// los avisos que la fusión automática habría puesto. Se usa desde la selección del Catálogo y desde la ficha
+// («🔗 Unir con otro documento…», con `alTerminar` para abrir la ficha que queda).
+async function fusionarVersionesLote(ids, { alTerminar = null } = {}) {
   if (ids.length < 2) { toast('Elige al menos dos documentos', 'warn'); return; }
-  if (!confirm(`Se FUSIONARÁN ${ids.length} documentos en uno solo.\n\nÚsalo solo si son el MISMO libro (otro formato —PDF, EPUB, MOBI—, otro escaneo, otra conversión). Se conservan TODOS los ficheros como versiones (se eligen en el selector «📄 Texto» de la ficha); los documentos retirados redirigen al que queda y sus fichas se archivan. ¿Seguir?`)) return;
+  let plan;
+  try { plan = await api('/documentos/fusionar-versiones/plan', { method: 'POST', body: JSON.stringify({ ids }) }); }
+  catch (err) { toast(err.message, 'bad'); return; }
+  if (!plan.ok) { toast(plan.motivo || 'No se pueden unir', 'bad'); return; }
+  const fila = (d) => {
+    const fijo = d.no_retirable;
+    const datos = [
+      (d.formatos || []).join('+').toUpperCase(),
+      d.isbn ? 'ISBN ' + d.isbn : 'sin ISBN',
+      d.paginas ? d.paginas + ' págs.' : '',
+      d['año_edicion'] || '',
+      d.cdu ? 'CDU ' + d.cdu : '',
+      d.n_versiones ? `ya con ${d.n_versiones} versión(es)` : '',
+    ].filter(Boolean).join(' · ');
+    return `<label style="display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--line)">
+      <input type="radio" name="fvPrin" value="${esc(d._id)}"${d._id === plan.principal ? ' checked' : ''} style="width:16px;height:16px;flex:0 0 auto;margin-top:4px">
+      ${d.portada ? `<img src="${esc(encUrl(d.portada))}" loading="lazy" style="width:42px;height:58px;object-fit:cover;border-radius:4px;flex:none">` : '<div style="width:42px;height:58px;flex:none;display:grid;place-items:center">📕</div>'}
+      <span style="min-width:0">
+        <b>${esc(d.titulo || '')}</b>${(d.autores || []).length ? ` <span class="muted">— ${esc(d.autores.join(', '))}</span>` : ''}
+        <div class="muted" style="font-size:12px;word-break:break-all">${esc(d.nombre_archivo || '(sin fichero)')}</div>
+        <div class="muted" style="font-size:12px">${esc(datos)}</div>
+        ${fijo ? `<div style="font-size:12px;color:var(--warn,#c80)">⚠ Solo puede quedarse: ${esc(fijo)}</div>` : ''}
+      </span>
+    </label>`;
+  };
+  const eleccion = await new Promise((resolve) => {
+    $('#cmpModal').innerHTML = `<div class="box card" style="max-width:640px;width:94vw;max-height:90vh;overflow:auto">
+      <h3 style="margin:0 0 4px">🔗 Unir en una ficha</h3>
+      <div class="muted" style="font-size:12px;margin-bottom:8px">Marca la ficha que se <b>QUEDA</b>. Las demás se retiran: sus ficheros pasan a ella como versiones (cada uno con su ISBN), sus autores y colaboradores se <b>añaden</b>, los huecos se rellenan y sus enlaces redirigen a la que queda. Se puede deshacer con «🗂️ Versiones → ✂️ Separar».</div>
+      ${plan.avisos.length ? `<div style="font-size:13px;margin:6px 0 4px;padding:8px;border-radius:6px;background:rgba(200,140,0,.12)">${plan.avisos.map((a) => '⚠ ' + esc(a)).join('<br>')}</div>` : ''}
+      <div>${plan.docs.map(fila).join('')}</div>
+      <div class="row" style="justify-content:flex-end;gap:8px;margin-top:14px">
+        <button class="btn" id="fvCancelar">Cancelar</button>
+        <button class="btn pri" id="fvUnir">🔗 Unir ${plan.docs.length} documentos</button>
+      </div>
+    </div>`;
+    $('#cmpModal').style.display = 'grid';
+    $('#fvCancelar').onclick = () => { cerrarCmp(); resolve(null); };
+    $('#fvUnir').onclick = () => {
+      const principal = document.querySelector('input[name="fvPrin"]:checked')?.value;
+      const fijo = plan.docs.find((d) => d.no_retirable && d._id !== principal);
+      if (fijo) { toast(`«${recortar(fijo.titulo || '', 40)}» no se puede retirar (${fijo.no_retirable}): elige que se quede ese`, 'warn'); return; }
+      cerrarCmp(); resolve(principal || plan.principal);
+    };
+  });
+  if (!eleccion) return;
   try {
-    const r = await api('/documentos/fusionar-versiones', { method: 'POST', body: JSON.stringify({ ids }) });
+    const r = await api('/documentos/fusionar-versiones', { method: 'POST', body: JSON.stringify({ ids: plan.docs.map((d) => d._id), principal: eleccion }) });
     if (!r.ok) { toast(r.motivo || 'No se pudo fusionar', 'bad'); return; }
     let e = {};
     for (;;) {
@@ -9590,10 +9640,61 @@ async function fusionarVersionesLote(ids) {
     }
     if (e.error || (e.resultado && !e.resultado.ok)) { toast(e.error || e.resultado.motivo || 'Error al fusionar', 'bad'); return; }
     const res = e.resultado || {};
-    toast(`Fusionados en «${recortar(res.principal?.titulo || '', 40)}»: ${res.retirados?.length || 0} retirado(s), ${res.versiones?.length || 0} fichero(s) conservado(s) como versión`, 'ok');
+    toast(`Unidos en «${recortar(res.principal?.titulo || '', 40)}»: ${res.retirados?.length || 0} retirado(s), ${res.versiones?.length || 0} fichero(s) conservado(s) como versión`, 'ok');
+    if (alTerminar) { alTerminar(res.principal?.id || eleccion); return; }
     selDocs.clear();
     buscarCatalogo(estadoBusqueda.page || 1);
   } catch (err) { toast(err.message, 'bad'); }
+}
+
+// 🔗 UNIR CON OTRO DOCUMENTO (desde la ficha): buscar el otro u otros (título, autor, ISBN…) con la búsqueda del
+// Catálogo, marcarlos y pasar al plan de «Fusionar versiones» con esta ficha incluida.
+async function unirConOtroFicha(d) {
+  const otros = await new Promise((resolve) => {
+    $('#cmpModal').innerHTML = `<div class="box card" style="max-width:640px;width:94vw;max-height:90vh;overflow:auto">
+      <h3 style="margin:0 0 4px">🔗 Unir con otro documento</h3>
+      <div class="muted" style="font-size:12px;margin-bottom:8px">Busca el otro fichero del MISMO libro (otro formato, otro escaneo, la misma edición con otro ISBN) y márcalo. Después verás el plan y elegirás qué ficha se queda.</div>
+      <div class="row" style="gap:6px">
+        <input id="ucQ" type="search" placeholder="Título, autor, ISBN…" style="flex:1" value="${esc(d.titulo || '')}">
+        <button class="btn" id="ucBuscar">Buscar</button>
+      </div>
+      <div id="ucRes" style="margin-top:8px"><div class="muted">…</div></div>
+      <div class="row" style="justify-content:flex-end;gap:8px;margin-top:14px">
+        <button class="btn" id="ucCancelar">Cancelar</button>
+        <button class="btn pri" id="ucSeguir">Siguiente →</button>
+      </div>
+    </div>`;
+    $('#cmpModal').style.display = 'grid';
+    const marcados = new Set();
+    const buscar = async () => {
+      const q = $('#ucQ').value.trim();
+      if (!q) return;
+      $('#ucRes').innerHTML = '<div class="muted">Buscando…</div>';
+      let r;
+      try { r = await api('/catalogo?' + new URLSearchParams({ q, page: '1' }).toString()); }
+      catch (err) { $('#ucRes').innerHTML = `<div class="muted">${esc(err.message)}</div>`; return; }
+      const lista = (r.docs || []).filter((x) => String(x._id) !== String(d._id));
+      $('#ucRes').innerHTML = lista.length
+        ? lista.map((x) => `<label style="display:flex;gap:10px;align-items:flex-start;padding:6px 0;border-bottom:1px solid var(--line)">
+            <input type="checkbox" class="ucSel" value="${esc(x._id)}"${marcados.has(String(x._id)) ? ' checked' : ''} style="width:16px;height:16px;flex:0 0 auto;margin-top:4px">
+            ${x.portada ? `<img src="${esc(encUrl(x.portada))}" loading="lazy" style="width:36px;height:50px;object-fit:cover;border-radius:4px;flex:none">` : '<div style="width:36px;height:50px;flex:none;display:grid;place-items:center">📕</div>'}
+            <span style="min-width:0"><b>${esc(x.titulo || '')}</b>${(x.autores || []).length ? ` <span class="muted">— ${esc([].concat(x.autores).join(', '))}</span>` : ''}
+              <div class="muted" style="font-size:12px">${esc([(x.formatos || []).join('+').toUpperCase(), x.isbn ? 'ISBN ' + x.isbn : '', x.paginas ? x.paginas + ' págs.' : '', x['año_edicion'] || ''].filter(Boolean).join(' · '))}</div></span>
+          </label>`).join('') + (r.total > lista.length + 1 ? `<div class="muted" style="font-size:12px;margin-top:6px">Mostrando los ${lista.length} primeros de ${r.total}: afina la búsqueda si no está.</div>` : '')
+        : '<div class="muted">Nada con esa búsqueda.</div>';
+      document.querySelectorAll('.ucSel').forEach((c) => { c.onchange = () => (c.checked ? marcados.add(c.value) : marcados.delete(c.value)); });
+    };
+    $('#ucBuscar').onclick = buscar;
+    $('#ucQ').onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); buscar(); } };
+    $('#ucCancelar').onclick = () => { cerrarCmp(); resolve(null); };
+    $('#ucSeguir').onclick = () => {
+      if (!marcados.size) { toast('Marca al menos un documento', 'warn'); return; }
+      cerrarCmp(); resolve([...marcados]);
+    };
+    buscar();
+  });
+  if (!otros) return;
+  await fusionarVersionesLote([String(d._id), ...otros], { alTerminar: (id) => verDoc(id, detalle && detalle.ctx) });
 }
 
 // CO-CAPÍTULOS de un documento (ficha → «📑 Co-capítulos»): los que parecen capítulos del mismo libro, con sus

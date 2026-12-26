@@ -49,6 +49,7 @@ import { isbnEstaEnNombre } from './isbn-nombre.js';
 import { editorialPorPrefijoISBN, claveEditorial } from './editorial-por-prefijo.js';
 import { formatosDeIsbnsDe } from './isbn-formato.js';
 import { consolidarPorIsbns } from './consolidar-isbns.js';
+import { mismoNombreAutor } from './huecos-autoridad.js';
 
 /** ISBN comparable: SIEMPRE en 13 dígitos (un ISBN-10 y su ISBN-13 son el mismo libro). */
 export const isbnComparable = (v) => { const x = v ? validarISBN(v) : null; return x ? (isbn10a13(x) || x) : null; };
@@ -349,6 +350,22 @@ export async function isbnDeLaEdicion(db, docs, principal) {
  * ISBN de los retirados que no son el de la ficha que queda: NO se pierden. Van a `isbns_alternativos` (rol «otro»,
  * fuente «version», etiqueta = su formato) —la búsqueda por ISBN ya mira ahí— y a la entrada de su versión.
  */
+/**
+ * Por qué ESTE documento no puede ser el que se RETIRA en una fusión (sí puede ser el que se queda): su carpeta o su
+ * ficha llevan algo más que su fichero, y al retirarlo se iría a la Papelera con su carpeta o quedaría colgando —
+ * adjuntos o pistas de audio, un libro HTML/con material/audiolibro, el árbol fijo de una colección, el tomo de una
+ * obra (su inventario apunta a él). La fusión automática ya no los toca (frenosDeGrupo); a mano (panel) se elige
+ * otro como principal. null si se puede retirar.
+ */
+export function motivoNoRetirable(d) {
+    if (esPapel(d)) return 'es un ejemplar en papel';
+    if (NATURALEZAS_COMPUESTAS.has(d.naturaleza)) return `no es un fichero de libro suelto (${d.naturaleza})`;
+    if (d.ruta_fija) return 'vive en el árbol fijo de una colección';
+    if (d.libro_material || (d.adjuntos || []).length || (d.audios || []).length) return 'lleva material propio (adjuntos, audio…)';
+    if (d.obra) return 'es tomo de una obra';
+    return null;
+}
+
 export async function fusionarDocumentos(db, ids, { aplicar = true, principalId = null, porEdicion = false } = {}) {
     const col = db.collection('biblioteca');
     const docs = await col.find({ _id: { $in: ids.map((x) => (typeof x === 'string' ? new ObjectId(x) : x)) } }).toArray();
@@ -369,8 +386,15 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
         return 0;
     });
     const forzado = principalId ? orden.find((d) => String(d._id) === String(principalId)) : null;
-    const principal = forzado || orden[0];
+    if (principalId && !forzado) return { ok: false, motivo: 'el documento elegido para quedarse no está entre los que se unen' };
+    // El que no se puede retirar (con material propio, tomo de obra…) se queda, si nadie ha elegido otro.
+    const fijos = orden.filter(motivoNoRetirable);
+    const principal = forzado || (fijos.length === 1 ? fijos[0] : orden[0]);
     const otros = orden.filter((d) => d !== principal);
+    const noRetirable = otros.find(motivoNoRetirable);
+    if (noRetirable) {
+        return { ok: false, motivo: `«${noRetirable.titulo}» no se puede retirar: ${motivoNoRetirable(noRetirable)}${fijos.length > 1 ? ' (y hay más de uno así: no se pueden unir)' : ' (elige que se quede ese)'}` };
+    }
     const resumen = { ok: true, principal: { id: String(principal._id), titulo: principal.titulo }, retirados: otros.map((d) => String(d._id)), versiones: [] };
     // Misma edición con otro ISBN: el ISBN de la ficha, decidido aparte (ver isbnDeLaEdicion).
     const cambioIsbn = porEdicion ? await isbnDeLaEdicion(db, docs, principal) : null;
@@ -390,6 +414,13 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
     // El ISBN que tendrá la ficha (el elegido, el del principal o el primero que se herede).
     const isbnFicha = () => isbnComparable(set.isbn || principal.isbn);
     const union = { palabras_clave: new Set(principal.palabras_clave || []) };
+    // Nombres de las personas (autores y colaboradores de todos): la misma persona puede estar dos veces en
+    // `autores` con otra grafía («Larrington, Carolyne» en el AZW3, «Carolyne Larrington» en el EPUB) — unir por
+    // ObjectId la pondría dos veces en la ficha.
+    const idsPersonas = [...new Set(docs.flatMap((d) => [...(d.autores || []), ...(d.contribuciones || []).map((c) => c?.persona)]).filter(Boolean).map(String))];
+    const nombrePersona = new Map((await db.collection('autores').find({ _id: { $in: idsPersonas.map((x) => new ObjectId(x)) } }, { projection: { nombre: 1 } }).toArray()).map((p) => [String(p._id), p.nombre]));
+    const mismaPersona = (a, b) => String(a) === String(b)
+        || (nombrePersona.has(String(a)) && nombrePersona.has(String(b)) && mismoNombreAutor(nombrePersona.get(String(a)), nombrePersona.get(String(b))));
     let contribuciones = [...(principal.contribuciones || [])];
     const autores = [...(principal.autores || [])];
     const colAdicionales = [...(principal.colecciones_adicionales || [])];
@@ -441,14 +472,14 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
             if (NO_HEREDAR.has(k) || vacio(v)) continue;
             if (k === 'palabras_clave') { for (const x of v) union.palabras_clave.add(x); continue; }
             if (k === 'autores') {   // se UNEN (nunca se quita un autor)
-                for (const a of v) if (!autores.some((x) => String(x) === String(a))) autores.push(a);
+                for (const a of v) if (!autores.some((x) => mismaPersona(x, a))) autores.push(a);
                 continue;
             }
             if (k === 'cdu' || k === 'cdu_fuente' || k === 'cdu_manual') continue;   // se decide abajo, por prioridad
             if (k === 'isbn') { if (vacio(principal.isbn) && vacio(set.isbn)) set.isbn = v; continue; }
             if (k === 'coleccion' || k === 'coleccion_nombre' || k === 'coleccion_numero' || k === 'coleccion_numero_auto') continue;   // abajo
             if (k === 'contribuciones') {
-                for (const c of v) if (!contribuciones.some((x) => String(x.persona) === String(c.persona) && x.rol === c.rol)) contribuciones.push(c);
+                for (const c of v) if (!contribuciones.some((x) => mismaPersona(x.persona, c.persona) && x.rol === c.rol)) contribuciones.push(c);
                 continue;
             }
             if (vacio(principal[k]) && vacio(set[k])) set[k] = v;
@@ -716,14 +747,51 @@ async function apuntarParaRevisar(db, ids, motivo) {
 let trabajo = { en_curso: false, fase: '', resultado: null, error: null };
 export function estadoFusion() { return { ...trabajo }; }
 
+/**
+ * Lo que va a pasar al unir A MANO los documentos elegidos en el panel, sin tocar nada: cada documento (con su
+ * fichero, formato, ISBN y páginas), cuál se quedaría (la regla general, o el único que no se puede retirar), cuáles
+ * no se pueden retirar y por qué, y los AVISOS que la fusión automática habría puesto (títulos distintos, tomos,
+ * páginas muy distintas, ISBN dudoso…) — a mano mandas tú, pero lo ves antes.
+ */
+export async function planFusionManual(db, ids) {
+    const lista = [...new Set((Array.isArray(ids) ? ids : String(ids || '').split(',')).map((x) => String(x).trim()).filter((x) => ObjectId.isValid(x)))];
+    if (lista.length < 2) return { ok: false, motivo: 'elige al menos dos documentos' };
+    const docs = await db.collection('biblioteca').find({ _id: { $in: lista.map((x) => new ObjectId(x)) } }).toArray();
+    if (docs.length < 2) return { ok: false, motivo: 'no se encuentran los documentos (¿ya se unieron?)' };
+    if (docs.some(esPapel)) return { ok: false, motivo: 'uno de ellos es un ejemplar en PAPEL: no se une con otros documentos aunque tengan el mismo ISBN' };
+    const idsAutores = [...new Set(docs.flatMap((d) => d.autores || []).map(String))].map((x) => new ObjectId(x));
+    const nombres = new Map((await db.collection('autores').find({ _id: { $in: idsAutores } }, { projection: { nombre: 1 } }).toArray()).map((a) => [String(a._id), a.nombre]));
+    const seco = await fusionarDocumentos(db, lista, { aplicar: false });
+    const avisos = [];
+    if (!docs.every((d) => mismoTitulo(d.titulo, docs[0].titulo))) avisos.push('Los títulos no coinciden: asegúrate de que es el mismo libro.');
+    const isbns = new Set(docs.map((d) => isbnComparable(d.isbn)).filter(Boolean));
+    if (isbns.size > 1) avisos.push('Tienen ISBN distintos: la ficha unida conserva todos (cada fichero el suyo).');
+    const freno = frenosDeGrupo(docs.filter((d) => !esPapel(d)));
+    if (freno && !/papel/.test(freno.motivo)) avisos.push(`La fusión automática no los uniría: ${freno.motivo}.`);
+    const fijos = docs.filter(motivoNoRetirable);
+    if (fijos.length > 1) return { ok: false, motivo: `más de uno no se puede retirar (${fijos.map((d) => `«${d.titulo}»: ${motivoNoRetirable(d)}`).join('; ')})` };
+    return {
+        ok: true,
+        principal: seco.ok ? seco.principal.id : String(fijos[0]?._id || docs[0]._id),
+        avisos,
+        docs: docs.map((d) => ({
+            _id: String(d._id), titulo: d.titulo, nombre_archivo: d.nombre_archivo || null, formatos: d.formatos || [],
+            isbn: d.isbn || null, paginas: d.paginas || null, año_edicion: d['año_edicion'] || null, cdu: d.cdu || null,
+            portada: d.portada || null, autores: (d.autores || []).map((a) => nombres.get(String(a))).filter(Boolean),
+            n_versiones: (d.versiones || []).length, fecha_ingreso: d.fecha_ingreso || null,
+            no_retirable: motivoNoRetirable(d),
+        })),
+    };
+}
+
 /** Fusiona los documentos elegidos en el panel (los que tú has decidido que son el mismo libro). */
-export function lanzarFusion({ ids } = {}) {
+export function lanzarFusion({ ids, principal = null } = {}) {
     if (trabajo.en_curso) return { ok: false, motivo: 'ya hay una fusión en curso' };
     const lista = (Array.isArray(ids) ? ids : String(ids || '').split(',')).map((x) => String(x).trim()).filter((x) => ObjectId.isValid(x));
     if (lista.length < 2) return { ok: false, motivo: 'elige al menos dos documentos' };
     trabajo = { en_curso: true, fase: 'fusionando', resultado: null, error: null };
     (async () => {
-        try { trabajo.resultado = await fusionarDocumentos(await conectarDB(), lista); }
+        try { trabajo.resultado = await fusionarDocumentos(await conectarDB(), lista, { principalId: principal && ObjectId.isValid(String(principal)) ? String(principal) : null }); }
         catch (e) { trabajo.error = e.message; }
         finally { trabajo.en_curso = false; }
     })();

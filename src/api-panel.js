@@ -26,7 +26,7 @@ import { lanzarInspeccionManual, estadoInspeccionManual, aplicarInspeccionManual
 import { lanzarReextraccion, estadoReextraccion, cancelarReextraccion } from './utils/reextraer-imagenes.js';
 import { lanzarPortadaSospechosa, estadoPortadaSospechosa, cancelarPortadaSospechosa } from './utils/portadas-sospechosas.js';
 import { lanzarRegenerarHash, estadoRegenerarHash, cancelarRegenerarHash } from './utils/hash-doc.js';
-import { lanzarFusion, estadoFusion } from './utils/fusionar-versiones.js';
+import { lanzarFusion, estadoFusion, planFusionManual } from './utils/fusionar-versiones.js';
 import { versionesDeDoc, separarVersion, eliminarFicherosDeDoc } from './utils/versiones-doc.js';
 import { coCapitulosDe, unirCapitulos, lanzarUnirCapitulos, estadoUnirCapitulos } from './utils/unir-capitulos.js';
 import { lanzarReidentificacion, estadoReidentificacion, cancelarReidentificacion, elegirEdicion } from './utils/reidentificar-doc.js';
@@ -651,9 +651,15 @@ export function rutasPanel() {
     //    como versiones (utils/fusionar-versiones.js); también formatos distintos (una ficha por libro). Solo admin. ──
     r.post('/documentos/fusionar-versiones', (req, res) => {
         if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
-        res.json(lanzarFusion({ ids: req.body?.ids }));
+        res.json(lanzarFusion({ ids: req.body?.ids, principal: req.body?.principal }));
     });
     r.get('/documentos/fusionar-versiones/estado', (req, res) => res.json(estadoFusion()));
+    // El PLAN (sin tocar nada) para el diálogo: los documentos, cuál se queda y los avisos.
+    r.post('/documentos/fusionar-versiones/plan', async (req, res) => {
+        if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
+        try { res.json(await planFusionManual(await conectarDB(), req.body?.ids)); }
+        catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+    });
 
     // ── UNIR CAPÍTULOS (utils/unir-capitulos.js): documentos que son capítulos de UN libro (se colaron uno a uno)
     //    → un solo PDF cosido con índice, los capítulos como adjunto «Capítulos/». La ficha pide los CO-CAPÍTULOS
