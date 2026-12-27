@@ -74,6 +74,10 @@ el PC: 75 cambian de ISBN (33 con el anterior ausente de los créditos → a rev
 - [ ] Desplegar: la campaña «Título e idioma original» abría .azw3/.chm/.djvu con pdftotext (cientos de avisos en el
   log desde que una ficha une formatos): ahora lee el mejor fichero de la ficha (EPUB > PDF > MOBI, también de sus
   versiones) y MOBI/AZW3 por sus créditos; la ingesta MOBI lee también el título original.
+- [ ] **URGENTE (antes de que se vacíe la Papelera)** — la fusión dejaba fuera las versiones que la ficha retirada ya
+  tenía (su carpeta, con ellas dentro, iba a la Papelera): 95 ficheros en 86 fichas («Battles of the Dark Ages» perdió
+  su EPUB). Arreglado en la fusión; seco desde el PC: las 95 están en la Papelera. Desplegar → copia →
+  `sudo docker exec -t gestor-biblioteca node scripts/reparar-versiones-perdidas.js` (seco) → con OK `--ejecutar`
 - [ ] Entidades HTML sin decodificar en fichas antiguas: 75 títulos, 28 subtítulos, 846 sinopsis («Broca&#x2019;s
   Brain», «Science &amp; Conservation»…) — pendiente de decidir arreglo + gemelo en la ingesta
 - [ ] «Battles of the Dark Ages»: tras unirse, su CDU 94(100)"1914/1918" (Primera Guerra Mundial) es errónea → corregir a mano

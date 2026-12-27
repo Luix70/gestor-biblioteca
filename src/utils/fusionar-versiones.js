@@ -238,6 +238,34 @@ const NO_HEREDAR = new Set(['_id', 'ruta_base', 'nombre_archivo', 'isbn_fichero'
     'cdus_alternativas', 'isbns_alternativos']);
 
 /** Nombre libre en `dir` para `nombre` (si ya existe: «X (versión 2).pdf», «X (versión 3).pdf»…). */
+/**
+ * Lleva a la carpeta del principal (`carpetaP`) el fichero de una versión `v` que tenía otra ficha (en `carpetaO`)
+ * y la añade a `versiones`/`textos` con su entrada tal cual (nombre libre si choca). Una idéntica a otra que la ficha
+ * ya tiene (`hashesYa`) no se duplica. Devuelve { nombre } o { motivo }. Lo usan la fusión y su reparación.
+ */
+export async function anexarVersionHeredada({ v, carpetaO, carpetaP, rutaBaseP, hashesYa, versiones, textos }) {
+    if (v.hash_contenido && hashesYa.has(v.hash_contenido)) return { motivo: 'idéntica a un fichero que la ficha ya tiene' };
+    const origen = path.join(carpetaO, v.nombre_archivo);
+    const st0 = await fs.stat(origen).catch(() => null);
+    if (!st0) return { motivo: 'su fichero no está en disco' };
+    let nombre = v.nombre_archivo;
+    if (path.resolve(carpetaO) !== path.resolve(carpetaP)) {
+        nombre = await nombreLibre(carpetaP, v.nombre_archivo);
+        await mover(origen, path.join(carpetaP, nombre));
+    }
+    const st = await fs.stat(path.join(carpetaP, nombre)).catch(() => null);
+    const version = { ...v, nombre_archivo: nombre, tamano: st?.size || v.tamano };
+    if (st) version.hash_mtime = st.mtimeMs;
+    versiones.push(version);
+    if (v.hash_contenido) hashesYa.add(v.hash_contenido);
+    const formato = v.formato || formatoDe(nombre);
+    textos.push({
+        ruta: `${rutaBaseP}/${nombre}`, formato, orden: textos.length + 1, version: true,
+        titulo: etiquetaTexto({ formato, paginas: v.paginas, tamano: st?.size, n: versiones.length + 1 }),
+    });
+    return { nombre };
+}
+
 async function nombreLibre(dir, nombre) {
     const ext = path.extname(nombre), base = path.basename(nombre, ext);
     for (let k = 1; k < 100; k++) {
@@ -536,6 +564,16 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
                 });
             }
         } else alertas.push(`Versión ${o._id}: sin fichero en disco (solo se heredan sus datos).`);
+        // 2') Las VERSIONES QUE YA TENÍA el retirado (venía de otra unión: su AZW3 con su EPUB) pasan también al
+        //     principal, con su entrada tal cual. Antes solo se movía su fichero principal, y su carpeta —con el
+        //     fichero de la versión dentro— iba a la Papelera (27-dic, «Battles of the Dark Ages»: el EPUB se perdió de
+        //     la ficha; reparación en scripts/reparar-versiones-perdidas.js).
+        for (const v of (o.versiones || [])) {
+            if (!v?.nombre_archivo) continue;
+            const r = await anexarVersionHeredada({ v, carpetaO: carpetaDeDoc(o), carpetaP, rutaBaseP: principal.ruta_base, hashesYa, versiones, textos });
+            if (r.nombre) resumen.versiones.push(r.nombre);
+            else alertas.push(`Versión ${v.nombre_archivo} (de ${o._id}): ${r.motivo}.`);
+        }
         // 2a) Sus ISBN (el propio y sus alternativos) a los alternativos de la ficha: se sigue encontrando por ellos.
         for (const a of (o.isbns_alternativos || [])) if (a?.isbn) isbnsAlt.push(a);
         if (o.isbn) isbnsAlt.push({ isbn: o.isbn, rol: 'otro', fuente: 'version', etiqueta: String(formatoDe(o.nombre_archivo) || (o.formatos || [])[0] || '').toUpperCase().slice(0, 40) || undefined });

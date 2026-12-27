@@ -1826,7 +1826,10 @@ de ficheros clasificado por CDU.
       cuelgan de ella en `versiones[]` (formato, nombre, hash, tamaño, páginas, ficha de origen: ~200 B frente a
       ~3 KB de una ficha). En la ficha, «Formatos» dice cuántos ficheros tiene; «📄 Texto» elige cuál abrir y
       «🗂️ Archivos» los descarga. Los datos se suman sin pisar nada (autores, colaboradores, materias y formatos se
-      unen; la CDU, la de mayor rango; lo que falta se rellena). La ficha retirada se archiva ENTERA en
+      unen; la CDU, la de mayor rango; lo que falta se rellena). Si la ficha que se retira YA tenía versiones (de una
+      unión anterior: su AZW3 con su EPUB), también pasan a la que se queda (27-dic; antes solo pasaba su fichero
+      principal y sus versiones se iban a la Papelera con su carpeta — 95 ficheros en 86 fichas, entre ellas el EPUB de
+      «Battles of the Dark Ages»; se devuelven con scripts/reparar-versiones-perdidas.js, en seco por defecto). La ficha retirada se archiva ENTERA en
       `biblioteca_fusionados` (clúster auxiliar, no gasta de los 512 MB de la principal) y su id redirige (enlaces
       y etiquetas NFC siguen valiendo).
       · INGESTA: un fichero nuevo que resulta ser otra versión de un libro que ya está se adjunta SOLO a esa ficha
