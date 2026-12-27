@@ -5225,6 +5225,12 @@ APÉNDICE — MANUAL DE LOS SCRIPTS DE scripts/  (qué hacen, cómo se usan, cu�
       contra los de la ficha (principal, versiones[], textos[]; api-panel · ficheroPedido).
       Abrian siempre el principal: tras unir versiones, el AZW3 de una ficha cuyo principal
       es el EPUB o el PDF daba «no es un MOBI/AZW/EPUB».
+    * TEXTO SELECCIONABLE EN EL VISOR PDF (27-dic): cada pagina lleva encima la capa de
+      texto de pdf.js (renderTextLayer, transparente) para seleccionar y copiar (Ctrl+C;
+      pulsacion larga en el movil) — p. ej. el ISBN de la pagina de creditos para
+      corregirlo a mano. Se reescala con la pagina (ResizeObserver → --scale-factor).
+      Un PDF escaneado sin capa de texto no tiene nada que seleccionar. EPUB: epub.js ya
+      pinta texto real, seleccionable.
     * Ficha de AUTOR: junto a «Libros (N)» se muestra el DESGLOSE por rol —siempre
       «autor N» (aunque sea 0) + cada funcion con libros (ilustrador/traductor/…)—, para
       que un ilustrador no parezca «autor de 0 libros». (El recuento de la LISTA de

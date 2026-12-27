@@ -2439,10 +2439,56 @@ body.modo-seleccion .vol .cmulti,
   gap: 12px;
 }
 .pdfpage {
+  position: relative; /* la capa de texto (.textLayer) va encima del canvas */
   width: 100%;
   max-width: 880px;
   background: #fff;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+}
+/* Capa de TEXTO del PDF (pdf.js 3.11, como su pdf_viewer.css): texto transparente sobre el canvas para poder
+   seleccionarlo y copiarlo (el ISBN de los créditos, p. ej.). Solo se ve la selección. */
+.pdfpage .textLayer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  text-align: initial;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  z-index: 2;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.pdfpage .textLayer span,
+.pdfpage .textLayer br {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+.pdfpage .textLayer span.markedContent {
+  top: 0;
+  height: 0;
+}
+.pdfpage .textLayer ::selection {
+  background: rgba(0, 110, 255, 0.35);
+}
+.pdfpage .textLayer br::selection {
+  background: transparent;
+}
+.pdfpage .textLayer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: -1;
+  cursor: default;
+  user-select: none;
+}
+.pdfpage .textLayer .endOfContent.active {
+  top: 0;
 }
 .pdfwrap .comicpg {
   position: absolute;

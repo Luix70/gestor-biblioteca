@@ -8991,6 +8991,7 @@ async function iniciarLectorPdf(url, { capitulos = null } = {}) {
     $('#pdfTotal').textContent = pdfDoc.numPages;
     scroll.innerHTML = '';
     if (pdfObs) pdfObs.disconnect();
+    if (pdfTamano) pdfTamano.disconnect();   // las capas de texto del PDF anterior
     // Render perezoso: cada página se dibuja al acercarse y se libera al alejarse (acota memoria).
     pdfObs = new IntersectionObserver(
       (ents) =>
@@ -9076,6 +9077,8 @@ async function renderPdfPage(el) {
     el.innerHTML = '';
     el.appendChild(canvas);
     await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
+    if (!el.isConnected || el.dataset.done !== '1') return;
+    await capaTextoPdf(el, page, vp1);
   } catch (e) {
     if (el)
       el.innerHTML = `<div class="muted" style="padding:10px;font-size:12px">Página ${esc(el.dataset.n)}: ${esc(e.message)}</div>`;
@@ -9084,8 +9087,37 @@ async function renderPdfPage(el) {
 function liberarPdfPage(el) {
   if (!el.dataset.done) return;
   el.dataset.done = '';
+  if (pdfTamano) pdfTamano.unobserve(el);
   el.innerHTML = '';
   el.style.aspectRatio = '1/1.414';
+}
+
+// CAPA DE TEXTO del PDF (26-dic, usuario: «seleccionar y copiar texto… para copiar el ISBN y corregirlo a mano»):
+// el canvas es solo una imagen, así que encima va el texto de la página en <span> TRANSPARENTES colocados donde está
+// cada palabra (renderTextLayer de pdf.js, la misma capa que usa su visor). Se selecciona y se copia como en una web.
+// Las posiciones van en % de la página y el tamaño de letra en `var(--scale-factor)`: basta con decirle cuántos px
+// de pantalla mide un punto del PDF (ancho mostrado / ancho de la página), y un ResizeObserver lo reajusta al pasar a
+// pantalla completa o girar el móvil. Un PDF ESCANEADO (sin capa de texto) no tiene nada que seleccionar.
+let pdfTamano = null;
+const escalaCapaPdf = (el) => {
+  const capa = el.querySelector('.textLayer');
+  if (capa && el.clientWidth && el.dataset.ancho) capa.style.setProperty('--scale-factor', String(el.clientWidth / Number(el.dataset.ancho)));
+};
+async function capaTextoPdf(el, page, vp1) {
+  const lib = window.pdfjsLib;
+  if (!lib || typeof lib.renderTextLayer !== 'function') return;
+  try {
+    const capa = document.createElement('div');
+    capa.className = 'textLayer';
+    el.dataset.ancho = String(vp1.width);
+    el.appendChild(capa);
+    escalaCapaPdf(el);
+    if (!pdfTamano && 'ResizeObserver' in window) pdfTamano = new ResizeObserver((ents) => ents.forEach((en) => escalaCapaPdf(en.target)));
+    if (pdfTamano) pdfTamano.observe(el);
+    await lib.renderTextLayer({ textContentSource: page.streamTextContent(), container: capa, viewport: vp1, textDivs: [] }).promise;
+  } catch {
+    // Sin capa de texto la página se sigue viendo: solo no se puede seleccionar.
+  }
 }
 
 // ── búsqueda + catálogo ──
