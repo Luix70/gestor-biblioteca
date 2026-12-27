@@ -44,7 +44,7 @@ import { enriquecerAFondo } from './enriquecer-a-fondo.js';
 import { PLACEHOLDERS_AUTOR } from '../utils/creditos-portada.js';
 import path from 'node:path';
 import { carpetaDeDoc } from './util-mantenimiento.js';
-import { recuperarOriginalesDeFichero } from '../utils/titulo-original.js';
+import { recuperarOriginalesDeFichero, ficheroParaCreditos } from '../utils/titulo-original.js';
 import { palabrasAnadidas } from '../utils/titulo-libro.js';
 import { indexarDoc } from '../utils/indice-busqueda.js';
 import { regenerarSidecarsDoc, FILTRO_SIDECARS_DESACTUALIZADOS } from '../utils/registro.js';
@@ -252,13 +252,16 @@ export const CAMPANAS = [
         cadenciaDefecto: 12,
         activaDefecto: false,
         coleccion: 'biblioteca',
-        proyeccion: { titulo: 1, idioma: 1, idioma_original: 1, nombre_archivo: 1, ruta_base: 1, cdu: 1, formatos: 1, isbn: 1, issn: 1, 'año_edicion': 1, mes_publicacion: 1, obra: 1, isbn_obra: 1, obra_titulo: 1, volumen_numero: 1 },
-        // Libros digitales (epub/pdf) que aún no tienen título original. El sello evita reprocesar los que no lo traen.
-        candidatos: () => ({ tipo_recurso: 'libro', formatos: { $in: ['epub', 'pdf'] }, titulo_original: { $exists: false } }),
+        proyeccion: { titulo: 1, idioma: 1, idioma_original: 1, nombre_archivo: 1, ruta_base: 1, cdu: 1, formatos: 1, isbn: 1, issn: 1, 'año_edicion': 1, mes_publicacion: 1, obra: 1, isbn_obra: 1, obra_titulo: 1, volumen_numero: 1, versiones: 1 },
+        // Libros digitales (epub/pdf/mobi) que aún no tienen título original. El sello evita reprocesar los que no lo traen.
+        candidatos: () => ({ tipo_recurso: 'libro', formatos: { $in: ['epub', 'pdf', 'mobi'] }, titulo_original: { $exists: false } }),
         async procesarDoc(db, doc) {
-            if (!doc.nombre_archivo) return false;
-            const ruta = path.join(carpetaDeDoc(doc), doc.nombre_archivo);
-            if (!fs.existsSync(ruta)) return false;                       // fichero fuera del NAS → se sella igual
+            // Una ficha puede tener varios ficheros (versiones): se lee el mejor para créditos (EPUB > PDF > MOBI),
+            // no siempre el principal — si el principal es un .djvu/.chm, su versión EPUB sí tiene los créditos.
+            const carpeta = carpetaDeDoc(doc);
+            const nombre = ficheroParaCreditos(doc, (n) => fs.existsSync(path.join(carpeta, n)));
+            if (!nombre) return false;                                    // ninguno legible o fuera del NAS → se sella igual
+            const ruta = path.join(carpeta, nombre);
             const res = await recuperarOriginalesDeFichero(ruta, doc.titulo).catch(() => null);
             if (!res || !res.titulo_original) return false;
             const set = { titulo_original: res.titulo_original };          // el parser ya lo garantiza ≠ título

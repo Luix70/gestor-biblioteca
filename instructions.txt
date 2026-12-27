@@ -4198,7 +4198,12 @@ de ficheros clasificado por CDU.
           backfill scripts/recuperar-titulo-original.js). Título e idioma original se
           intentan SIEMPRE, de cualquier fuente (APIs + este fichero); solo se guardan/
           muestran si DIFIEREN del título/idioma del propio documento. Ambos salen en la
-          ficha (Datos catalográficos).
+          ficha (Datos catalográficos). Desde el 27-dic lee también MOBI/AZW3 (sus
+          créditos, al principio o al final del libro) y, en una ficha con varias
+          versiones, el MEJOR de sus ficheros para créditos (EPUB, luego PDF, luego
+          MOBI): antes abría como PDF todo lo que no era EPUB (.azw3, .chm, .djvu…),
+          llenando el log de avisos de pdftotext sin sacar nada. La ingesta de un
+          MOBI/AZW3 busca igualmente el título original en esos créditos.
         · 🆓 Cotejar título por ISBN — el ISBN-AUTORIDAD PRIMA sobre el título de los
           metadatos del fichero (no todo el mundo escanea con cuidado: casos reales, el
           título quedó con el nombre de la SERIE/editorial, truncado o un artefacto). Para

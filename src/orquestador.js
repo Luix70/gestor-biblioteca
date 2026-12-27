@@ -918,6 +918,9 @@ export async function procesarRecurso(entrada) {
         // «1453» quedó en español y la regla de misma edición lo separó del EPUB por «idioma distinto»).
         const idiomaMobi = mobi.idioma || (textoMobi ? idiomaDeTexto(textoMobi) : null);
         if (idiomaMobi && !datosBase.idioma) datosBase.idioma = idiomaMobi;
+        // TÍTULO/IDIOMA ORIGINAL de una traducción, de esos mismos créditos (como el EPUB/PDF; la campaña
+        // «Título e idioma original» también lee ya MOBI/AZW3).
+        if (textoMobi) await rellenarOriginalesDesdeFichero(datosBase, rutas[0]);
         formatos = [FORMATO_POR_EXT[ext] || 'mobi'];
         tipo_recurso = 'libro';
 

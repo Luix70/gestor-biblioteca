@@ -9,6 +9,7 @@
 import fs from 'node:fs/promises';
 import AdmZip from 'adm-zip';
 import { textoRango } from './lector-pdf.js';
+import { textoCreditosMobi } from './lector-mobi.js';
 
 const PDF_PAGINAS = Number(process.env.TITULO_ORIGINAL_PDF_PAGINAS) || 8;
 
@@ -47,11 +48,33 @@ async function textoPdf(ruta) {
     return await textoRango(ruta, 1, PDF_PAGINAS).catch(() => '');
 }
 
-/** Texto de la página de créditos del fichero (auto-detecta EPUB/PDF por extensión). '' ante cualquier error. */
+/** Formatos de los que se sabe leer la página de créditos (los demás dan ''). */
+export const RE_FICHERO_CON_CREDITOS = /\.(?:epub|pdf|mobi|azw3?|prc)$/i;
+
+/**
+ * Texto de la página de créditos del fichero, según su extensión: EPUB (primeros documentos), PDF (primeras
+ * páginas) o MOBI/AZW3 (principio y final: hay editoriales que ponen los créditos al final). Cualquier otro formato
+ * da '' — antes todo lo que no era EPUB se leía como PDF, y desde que una ficha une varios formatos (27-dic) la
+ * campaña abría .azw3/.chm/.djvu con pdftotext (cientos de avisos en el log y ningún título). '' ante cualquier error.
+ */
 export async function textoCreditos(ruta) {
     try {
-        return /\.epub$/i.test(ruta) ? await textoEpub(ruta) : await textoPdf(ruta);
+        if (/\.epub$/i.test(ruta)) return await textoEpub(ruta);
+        if (/\.pdf$/i.test(ruta)) return await textoPdf(ruta);
+        if (/\.(?:mobi|azw3?|prc)$/i.test(ruta)) return await textoCreditosMobi(ruta);
+        return '';
     } catch { return ''; }
+}
+
+/**
+ * De los ficheros de una ficha (el principal y sus versiones), el nombre del mejor para leer los créditos:
+ * EPUB, luego PDF, luego MOBI/AZW3. null si ninguno es legible. `existe(nombre)` dice si está en disco.
+ */
+export function ficheroParaCreditos(doc, existe = () => true) {
+    const nombres = [doc?.nombre_archivo, ...(doc?.versiones || []).map((v) => v?.nombre_archivo)]
+        .filter((n) => n && RE_FICHERO_CON_CREDITOS.test(n));
+    const rango = (n) => (/\.epub$/i.test(n) ? 0 : /\.pdf$/i.test(n) ? 1 : 2);
+    return nombres.sort((a, b) => rango(a) - rango(b)).find((n) => existe(n)) || null;
 }
 
 // Limpia el título original capturado: recorta colas de año / traducción / copyright y comillas de borde.
