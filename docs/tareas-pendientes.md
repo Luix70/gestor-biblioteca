@@ -59,7 +59,12 @@ dura 2006 + AZW3/EPUB de la rústica 2009, misma página de créditos; y el tít
 el PC: 75 cambian de ISBN (33 con el anterior ausente de los créditos → a revisar).
 - [ ] Desplegar
 - [ ] Copia de la base
-- [ ] `sudo docker exec -t gestor-biblioteca node scripts/isbn-de-creditos.js --mobi` (seco, ~1.400 ficheros) → revisar → con OK `--mobi --ejecutar`
+- [x] Desplegar (1390) · `isbn-de-creditos.js --mobi` (seco 27-dic, 8 min): 1.314 candidatos, 300 cambian (188 con el
+  anterior ausente de los créditos → a revisar), 434 ya bien, 209 se quedan, 371 sin créditos. Revisado contra el
+  Fichero: los nuevos ISBN casan con su libro; las 3 fichas cuyo TÍTULO era de otro libro («What Just Happened» = «The
+  Information», «Las mil y una noches» = «Arabian Nights» de B&N, «PLACEHOLDER» = «Evergreen Ash») van a revisar.
+- [ ] Con copia + OK: `sudo docker exec -t gestor-biblioteca node scripts/isbn-de-creditos.js --mobi --ejecutar`
+- [ ] Panel: las 2 fichas titulo «PLACEHOLDER» → «🔎 Extraer ISBN» con forzar (ya es título artefacto: toma el de la autoridad)
   (la campaña «Versiones del mismo libro» une luego las que pasan a compartir ISBN, como «1453»)
 - [ ] Después: `sudo docker exec -t gestor-biblioteca node scripts/fusionar-versiones.js --misma-edicion` (seco; lee los
   créditos solo de los grupos separados por el año) → revisar → con OK `--misma-edicion --ejecutar`

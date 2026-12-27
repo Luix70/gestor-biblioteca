@@ -31,6 +31,8 @@ export function esTituloArtefacto(s) {
     // es un libro sobre el programa («Microsoft Word 2013 For Dummies» se marcaba como artefacto: medido el 30-sep).
     if (/^microsoft\s+(word|powerpoint|excel|publisher|frontpage)\s*[-–—:]/i.test(t)) return true;
     if (/^(untitled|sin\s*t[íi]tulo|documento?\s*\d*|document\s*\d+|presentaci[óo]n\s*\d*)$/i.test(t)) return true;
+    // Relleno de plantilla del conversor (27-dic: el AZW3 de «Evergreen Ash», Abram, llegó con título «PLACEHOLDER»).
+    if (/^(?:placeholder|title\s+placeholder|placeholder\s+title|lorem\s+ipsum.*|tbd|tba)$/i.test(t)) return true;
     // Marcadores de plantilla o de sección grabados como título (log del 30-sep: «Unknown», «Title», «test»,
     // «Frontmatter»): nadie titula así un libro, y si lo hiciera la autoridad devolvería ese mismo título.
     if (/^(unknown|title|titulo|título|test|front\s?matter|no\s+title|sin\s+nombre|subject)$/i.test(t)) return true;
