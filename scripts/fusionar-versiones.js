@@ -45,6 +45,7 @@ import '../src/config.js';
 import { conectarDB } from '../src/database.js';
 import { gruposDeVersiones, clasificarGrupo, tamanosDe, fusionarDocumentos, marcaVersiones, fijarMarcaVersiones } from '../src/utils/fusionar-versiones.js';
 import { gruposMismaEdicion, clasificarMismaEdicion, marcarMismaEdicionAlDia, SELECCION_EDICIONES } from '../src/utils/misma-edicion.js';
+import { edicionesDeCreditosDe } from '../src/utils/edicion-creditos.js';
 import { crearSeleccion, reemplazarDocs } from '../src/utils/selecciones.js';
 import { progreso } from '../src/utils/progreso-cli.js';
 
@@ -197,6 +198,11 @@ async function mismaEdicion() {
         let c = clasificarMismaEdicion(g.docs, datos, { clasico: g.clasico });
         const parDePdf = c.clase === 'revisar' && /mismo formato/.test(c.motivo) && g.docs.length === 2;
         if (c.clase === 'seguro' || parDePdf) c = clasificarMismaEdicion(g.docs, datos, { clasico: g.clasico, tamanos: await tamanosDe(g.docs) });
+        // Separados solo por el año guardado: sus páginas de créditos pueden decir que es la misma edición (el año de
+        // cada ISBN —tapa dura, rústica, ebook— no es el de la edición). Lee los ficheros: solo estos grupos.
+        if (c.clase === 'otra-edicion' && c.motivo === 'año de edición distinto') {
+            c = clasificarMismaEdicion(g.docs, datos, { clasico: g.clasico, tamanos: await tamanosDe(g.docs), creditosEdicion: await edicionesDeCreditosDe(g.docs) });
+        }
         const clase = c.clase === 'revisar' && g.clasico && /clásico/.test(c.motivo) ? 'clasico' : c.clase;
         clases[clase].push({ ...g, motivo: c.motivo });
         const k = `${clase}: ${c.motivo.replace(/\(.*\)/, '').trim()}`;

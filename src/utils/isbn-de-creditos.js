@@ -31,7 +31,7 @@ export const PROY_CREDITOS = {
 const comparable = (v) => { const x = v ? validarISBN(v) : null; return x ? (isbn10a13(x) || x) : null; };
 
 /**
- * ¿Puede tener una página de créditos que decida su ISBN? Libro digital en PDF o EPUB, que no sea tomo de una obra
+ * ¿Puede tener una página de créditos que decida su ISBN? Libro digital en PDF, EPUB o MOBI/AZW3, que no sea tomo de una obra
  * (sus créditos listan los ISBN de todos los tomos y el del conjunto: eso lo decide la lógica de tomos), ni con un ISBN
  * provisional o dudoso (los eligió la identificación de edición, que ya sabe que el fichero no traía uno).
  */
@@ -40,7 +40,8 @@ export function esCandidatoCreditos(doc) {
     if ((doc.formatos || []).includes('papel')) return false;
     if (doc.obra || doc.volumen_numero != null) return false;
     if (doc.isbn_provisional || doc.isbn_dudoso) return false;
-    return !!subformatoDeFichero(doc.nombre_archivo) && subformatoDeFichero(doc.nombre_archivo) !== 'mobi';
+    // MOBI/AZW3 también desde el 27-dic (sus créditos, al principio o al final: lector-mobi·textoCreditosMobi).
+    return !!subformatoDeFichero(doc.nombre_archivo);
 }
 
 /**

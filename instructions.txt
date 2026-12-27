@@ -1945,6 +1945,19 @@ de ficheros clasificado por CDU.
         con 3 veces o más bytes por página (el escaneo) no se frenan por ser «el mismo formato»: se unen si coincide
         todo lo demás. Dos PDF sin esa diferencia siguen en «Ediciones por revisar» (¿otro tomo u otra edición?).
         Ediciones distintas (1.ª y sucesivas) siguen siendo fichas distintas.
+      · EL AÑO DE LA EDICIÓN SEGÚN LOS CRÉDITOS (27-dic, `utils/edicion-creditos.js`): el año guardado en la ficha es el
+        del ISBN que se consultó, y la tapa dura, la rústica y el ebook de una edición llevan cada uno el suyo
+        («Battles of the Dark Ages», Marren, Pen & Sword: PDF de la tapa dura 2006, AZW3 de la rústica 2009, con la
+        MISMA página de créditos «First published in Great Britain in 2006… Copyright © Peter Marren 2006»). Cuando dos
+        fichas solo se separan por el año guardado, se leen sus páginas de créditos: si todas dicen el mismo año de
+        primera publicación (o de copyright) y ninguna habla de otra edición («second/revised/new edition», «this
+        edition published», «2.ª edición», «nueva edición», dos años de copyright, un copyright de otro año que la
+        primera publicación), es la misma edición. Ese año no puede ser posterior a ningún año guardado. No cuentan el
+        © de textos ajenos citados con permiso ni las leyes («Copyright, Designs and Patents Act 1988»); «this
+        electronic edition» es el formato, no otra edición. Si algo no cuadra, se queda el año guardado (separadas).
+      · TÍTULO CON SU SUBTÍTULO PEGADO (27-dic): «Battles of the Dark Ages - British Battlefields AD 410 to 1065» con
+        subtítulo «British battlefields…» entra en la familia de «Battles of the Dark Ages» (antes la clave principal
+        solo cortaba por «:»; misma-edicion·tituloSinSuSubtitulo prueba « - », «:» y «. »). No se cambia el título.
       · ISBN QUE LLEGA DESPUÉS DE LA INGESTA (22-dic): si un libro recibe o cambia su ISBN más tarde (campañas
         «Recuperar ISBN» y «Resolver ediciones», el Conformador, «🔎 Extraer ISBN», «¿Cuál es tu edición?», una
         edición a mano), la campaña «Versiones del mismo libro» (gratis, activa por defecto, cada 15 min) lo mira
@@ -5220,6 +5233,13 @@ APÉNDICE — MANUAL DE LOS SCRIPTS DE scripts/  (qué hacen, cómo se usan, cu�
       15-50 ms por libro), y se quitan las «colas» de cada registro de texto (tamanoColas,
       campo extra-data-flags) en todas las compresiones. Medido: 126 HUFF con su texto;
       79 PalmDOC sin cambios ni basura.
+      CRÉDITOS DE MOBI/AZW3 (27-dic): la ingesta (y «🔎 Extraer ISBN», y scripts/isbn-de-creditos.js --mobi) lee su
+      página de créditos, al PRINCIPIO o al FINAL del libro (Hachette/Hyperion la ponen detrás; lector-mobi ·
+      textoCreditosMobi), y aplica la misma regla que en EPUB/PDF: el ISBN del ebook de su formato (Kindle/MOBI), o el
+      ebook sin más. Antes solo el EXTH: el AZW3 de «1453» (Crowley), sin ISBN en el EXTH, tomó el de otra edición
+      y no se unió con su EPUB, cuyos créditos son los mismos. También el IDIOMA del EXTH 524 (o el del texto: ese
+      AZW3 quedó en «es» y la regla de misma edición lo separó por idioma) y las entidades HTML del título
+      («Beowulf&#x2019;s…»). Medido en 250 MOBI: 75 cambian de ISBN, 66 ya bien, 71 sin créditos.
     * VERSIONES EN EL VISOR (26-dic): los visores que leen en el servidor (cómic/DjVu,
       MOBI/AZW3, CHM, Word) reciben el fichero ELEGIDO en el selector (`?f=`), validado
       contra los de la ficha (principal, versiones[], textos[]; api-panel · ficheroPedido).

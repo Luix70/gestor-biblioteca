@@ -8,7 +8,7 @@
  * HTML tipo EPUB, pero título/EXTH/portada se leen con esta misma cabecera. Con DRM de Kindle NO se puede
  * (requiere la clave del dispositivo) → se detecta y se omite.
  *
- * Formato de retorno: { drm:boolean, titulo, autores:string[], editorial, isbn, portada:{buf,ext}|null, error? }
+ * Formato de retorno: { drm:boolean, titulo, autores:string[], editorial, isbn, idioma, portada:{buf,ext}|null, error? }
  * Referencia del formato: https://wiki.mobileread.com/wiki/MOBI
  */
 import fs from 'node:fs/promises';
@@ -24,11 +24,24 @@ const magiaImagen = (buf) => {
     return null;
 };
 
-// Texto EXTH/fullName: utf-8 (encoding 65001) o cp1252/latin1; se recortan NUL de relleno.
+// Texto EXTH/fullName: utf-8 (encoding 65001) o cp1252/latin1; se recortan NUL de relleno y se decodifican las
+// entidades HTML que algunos conversores dejan («Beowulf&#x2019;s Ecstatic…», «Tutankhamun&#8217;s Trumpet»).
 const decodificar = (buf, encoding) => {
-    try { return buf.toString(encoding === 65001 ? 'utf8' : 'latin1').replace(/\0+$/, '').trim(); }
-    catch { return buf.toString('latin1').replace(/\0+$/, '').trim(); }
+    let t;
+    try { t = buf.toString(encoding === 65001 ? 'utf8' : 'latin1'); }
+    catch { t = buf.toString('latin1'); }
+    return decodificarEntidades(t.replace(/\0+$/, '')).trim();
 };
+
+// Entidades HTML → caracteres («&#x0026;» → «&», «&nbsp;» → espacio).
+const ENTIDADES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', copy: '©', reg: '®', ndash: '–', mdash: '—',
+    rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', hellip: '…' };
+function decodificarEntidades(t) {
+    return String(t)
+        .replace(/&#x([0-9a-f]+);/gi, (_, h) => { try { return String.fromCodePoint(parseInt(h, 16)); } catch { return ' '; } })
+        .replace(/&#(\d+);/g, (_, d) => { try { return String.fromCodePoint(Number(d)); } catch { return ' '; } })
+        .replace(/&([a-z]+);/gi, (m, n) => ENTIDADES[n.toLowerCase()] ?? m);
+}
 
 /**
  * Lee un fichero MOBI/AZW/AZW3. Nunca lanza por contenido corrupto (devuelve { error }); solo relanza un
@@ -52,7 +65,7 @@ export async function leerMobi(ruta) {
     // --- PalmDOC header: tipo de CIFRADO en los bytes 12..13 (0=ninguno, 1/2=DRM Mobipocket/Kindle) ---
     if (r0.readUInt16BE(12) !== 0) return { drm: true };
 
-    let titulo = '', autores = [], editorial = '', isbn = '', portada = null, encoding = 1252;
+    let titulo = '', autores = [], editorial = '', isbn = '', idioma = '', portada = null, encoding = 1252;
 
     // --- Cabecera MOBI (magic "MOBI" en el offset 16 del registro 0) ---
     if (r0.length >= 20 && r0.toString('ascii', 16, 20) === 'MOBI') {
@@ -80,6 +93,7 @@ export async function leerMobi(ruta) {
                     else if (tipo === 101 && !editorial) editorial = decodificar(val, encoding);              // publisher
                     else if (tipo === 104 && !isbn) isbn = decodificar(val, encoding).replace(/[^0-9Xx]/g, ''); // isbn
                     else if (tipo === 503 && !titulo) titulo = decodificar(val, encoding);                    // updated title
+                    else if (tipo === 524 && !idioma) idioma = decodificar(val, encoding).toLowerCase().split(/[-_]/)[0]; // language
                     else if (tipo === 201 && val.length === 4) coverOffset = val.readUInt32BE(0);             // cover offset
                     p += len;
                 }
@@ -107,7 +121,9 @@ export async function leerMobi(ruta) {
     }
 
     autores = [...new Set(autores.map((a) => a.trim()).filter(Boolean))];
-    return { drm: false, titulo: titulo || '', autores, editorial: editorial || '', isbn: isbn || '', portada };
+    // Idioma: el código de dos letras del EXTH 524 («en», «en-US»); otro valor («und», «eng»…) no se adivina aquí.
+    if (!/^[a-z]{2}$/.test(idioma) || idioma === 'un') idioma = '';
+    return { drm: false, titulo: titulo || '', autores, editorial: editorial || '', isbn: isbn || '', idioma, portada };
 }
 
 /**
@@ -270,17 +286,12 @@ function lectorHuffCdic(registros) {
 }
 
 /**
- * HTML (best-effort) del comienzo de un MOBI/AZW/AZW3, para RASTERIZAR una «página» conservando la
- * ESTRUCTURA (encabezados, negrita/cursiva, párrafos) — el navegador lo pinta con foreignObject. Descomprime
- * los registros de texto (PalmDOC / sin comprimir), retira lo no renderizable (script/style/head/img externas)
- * y conserva las etiquetas de estructura. Compresión: ninguna, PalmDOC o HUFF/CDIC; `noSoportado:true` si es otra
- * o sus tablas HUFF/CDIC no son válidas.
- * `drm:true` ⇒ cifrado.
- * @returns {{ drm:boolean, html:string, noSoportado?:boolean }}
+ * Los registros de TEXTO de un MOBI/AZW/AZW3, listos para descomprimir uno a uno (cada registro se descomprime por
+ * separado: se puede leer el principio y el final sin pasar por el medio). Compresión: ninguna, PalmDOC o HUFF/CDIC.
+ * @returns {{ drm?:true, noSoportado?:true, numTexto:number, encoding:number, leer:(i:number)=>Buffer }}
  */
-export async function leerTextoMobi(ruta, { maxChars = 4000 } = {}) {
-    const data = await fs.readFile(ruta);
-    const nada = { drm: false, html: '' };
+function abrirTextoMobi(data) {
+    const nada = { numTexto: 0, encoding: 1252, leer: () => Buffer.alloc(0) };
     if (data.length < 78) return nada;
     const numRegistros = data.readUInt16BE(76);
     if (!numRegistros || 78 + numRegistros * 8 > data.length) return nada;
@@ -290,7 +301,7 @@ export async function leerTextoMobi(ruta, { maxChars = 4000 } = {}) {
     const registro = (i) => data.subarray(offsets[i], offsets[i + 1]);
     const r0 = registro(0);
     if (r0.length < 16) return nada;
-    if (r0.readUInt16BE(12) !== 0) return { drm: true, html: '' };      // cifrado
+    if (r0.readUInt16BE(12) !== 0) return { ...nada, drm: true };      // cifrado
     const compresion = r0.readUInt16BE(0);                              // 1=ninguna, 2=PalmDOC, 17480=HUFF/CDIC
     const numRegTexto = r0.readUInt16BE(8);
     const esMobi = r0.length >= 32 && r0.toString('ascii', 16, 20) === 'MOBI';
@@ -307,13 +318,72 @@ export async function leerTextoMobi(ruta, { maxChars = 4000 } = {}) {
         for (let i = 0; i < cuantos && primero + i < numRegistros; i++) regs.push(registro(primero + i));
         descomprimir = lectorHuffCdic(regs);
     }
-    if (!descomprimir) return { drm: false, html: '', noSoportado: true };
+    if (!descomprimir) return { ...nada, noSoportado: true };
+    return {
+        numTexto: Math.min(numRegTexto, numRegistros - 1),
+        encoding,
+        leer: (i) => {
+            const rec = registro(i);
+            return descomprimir(rec.subarray(0, rec.length - (flagsColas ? tamanoColas(rec, flagsColas) : 0)));
+        },
+    };
+}
 
+// HTML → texto plano: sin etiquetas, con las entidades decodificadas.
+function textoPlano(html) {
+    return decodificarEntidades(String(html)
+        .replace(/<(script|style|head)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+        .replace(/<\/?(?:p|div|br|h\d|li|tr|blockquote)\b[^>]*>/gi, '\n')
+        .replace(/<[^>]+>/g, ' '))
+        .replace(/[ \t\u00a0]+/g, ' ')
+        .replace(/\s*\n\s*/g, '\n');
+}
+
+/**
+ * TEXTO donde puede estar la página de CRÉDITOS de un MOBI/AZW/AZW3: el PRINCIPIO y el FINAL del libro (Hachette,
+ * Hyperion y otras la ponen al final: «… About the Author · Copyright»). Texto plano, las dos partes separadas por
+ * una línea en blanco larga (para que una señal de copyright de una no valga a un ISBN de la otra). Nunca lanza:
+ * '' con DRM, compresión no soportada o error de lectura. Medido 27-dic: el EXTH del AZW3 de «1453» (Crowley) no trae
+ * ISBN y sus créditos, al final, el «eBook Edition ISBN» del EPUB — sin leerlos, la ficha tomó el de otra edición.
+ */
+export async function textoCreditosMobi(ruta, { cabeza = 60000, cola = 40000 } = {}) {
+    try {
+        const t = abrirTextoMobi(await fs.readFile(ruta));
+        if (!t.numTexto) return '';
+        const dec = (bufs) => Buffer.concat(bufs).toString(t.encoding === 65001 ? 'utf8' : 'latin1');
+        const delante = [];
+        let n = 0, ultimoDelante = 0;
+        for (let i = 1; i <= t.numTexto && n < cabeza * 2; i++) { const b = t.leer(i); delante.push(b); n += b.length; ultimoDelante = i; }
+        const detras = [];
+        n = 0;
+        for (let i = t.numTexto; i > ultimoDelante && n < cola * 2; i--) { const b = t.leer(i); detras.unshift(b); n += b.length; }
+        const a = textoPlano(dec(delante)).slice(0, cabeza);
+        const z = detras.length ? textoPlano(dec(detras)).slice(-cola) : '';
+        return z ? `${a}\n${' '.repeat(2000)}\n${z}` : a;
+    } catch {
+        return '';
+    }
+}
+
+/**
+ * HTML (best-effort) del comienzo de un MOBI/AZW/AZW3, para RASTERIZAR una «página» conservando la
+ * ESTRUCTURA (encabezados, negrita/cursiva, párrafos) — el navegador lo pinta con foreignObject. Descomprime
+ * los registros de texto (PalmDOC / sin comprimir), retira lo no renderizable (script/style/head/img externas)
+ * y conserva las etiquetas de estructura. Compresión: ninguna, PalmDOC o HUFF/CDIC; `noSoportado:true` si es otra
+ * o sus tablas HUFF/CDIC no son válidas.
+ * `drm:true` ⇒ cifrado.
+ * @returns {{ drm:boolean, html:string, noSoportado?:boolean }}
+ */
+export async function leerTextoMobi(ruta, { maxChars = 4000 } = {}) {
+    const t = abrirTextoMobi(await fs.readFile(ruta));
+    if (t.drm) return { drm: true, html: '' };
+    if (t.noSoportado) return { drm: false, html: '', noSoportado: true };
+    if (!t.numTexto) return { drm: false, html: '' };
+    const { encoding } = t;
     const bufs = [];
     let bytes = 0;
-    for (let i = 1; i <= Math.min(numRegTexto, numRegistros - 1) && bytes < maxChars * 4; i++) {
-        const rec = registro(i);
-        const rr = descomprimir(rec.subarray(0, rec.length - (flagsColas ? tamanoColas(rec, flagsColas) : 0)));
+    for (let i = 1; i <= t.numTexto && bytes < maxChars * 4; i++) {
+        const rr = t.leer(i);
         bufs.push(rr); bytes += rr.length;
     }
     const raw = Buffer.concat(bufs).toString(encoding === 65001 ? 'utf8' : 'latin1');

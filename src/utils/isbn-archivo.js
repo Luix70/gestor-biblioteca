@@ -29,7 +29,7 @@
 import path from 'node:path';
 import { extraerMetadatosPdf, extraerISBNs, textoRango } from './lector-pdf.js';
 import { extraerMetadatosEpub, isbnsEnTextoEpub, textoInicialEpub } from './lector-epub.js';
-import { leerMobi } from './lector-mobi.js';
+import { leerMobi, textoCreditosMobi } from './lector-mobi.js';
 import { leerChm } from './lector-chm.js';
 import { corroborarISBNporTitulo } from './buscador-local.js';
 import { parsearBloqueCatalogacion } from './cip.js';
@@ -41,16 +41,25 @@ import { isbnsDeCreditos, elegirIsbnDeCreditos, subformatoDeFichero } from './is
 const PAG_FRENTE = Number(process.env.PDF_PAGINAS_FRENTE || 15);
 
 /**
- * Los ISBN de la PÁGINA DE CRÉDITOS de un fichero PDF o EPUB, con su etiqueta (isbn-formato·isbnsDeCreditos), o []
+ * Los ISBN de la PÁGINA DE CRÉDITOS de un fichero PDF, EPUB o MOBI/AZW3, con su etiqueta (isbn-formato·isbnsDeCreditos), o []
  * (otro formato, sin texto, sin página de créditos reconocible). Solo lee; nunca lanza.
  */
 export async function creditosDeArchivo(abs) {
+    return isbnsDeCreditos(await textoCreditosDeArchivo(abs));
+}
+
+/**
+ * El TEXTO donde está la página de créditos de un PDF (sus primeras páginas), EPUB (sus primeros ficheros) o
+ * MOBI/AZW3 (principio y final), o '' (otro formato, sin texto). Solo lee; nunca lanza.
+ */
+export async function textoCreditosDeArchivo(abs) {
     try {
         const tipo = tipoLibro(abs);
-        if (tipo === 'pdf') return isbnsDeCreditos(await textoRango(abs, 1, PAG_FRENTE));
-        if (tipo === 'epub') return isbnsDeCreditos(await textoInicialEpub(abs));
+        if (tipo === 'pdf') return (await textoRango(abs, 1, PAG_FRENTE)) || '';
+        if (tipo === 'epub') return (await textoInicialEpub(abs)) || '';
+        if (tipo === 'mobi') return await textoCreditosMobi(abs);   // principio y final del libro
     } catch { /* sin texto */ }
-    return [];
+    return '';
 }
 
 // Tipo por extensión — sin importar el orquestador (evita ciclos y peso; solo estos formatos dan un ISBN de
@@ -155,7 +164,10 @@ export async function isbnDesdeArchivo(abs, { nombre = '', tituloRef = '', volum
         }
         if (tipo === 'mobi') {
             const m = await leerMobi(abs);
-            const isbn = await elegirEntreContenidoYNombre(validarISBN(m?.isbn), isbnNombre, m?.titulo || tituloRef || base);
+            let isbn = await elegirEntreContenidoYNombre(validarISBN(m?.isbn), isbnNombre, m?.titulo || tituloRef || base);
+            // La página de créditos manda también aquí (27-dic), como en la ingesta (orquestador, rama MOBI).
+            const eleccion = elegirIsbnDeCreditos(isbnsDeCreditos(await textoCreditosMobi(abs)), 'mobi', isbn);
+            if (eleccion) isbn = eleccion.isbn;
             return { isbn, isbn_obra: null, titulo: m?.titulo || null, autores: m?.autores || [], editorial: m?.editorial || null };
         }
         if (tipo === 'chm') {

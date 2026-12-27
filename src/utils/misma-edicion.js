@@ -34,6 +34,7 @@ import { claveUtil } from './resolver-editorial.js';
 import { isbn13a10 } from './identificadores.js';
 import { buscar as buscarEnIndice } from './indice-busqueda.js';
 import { crearSeleccion, anadirDocs } from './selecciones.js';
+import { edicionesDeCreditosDe, mismaEdicionPorCreditos } from './edicion-creditos.js';
 
 const MAX_EDICION = 4;                 // como en las versiones por ISBN
 const MIN_EDICIONES_CLASICO = 3;       // editoriales o años distintos de una obra para tratarla como clásico
@@ -42,7 +43,7 @@ export const SELECCION_EDICIONES = 'Ediciones por revisar';
 
 /** Campos que necesita la regla (los del grupo por ISBN + los que distinguen una edición). */
 export const PROY_EDICION = { ...PROY_GRUPO, autores: 1, editorial: 1, 'año_edicion': 1, idioma: 1, contribuciones: 1, isbns_alternativos: 1,
-    isbn_fichero: 1, 'versiones.isbn': 1 };
+    isbn_fichero: 1, 'versiones.isbn': 1, subtitulo: 1 };
 
 // ── Enlace por los CRÉDITOS: la editorial dice que el otro ISBN es otro formato de ESTE libro ──────────────
 //
@@ -100,11 +101,31 @@ export function claveTituloEdicion(titulo) {
  * need to know…» → «The Vikings - Philosophy and History…»). Reúne en una familia la ficha con subtítulo y la que no
  * lo tiene; clasificarMismaEdicion decide luego con el título completo.
  */
-export function claveTituloPrincipal(titulo) {
+export function claveTituloPrincipal(titulo, subtitulo = null) {
     const t = String(titulo || '');
+    const sinSub = tituloSinSuSubtitulo(t, subtitulo);
+    if (sinSub) return claveTituloEdicion(sinSub);
     const i = t.indexOf(':');
     const principal = i >= 0 ? claveTituloEdicion(t.slice(0, i)) : '';
     return principal.length >= 4 ? principal : claveTituloEdicion(t);
+}
+
+/**
+ * El título SIN su propio subtítulo cuando lo lleva pegado detrás con otro separador que «:» («Battles of the Dark
+ * Ages - British Battlefields AD 410 to 1065», subtítulo «British battlefields AD 410 to 1065» → «Battles of the Dark
+ * Ages»), o null. Medido 27-dic: el PDF de Marren no entraba en la familia de su AZW3 («Battles of the Dark Ages»)
+ * porque la clave principal solo cortaba por «:».
+ */
+export function tituloSinSuSubtitulo(titulo, subtitulo) {
+    const ks = claveTituloEdicion(subtitulo);
+    if (ks.length < 4) return null;
+    // Se prueba en cada separador (el título principal puede llevar un « - » propio).
+    const partes = String(titulo || '').split(/(\s[-–—]\s|:|\.\s)/);
+    for (let i = 1; i < partes.length; i += 2) {
+        const antes = partes.slice(0, i).join('').trim(), despues = partes.slice(i + 1).join('').trim();
+        if (antes.length >= 4 && claveTituloEdicion(despues) === ks) return antes;
+    }
+    return null;
 }
 
 // Etiquetas de la DESCARGA en el nombre del fichero, no del libro: «[Retail]», «(Z-Library)», «[EPUB]», «(True PDF)».
@@ -174,8 +195,8 @@ function claveAutor(nombre) {
 }
 
 /** Clave de la OBRA (título principal + un autor): reúne todas las ediciones que se compararán entre sí. */
-export function claveObraEdicion(titulo, nombresAutores) {
-    const t = claveTituloPrincipal(titulo);
+export function claveObraEdicion(titulo, nombresAutores, subtitulo = null) {
+    const t = claveTituloPrincipal(titulo, subtitulo);
     const a = (nombresAutores || []).map(claveAutor).filter(Boolean).sort()[0];
     return t.length >= 4 && a ? `${t}|${a}` : null;
 }
@@ -243,7 +264,7 @@ function clasicoDelGrupo(familia, grupo, datos) {
     const claves = new Set(grupo.map((d) => claveTituloEdicion(d.titulo)));
     const propias = familia.filter((d) => {
         const k = claveTituloEdicion(d.titulo);
-        return claves.has(k) || k === claveTituloPrincipal(d.titulo);
+        return claves.has(k) || k === claveTituloPrincipal(d.titulo, d.subtitulo);
     });
     return esObraClasica(propias, datos);
 }
@@ -277,14 +298,15 @@ function escaneoYSuElectronico(docs, formatos, tamanos) {
  *   · 'otra-edicion': no son la misma edición (o no se sabe y la regla del usuario dice separarlas) — no se apuntan.
  *   · 'revisar': parece la misma edición, pero algo impide unirla sola — a «Ediciones por revisar».
  */
-export function clasificarMismaEdicion(docs, datos, { clasico = false, tamanos = null } = {}) {
+export function clasificarMismaEdicion(docs, datos, { clasico = false, tamanos = null, creditosEdicion = null } = {}) {
     if (docs.length < 2) return { clase: 'otra-edicion', motivo: 'un solo documento' };
     if (docs.some(esPapel)) return { clase: 'otra-edicion', motivo: 'un ejemplar en papel no se une con otros' };
     const info = (d) => datos.get(String(d._id)) || { autores: [], traductores: [], editorial: null };
     // Título completo y autores: si no, no es ni la misma obra. Excepción: uno es el otro con un SUBTÍTULO añadido
     // («X» y «X: subtítulo»); se decide abajo (solo se une solo si es el mismo fichero en otro formato).
     const claves = [...new Set(docs.map((d) => claveTituloEdicion(d.titulo)))].sort((a, b) => a.length - b.length);
-    const conSubtitulo = claves.length === 2 && claveTituloPrincipal(docs.find((d) => claveTituloEdicion(d.titulo) === claves[1]).titulo) === claves[0];
+    const largo = claves.length === 2 ? docs.find((d) => claveTituloEdicion(d.titulo) === claves[1]) : null;
+    const conSubtitulo = !!largo && claveTituloPrincipal(largo.titulo, largo.subtitulo) === claves[0];
     if (claves.length > 1 && !conSubtitulo) return { clase: 'otra-edicion', motivo: 'título distinto' };
     // Una ficha SIN autores (el EPUB de BookRags no los trae; el AZW3, sí) no contradice: vale si es la misma tirada
     // (el mismo nombre de fichero en otro formato). Las que los tienen, las mismas personas.
@@ -308,7 +330,11 @@ export function clasificarMismaEdicion(docs, datos, { clasico = false, tamanos =
     // guardado puede ser el de ese ISBN (el e-ISBN de EE. UU. un año después), así que no frena.
     const porCreditos = grupoEnlazadoPorCreditos(docs);
     const años = new Set(docs.map(añoEdicion).filter(Boolean));
-    if (años.size > 1 && !porCreditos) return { clase: 'otra-edicion', motivo: 'año de edición distinto' };
+    // …salvo que la página de CRÉDITOS de cada fichero diga la misma edición (el mismo año de primera publicación y
+    // ninguna edición posterior): el año guardado es el del ISBN consultado, y la tapa dura, la rústica y el ebook de
+    // una edición llevan cada uno el suyo (utils/edicion-creditos.js; «Battles of the Dark Ages», 2006 y 2009).
+    const añoCreditos = años.size > 1 && !porCreditos ? mismaEdicionPorCreditos(docs, creditosEdicion, años) : null;
+    if (años.size > 1 && !porCreditos && !añoCreditos) return { clase: 'otra-edicion', motivo: 'año de edición distinto' };
     // Otra edición o año escritos en el NOMBRE (aunque la ficha diga el mismo año).
     for (let i = 0; !porCreditos && i < docs.length; i++) {
         for (let j = i + 1; j < docs.length; j++) {
@@ -341,6 +367,7 @@ export function clasificarMismaEdicion(docs, datos, { clasico = false, tamanos =
     const freno = frenosDeGrupo(docs, { tamanos });
     if (freno) return freno;
     const motivo = porCreditos ? 'sus créditos nombran el otro ISBN como otro formato de la misma edición'
+        : añoCreditos ? `sus créditos dicen la misma edición (publicada por primera vez en ${añoCreditos}; el año guardado es el de cada ISBN)`
         : mismaTirada ? 'misma tirada en otro formato, otro ISBN' : 'misma edición (editorial, año y autores), otro ISBN';
     return { clase: 'seguro', motivo };
 }
@@ -394,11 +421,11 @@ export async function gruposMismaEdicion(db, { onProgreso = null } = {}) {
     // título principal + nombre de fichero → familia (para colocar las fichas sin autores en la de su misma tirada)
     const porTirada = new Map();
     const tirada = (d) => {
-        const t = claveTituloPrincipal(d.titulo), r = raizFichero(d.nombre_archivo);
+        const t = claveTituloPrincipal(d.titulo, d.subtitulo), r = raizFichero(d.nombre_archivo);
         return t.length >= 4 && r.length >= 8 ? `${t}|${r}` : null;
     };
     for (const d of docs) {
-        const k = claveObraEdicion(d.titulo, datos.get(String(d._id)).autores);
+        const k = claveObraEdicion(d.titulo, datos.get(String(d._id)).autores, d.subtitulo);
         if (!k) { sinAutores.push(d); continue; }
         if (!familias.has(k)) familias.set(k, []);
         familias.get(k).push(d);
@@ -426,15 +453,15 @@ export async function gruposMismaEdicion(db, { onProgreso = null } = {}) {
 
 /** Las fichas de la misma OBRA que `doc` (mismo título completo y autor), por el índice de búsqueda. */
 async function familiaDe(db, doc, datosDoc) {
-    const k = claveObraEdicion(doc.titulo, datosDoc.autores);
+    const k = claveObraEdicion(doc.titulo, datosDoc.autores, doc.subtitulo);
     // Sin autores: solo la misma tirada (título principal + el mismo nombre de fichero en otro formato).
-    const kt = claveTituloPrincipal(doc.titulo);
+    const kt = claveTituloPrincipal(doc.titulo, doc.subtitulo);
     const raiz = raizFichero(doc.nombre_archivo);
     if (!k && (kt.length < 4 || raiz.length < 8)) return null;
     const deSuFamilia = (d, autores) => {
-        const kd = claveObraEdicion(d.titulo, autores);
+        const kd = claveObraEdicion(d.titulo, autores, d.subtitulo);
         if (k && kd) return kd === k;
-        return claveTituloPrincipal(d.titulo) === kt && raizFichero(d.nombre_archivo) === raiz;
+        return claveTituloPrincipal(d.titulo, d.subtitulo) === kt && raizFichero(d.nombre_archivo) === raiz;
     };
     const col = db.collection('biblioteca');
     const filtro = { _id: { $ne: doc._id }, tipo_recurso: 'libro', version_separada: { $exists: false }, formatos: { $ne: 'papel' } };
@@ -444,7 +471,8 @@ async function familiaDe(db, doc, datosDoc) {
     const titulo = String(doc.titulo || '').trim();
     const sinArticulo = titulo.replace(/^(?:the|a|an|el|la|los|las|un|una|le|les|il|der|die|das)\s+|^l'/i, '');
     // También su título PRINCIPAL (sin el subtítulo tras «:»): la otra ficha puede no llevarlo.
-    const principal = titulo.includes(':') ? titulo.slice(0, titulo.indexOf(':')).trim() : null;
+    // …o el que queda sin su subtítulo pegado con « - » («Battles of the Dark Ages - British Battlefields…»).
+    const principal = tituloSinSuSubtitulo(titulo, doc.subtitulo) || (titulo.includes(':') ? titulo.slice(0, titulo.indexOf(':')).trim() : null);
     const principalSinArt = principal ? principal.replace(/^(?:the|a|an|el|la|los|las|un|una|le|les|il|der|die|das)\s+|^l'/i, '') : null;
     const variantes = [...new Set([titulo, sinArticulo, `The ${sinArticulo}`, principal, principalSinArt, principalSinArt && `The ${principalSinArt}`].filter((x) => x && x.length >= 4))];
     const porTitulo = await col.find({ ...filtro, titulo: { $in: variantes } }, { projection: PROY_EDICION })
@@ -488,7 +516,12 @@ export async function mismaEdicionDe(db, id) {
     const grupo = gruposDeUnaObra(fam.familia, fam.datos).find((g) => g.some((d) => String(d._id) === String(doc._id)));
     if (!grupo) return null;
     const clasico = clasicoDelGrupo(fam.familia, grupo, fam.datos);
-    const c = clasificarMismaEdicion(grupo, fam.datos, { clasico, tamanos: await tamanosDe(grupo) });
+    const tamanos = await tamanosDe(grupo);
+    let c = clasificarMismaEdicion(grupo, fam.datos, { clasico, tamanos });
+    // Solo los separados por el año guardado leen sus páginas de créditos (es leer los ficheros).
+    if (c.clase === 'otra-edicion' && c.motivo === 'año de edición distinto') {
+        c = clasificarMismaEdicion(grupo, fam.datos, { clasico, tamanos, creditosEdicion: await edicionesDeCreditosDe(grupo) });
+    }
     return { doc, grupo, clasico, ...c };
 }
 

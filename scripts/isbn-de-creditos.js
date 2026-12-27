@@ -14,9 +14,11 @@
  * Lee el FICHERO de cada ficha (las primeras páginas de un PDF, el comienzo de un EPUB): corre en el NAS, donde están.
  * El seco guarda un guion (utils/guion-seco.js) que un --ejecutar con los mismos parámetros aplica sin volver a leer.
  *
- * Alcance (libros digitales en PDF o EPUB con ISBN; no tomos de una obra ni ISBN provisionales/dudosos):
+ * Alcance (libros digitales en PDF, EPUB o MOBI/AZW3 con ISBN; no tomos de una obra ni ISBN provisionales/dudosos):
  *   (por defecto)     los que tienen en sus créditos un ISBN de EBOOK distinto del suyo (medido 25-dic: ~7.800)
  *   --con-creditos    todos los que tienen ISBN alternativos de sus créditos (~19.000)
+ *   --mobi            todos los MOBI/AZW3 con ISBN (~1.400): hasta el 27-dic no se leían sus créditos (solo el EXTH),
+ *                     así que ninguno tiene ISBN alternativos de ellos y el alcance por defecto no los ve
  *   --todos           todos (lee ~70.000 ficheros: horas)
  *   --id <ObjectId>   uno solo
  *   --limite N        tope de candidatos (para probar)
@@ -42,6 +44,7 @@ const args = process.argv.slice(2);
 const EJECUTAR = args.includes('--ejecutar');
 const TODOS = args.includes('--todos');
 const CON_CREDITOS = args.includes('--con-creditos');
+const MOBI = args.includes('--mobi');
 const arg = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : null; };
 const ID = arg('--id');
 const LIMITE = (() => { const n = parseInt(arg('--limite'), 10); return Number.isFinite(n) && n > 0 ? n : Infinity; })();
@@ -58,21 +61,22 @@ async function principal() {
     const db = await conectarDB();
     const col = db.collection('biblioteca');
     const t0 = Date.now();
-    const alcance = ID ? `id ${ID}` : TODOS ? 'todos' : CON_CREDITOS ? 'con-creditos' : 'ebook-distinto';
+    const alcance = ID ? `id ${ID}` : TODOS ? 'todos' : MOBI ? 'mobi' : CON_CREDITOS ? 'con-creditos' : 'ebook-distinto';
     console.log(`\n${EJECUTAR ? '⚙️  EJECUCIÓN' : '🔍 DIAGNÓSTICO (en seco: no se escribe nada)'} · ISBN de la página de créditos · alcance: ${alcance}\n`);
 
     const guion = abrirGuion('isbn-de-creditos', {
         // «reglas»: sube cuando cambia lo que se decide, para que un guion de un seco anterior no se aplique (25-dic: v2).
-        parametros: { alcance, limite: LIMITE === Infinity ? null : LIMITE, reglas: 2 },
+        parametros: { alcance, limite: LIMITE === Infinity ? null : LIMITE, reglas: 3 },
     });
     let plan = EJECUTAR ? await guion.leer() : null;
 
     if (!plan) {
         // Candidatos (proyección ligera; el filtro de alcance, en memoria).
-        const filtro = ID ? { _id: new ObjectId(ID) } : { tipo_recurso: 'libro', isbn: { $exists: true, $ne: null }, nombre_archivo: { $regex: '\\.(pdf|epub)$', $options: 'i' } };
+        const ext = MOBI ? '\\.(mobi|azw3?|prc)$' : '\\.(pdf|epub|mobi|azw3?|prc)$';
+        const filtro = ID ? { _id: new ObjectId(ID) } : { tipo_recurso: 'libro', isbn: { $exists: true, $ne: null }, nombre_archivo: { $regex: ext, $options: 'i' } };
         const docs = (await col.find(filtro, { projection: PROY_CREDITOS }).toArray())
             .filter(esCandidatoCreditos)
-            .filter((d) => ID || TODOS || (CON_CREDITOS ? conCreditos(d) : conEbookDistinto(d)))
+            .filter((d) => ID || TODOS || MOBI || (CON_CREDITOS ? conCreditos(d) : conEbookDistinto(d)))
             .slice(0, LIMITE);
         console.log(`   candidatos: ${docs.length}`);
         const clases = { cambiar: 0, igual: 0, 'se-queda': 0, 'sin-creditos': 0, 'sin-fichero': 0 };
@@ -84,7 +88,7 @@ async function principal() {
             const r = await decidirIsbnDeCreditos(d).catch(() => ({ clase: 'sin-fichero' }));
             clases[r.clase] = (clases[r.clase] || 0) + 1;
             if (r.clase !== 'cambiar') continue;
-            const k = `${r.motivo.replace(/ en (PDF|EPUB)/, ' en su formato')}${r.revisar ? ' · el anterior NO está en los créditos' : ''}`;
+            const k = `${r.motivo.replace(/ en (PDF|EPUB|Kindle\/MOBI)/, ' en su formato')}${r.revisar ? ' · el anterior NO está en los créditos' : ''}`;
             motivos[k] = (motivos[k] || 0) + 1;
             acciones.push({
                 id: String(d._id), titulo: d.titulo, nombre: d.nombre_archivo,

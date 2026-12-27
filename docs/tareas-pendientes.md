@@ -51,6 +51,20 @@ del nombre / el que no contradice a la editorial): **repetir el seco** antes de 
 - [ ] Panel: «Ediciones por revisar» (991 fichas, 458 grupos)
 - [ ] Reindexar la búsqueda (3 fichas quedaron sin actualizar en el índice: «database is locked» durante la unión)
 
+### 0.486 Créditos de MOBI/AZW3 y año de edición según los créditos (27-dic) — en el NAS
+Dos casos del usuario seguían separados tras la 0.485: «1453» (Crowley, EPUB + AZW3: el AZW3 no leía sus créditos,
+que están al final y dan el ISBN del EPUB; además quedó en «es») y «Battles of the Dark Ages» (Marren: PDF de la tapa
+dura 2006 + AZW3/EPUB de la rústica 2009, misma página de créditos; y el título del PDF con su subtítulo pegado con
+« - »). Ingesta arreglada (rama MOBI del orquestador, Extraer ISBN, regla de misma edición). Muestra de 250 MOBI desde
+el PC: 75 cambian de ISBN (33 con el anterior ausente de los créditos → a revisar).
+- [ ] Desplegar
+- [ ] Copia de la base
+- [ ] `sudo docker exec -t gestor-biblioteca node scripts/isbn-de-creditos.js --mobi` (seco, ~1.400 ficheros) → revisar → con OK `--mobi --ejecutar`
+  (la campaña «Versiones del mismo libro» une luego las que pasan a compartir ISBN, como «1453»)
+- [ ] Después: `sudo docker exec -t gestor-biblioteca node scripts/fusionar-versiones.js --misma-edicion` (seco; lee los
+  créditos solo de los grupos separados por el año) → revisar → con OK `--misma-edicion --ejecutar`
+- [ ] «Battles of the Dark Ages»: tras unirse, su CDU 94(100)"1914/1918" (Primera Guerra Mundial) es errónea → corregir a mano
+
 ### 0.487 La misma persona con el nombre en otro orden (26-dic) — en el NAS
 «Orwell, George» / «George Orwell»: 6.069 parejas, ~25.000 usos en libros. Se queda «Apellido, Nombre» (usuario).
 Ingesta arreglada (`resolver-persona` busca por `clave_natural`). Seco en el PC: 6.069 grupos, 6.103 autores se

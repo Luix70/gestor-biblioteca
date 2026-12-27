@@ -12,7 +12,8 @@ import { buscarEnFicheroLocal, corroborarISBNporTitulo } from './utils/buscador-
 import { ErrorIdentificacion, ErrorInfraestructura, ErrorRecursoIlegible, ErrorDrm } from './errores.js';
 import { parsearNombre, esTituloArtefacto, tituloDesdeNombre } from './utils/parsear-nombre.js';
 import { extraerCamposPorPatron } from './utils/detector-patron.js';
-import { leerMobi } from './utils/lector-mobi.js';
+import { leerMobi, textoCreditosMobi } from './utils/lector-mobi.js';
+import { idiomaDeTexto } from './utils/idioma-texto.js';
 import { leerChm } from './utils/lector-chm.js';
 import { leerWord } from './utils/lector-word.js';
 import { extraerISBNs } from './utils/lector-pdf.js';
@@ -893,6 +894,30 @@ export async function procesarRecurso(entrada) {
         }
         if (mobi.portada?.buf) datosBase.cubierta_base64 = mobi.portada.buf.toString('base64'); // la mide resolverPortada
         datosBase.alertas_agente = [`Formato ${ext}: leído con el lector MOBI${mobi.isbn ? ` · ISBN ${mobi.isbn}` : ''}${mobi.portada ? ' · portada embebida' : ''}${mobi.error ? ` · (${mobi.error}, se cataloga por nombre)` : ''}.`];
+        // LA PÁGINA DE CRÉDITOS MANDA también en MOBI/AZW3 (27-dic; antes solo el EXTH): al principio o al FINAL del
+        // libro (Hachette/Hyperion la ponen detrás). Misma elección que el EPUB/PDF (utils/isbn-formato.js): la
+        // edición electrónica en Kindle, o la electrónica sin más… Medido: el AZW3 de «1453» (Crowley) sin ISBN en el
+        // EXTH tomó por título el de otra edición, y sus créditos daban el «eBook Edition ISBN» del EPUB hermano.
+        const textoMobi = mobi.error ? '' : await textoCreditosMobi(rutas[0]);
+        if (textoMobi) {
+            const creditos = isbnsDeCreditos(textoMobi);
+            if (creditos.length) {
+                const roles = rolesDeCreditos(creditos).filter((r) => !(datosBase.isbns_rol || []).some((x) => validarISBN(x.isbn) === r.isbn));
+                if (roles.length) datosBase.isbns_rol = [...(datosBase.isbns_rol || []), ...roles];
+                const eleccion = elegirIsbnDeCreditos(creditos, 'mobi', datosBase.isbn);
+                if (eleccion) {
+                    const antes = datosBase.isbn;
+                    datosBase.isbn = eleccion.isbn;
+                    datosBase.isbn_propio = eleccion.isbn;
+                    datosBase.isbn_candidatos = [...new Set([...(datosBase.isbn_candidatos || []), ...variantesISBN(eleccion.isbn)])];
+                    datosBase.alertas_agente.push(`ISBN ${eleccion.isbn} ${antes ? `(en vez de ${antes}, el del EXTH) ` : ''}porque ${eleccion.motivo}.`);
+                }
+            }
+        }
+        // IDIOMA: el del EXTH 524; si no lo trae, el del texto (antes caía al «es» por defecto: el AZW3 inglés de
+        // «1453» quedó en español y la regla de misma edición lo separó del EPUB por «idioma distinto»).
+        const idiomaMobi = mobi.idioma || (textoMobi ? idiomaDeTexto(textoMobi) : null);
+        if (idiomaMobi && !datosBase.idioma) datosBase.idioma = idiomaMobi;
         formatos = [FORMATO_POR_EXT[ext] || 'mobi'];
         tipo_recurso = 'libro';
 
