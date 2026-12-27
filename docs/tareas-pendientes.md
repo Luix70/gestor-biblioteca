@@ -63,7 +63,9 @@ el PC: 75 cambian de ISBN (33 con el anterior ausente de los créditos → a rev
   anterior ausente de los créditos → a revisar), 434 ya bien, 209 se quedan, 371 sin créditos. Revisado contra el
   Fichero: los nuevos ISBN casan con su libro; las 3 fichas cuyo TÍTULO era de otro libro («What Just Happened» = «The
   Information», «Las mil y una noches» = «Arabian Nights» de B&N, «PLACEHOLDER» = «Evergreen Ash») van a revisar.
-- [ ] Con copia + OK: `sudo docker exec -t gestor-biblioteca node scripts/isbn-de-creditos.js --mobi --ejecutar`
+- [x] `--mobi --ejecutar` (27-dic, 3 min): 300 fichas al ISBN de sus créditos, 188 a revisar; verificado (300/300, ninguna de 10 cifras)
+- [ ] Desplegar el turno Conformador/campañas (las campañas no corrían desde el 18-dic): «Versiones del mismo libro» tiene
+  21.260 fichas pendientes (entre ellas «1453», ya con el mismo ISBN en sus dos fichas: sale «seguro»)
 - [ ] Panel: las 2 fichas titulo «PLACEHOLDER» → «🔎 Extraer ISBN» con forzar (ya es título artefacto: toma el de la autoridad)
   (la campaña «Versiones del mismo libro» une luego las que pasan a compartir ISBN, como «1453»)
 - [ ] Después: `sudo docker exec -t gestor-biblioteca node scripts/fusionar-versiones.js --misma-edicion` (seco; lee los

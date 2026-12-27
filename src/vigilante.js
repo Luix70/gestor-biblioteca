@@ -92,6 +92,7 @@ let vigilanteActivo = process.env.VIGILANTE_AUTOSTART === '1'; // pausa/reanuda 
 // Si supera HUERFANO_TIMEOUT_MS el archivo se trata como transferencia fallida y va a Cuarentena.
 const huerfanosVistos = new Map();
 let ultimaActividad = Date.now();    // último momento con actividad de ingesta
+let fondoPrimero = 'mantenimiento';  // a quién le toca primero el reposo: el Conformador o las campañas (se turnan)
 let ultimaRevisionMant = 0;          // última pasada de mantenimiento
 // Carpetas-buzón de primer nivel que se DISUELVEN (se eliminan) cuando quedan vacías: obras
 // multivolumen (finitas, se vacían al catalogar el último tomo), carpetas de UN solo documento y
@@ -3073,7 +3074,8 @@ async function quizasMantenimiento() {
     if (procesando || conformadorDormido || mantManualEnCurso) return; // dormido = cola vacía; o ya hay manual en curso
     if (Date.now() - ultimaActividad < MANTENIMIENTO_REPOSO_MS) return;
     if (await debeCederAIngesta()) return; // prioridad a la ingesta SOLO si el vigilante está activo
-    await ejecutarPasadaMantenimiento();
+    const r = await ejecutarPasadaMantenimiento();
+    return !!r?.ok;
 }
 
 /**
@@ -3093,8 +3095,10 @@ async function quizasCampanas() {
     try {
         const r = await ejecutarCampanasDebidas({ debeAbortar: debeCederAIngesta, alEmpezar: (id) => { actividadActual = `Campaña: ${etiquetaCampana(id)}`; } });
         if (r.lanzadas) ultimaActividad = Date.now(); // se hizo trabajo: reinicia el reloj de reposo
+        return r.lanzadas > 0;
     } catch (e) {
         console.error('Campañas de fondo:', e.message);
+        return false;
     } finally {
         soltarTurno();
         procesando = false;
@@ -3437,10 +3441,17 @@ export async function iniciarVigilante() {
     const escaneoMs = Number(process.env.VIGILANTE_ESCANEO_MS || 10000);
     setInterval(async () => {
         await procesarCola().catch(e => console.error('Vigilante (escaneo periódico):', e));
-        // Si el Inbox queda inactivo, aprovechar para una pasada de mantenimiento (cede a la ingesta).
-        await quizasMantenimiento().catch(e => console.error('Vigilante (mantenimiento):', e));
-        // Y, con el sistema en reposo, una tanda de las campañas de fondo que estén activas y les toque.
-        await quizasCampanas().catch(e => console.error('Vigilante (campañas):', e));
+        // Con el Inbox inactivo, el trabajo de fondo: una pasada del Conformador o una tanda de las campañas que
+        // les toque. SE TURNAN (27-dic): los dos esperan el mismo reposo y el que trabaja lo reinicia, así que con
+        // el Conformador siempre con cola (6.000 pendientes desde el 18-dic) las campañas no corrieron en 9 días
+        // —ni «Versiones del mismo libro» ni «sidecars»—. Quien trabajó cede el primer puesto al otro.
+        const orden = fondoPrimero === 'campanas'
+            ? [['campanas', quizasCampanas], ['mantenimiento', quizasMantenimiento]]
+            : [['mantenimiento', quizasMantenimiento], ['campanas', quizasCampanas]];
+        for (const [quien, fn] of orden) {
+            const trabajo = await fn().catch(e => { console.error(`Vigilante (${quien}):`, e); return false; });
+            if (trabajo) fondoPrimero = quien === 'campanas' ? 'mantenimiento' : 'campanas';
+        }
     }, escaneoMs);
 
     // Y un primer barrido inmediato de lo que ya hubiera en el Inbox al arrancar.

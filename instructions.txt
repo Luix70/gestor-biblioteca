@@ -4125,7 +4125,11 @@ de ficheros clasificado por CDU.
     · 🎯 CAMPAÑAS DE FONDO (admin): rellenan información INCOMPLETA del catálogo
       cuando el sistema está en REPOSO (Inbox inactivo), cada una con su interruptor,
       su tamaño de LOTE y su periodicidad (cada N minutos). Comparten el candado con
-      la ingesta y le CEDEN el turno. Cada campaña avisa de su COSTE:
+      la ingesta y le CEDEN el turno. Con el CONFORMADOR SE TURNAN (27-dic): los dos esperan el mismo
+      reposo y el que trabaja lo reinicia; antes el Conformador iba siempre primero, y con cola (6.000
+      pendientes desde el 18-dic) las campañas no corrieron en 9 días —ni «Versiones del mismo libro»
+      (21.260 fichas esperando) ni «sidecars»—. Ahora quien trabajó cede el primer puesto al otro.
+      Cada campaña avisa de su COSTE:
         🆓 sin IA (local/Fichero) · 🌐 APIs gratis (con LÍMITE de llamadas) · 🤖 IA de pago ·
         🤖🆓 IA, pero SOLO de los proveedores gratuitos (nunca la de pago).
       Las campañas que usan IA tienen un selector «IA» (13-oct): «gratis y de pago» (la rotación normal),
