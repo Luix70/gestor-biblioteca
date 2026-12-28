@@ -10,6 +10,7 @@ import { ObjectId } from 'mongodb';
 import { validarISBN, validarISSN } from './identificadores.js';
 import { limpiarNombreEditorial } from './editoriales-falsas.js';
 import { resolverEditorial as resolverEditorialComun } from './resolver-editorial.js';
+import { claveTituloObra } from './obras-partidas.js';
 
 const oid = (id) => (ObjectId.isValid(id) ? new ObjectId(id) : null);
 
@@ -63,6 +64,35 @@ async function persistir(db, coleccion, _id, set, unset, avisos) {
     return { ok: true, avisos };
 }
 
+/**
+ * EL NOMBRE DEL GRUPO EN SUS MIEMBROS. Cada ficha guarda una COPIA del nombre de su colección (`coleccion_nombre`) o
+ * del título de su obra (`obra_titulo`): la usan la búsqueda (índice FTS y campo «colección»), el orden del catálogo
+ * y el MARC 490 del registro. Renombrar el grupo desde su ficha no tocaba esas copias (28-dic: «<Strong> Ideas
+ * Series» → «Strong Ideas Series» y sus dos libros seguían con «<Strong>»/«<strong>»).
+ *
+ * Solo se reescriben las copias que son EL MISMO NOMBRE con otra grafía — mayúsculas, tildes, signos, artículo
+ * inicial (`claveTituloObra`) — que el nombre anterior O el nuevo, más las que faltan. Las que dicen OTRA cosa se
+ * respetan: medido el 28-dic, 2.036 fichas difieren de su colección y 429 de su obra, y a menudo la copia de la ficha
+ * es la buena («Áncora & Delfín» con tildes frente a «Ancora & Delfin»; el tomo «The Growth of Papal Government…»
+ * en una obra mal llamada «Political Science»). Por eso tampoco hay pasada masiva: solo al renombrar a mano.
+ * Se sella `fecha_actualizacion` (así la campaña `sidecars` rehace registro.json/MARC) y se reindexa cada ficha.
+ * @returns {Promise<number>} fichas actualizadas
+ */
+async function refrescarNombreEnMiembros(db, { ref, campo, id, anterior, nuevo }) {
+    const claves = new Set([claveTituloObra(anterior), claveTituloObra(nuevo)].filter(Boolean));
+    if (!nuevo || !claves.size) return 0;
+    const bib = db.collection('biblioteca');
+    const candidatos = await bib.find({ [ref]: id, [campo]: { $ne: nuevo } }, { projection: { [campo]: 1 } }).toArray();
+    const ids = candidatos
+        .filter((m) => !m[campo] || claves.has(claveTituloObra(m[campo])))
+        .map((m) => m._id);
+    if (!ids.length) return 0;
+    await bib.updateMany({ _id: { $in: ids } }, { $set: { [campo]: nuevo, fecha_actualizacion: new Date() } });
+    const { indexarDoc } = await import('./indice-busqueda.js');
+    for (const docId of ids) await indexarDoc(db, docId).catch(() => {});
+    return ids.length;
+}
+
 // Tipos de colección conmutables a mano desde la ficha. `transmedia`/`audiolibros` NO están: son
 // ESTRUCTURALES (su árbol en disco con `ruta_fija` y la naturaleza de sus miembros dependen del tipo).
 const TIPOS_COLECCION = ['libro', 'revista'];
@@ -90,7 +120,15 @@ export async function editarColeccion(db, id, campos = {}) {
         else if (v) avisos.push(`Tipo no admitido (ignorado): ${v}`);
     }
     await aplicarComunes(db, campos, set, unset, avisos);
-    return persistir(db, 'colecciones', _id, set, unset, avisos);
+    const antes = set.nombre ? await db.collection('colecciones').findOne({ _id }, { projection: { nombre: 1 } }) : null;
+    const r = await persistir(db, 'colecciones', _id, set, unset, avisos);
+    // El nombre nuevo también en la copia que guarda cada miembro (búsqueda, orden, MARC 490). Se mira aunque el
+    // nombre no cambie: guardar de nuevo la ficha arregla las copias que quedaron con otra grafía.
+    if (r.ok && set.nombre) {
+        const n = await refrescarNombreEnMiembros(db, { ref: 'coleccion', campo: 'coleccion_nombre', id: _id, anterior: antes?.nombre, nuevo: set.nombre });
+        if (n) r.avisos = [...(r.avisos || []), `Nombre de la colección actualizado en ${n} ficha(s)`];
+    }
+    return r;
 }
 
 /**
@@ -181,6 +219,11 @@ export async function editarObra(db, id, campos = {}) {
     // Renombrada a mano: el título viejo queda en `titulos_alt` para que un tomo que llegue con él caiga aquí.
     if (r.ok && antes?.titulo && antes.titulo !== set.titulo) {
         await db.collection('obras').updateOne({ _id }, { $addToSet: { titulos_alt: antes.titulo } });
+    }
+    // Y en la copia que guarda cada tomo (`obra_titulo`), como en las colecciones (refrescarNombreEnMiembros).
+    if (r.ok && set.titulo) {
+        const n = await refrescarNombreEnMiembros(db, { ref: 'obra', campo: 'obra_titulo', id: _id, anterior: antes?.titulo, nuevo: set.titulo });
+        if (n) r.avisos = [...(r.avisos || []), `Título de la obra actualizado en ${n} tomo(s)`];
     }
     // A LOS TOMOS, si se pidió (el panel pregunta al guardar): la CDU (mueve la carpeta de la obra) y la editorial.
     const aTomos = Array.isArray(campos.aplicarATomos) ? campos.aplicarATomos : [];

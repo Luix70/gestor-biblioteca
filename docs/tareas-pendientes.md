@@ -90,7 +90,9 @@ el PC: 75 cambian de ISBN (33 con el anterior ausente de los créditos → a rev
   alfabetización «<<Le>>» (2 fichas + 2 colecciones): **ejecutado en 1403** (2 fichas + 3 entidades); seco repetido
   desde el PC: 0 fichas. Putnam ya fusionada. Quedan: el nombre alternativo «G.P. Putnam&apos;s Sons» que la fusión
   copió tal cual a la editorial buena (otro `--ejecutar` lo limpia, 5 s) y renombrar a mano la colección
-  «<Strong> Ideas Series» (6adc7ff1898c0a1a4dabf3f1) → «Strong Ideas Series» (1 ficha lleva ese coleccion_nombre)
+  «<Strong> Ideas Series» (6adc7ff1898c0a1a4dabf3f1) → «Strong Ideas Series» — **hechos los dos 28-dic**. El
+  renombrado no llegaba a la copia `coleccion_nombre` de sus 2 fichas: arreglado en el código; tras desplegar,
+  abrir la colección «Strong Ideas Series» → ✏️ Editar → Guardar (sin cambiar nada) y saldrá «actualizado en 2 ficha(s)»
 - [ ] «Battles of the Dark Ages»: tras unirse, su CDU 94(100)"1914/1918" (Primera Guerra Mundial) es errónea → corregir a mano
 
 ### 0.4865 Revisión externa de la API (28-dic) — cotejo, /recursos, sesiones

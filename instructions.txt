@@ -387,6 +387,15 @@ de ficheros clasificado por CDU.
         `librosDeEstanteria({condiciones})`. Su tope de 3.000 avisa: si lo alcanza, la respuesta añade
         `recortado:true`, `total` y `aviso` (el cliente lo muestra; la estantería «NAS» del ámbito «Biblioteca
         Digital» tiene 92.287 fichas).
+      · RENOMBRAR UNA COLECCIÓN U OBRA ARRASTRA A SUS FICHAS (28-dic): cada ficha guarda una copia del nombre de su
+        colección (`coleccion_nombre`) o del título de su obra (`obra_titulo`), que usan la búsqueda, el orden del
+        catálogo y el MARC 490; renombrar desde la ficha del grupo no la cambiaba («<Strong> Ideas Series» →
+        «Strong Ideas Series» y sus dos libros seguían con «<Strong>»). Ahora `editarColeccion`/`editarObra`
+        (utils/editar-grupos.js · refrescarNombreEnMiembros) reescriben las copias que son el MISMO nombre con otra
+        grafía (mayúsculas, tildes, signos, artículo inicial) que el nombre anterior o el nuevo, y las que faltan;
+        las que dicen otra cosa se respetan (hay 2.036 fichas distintas de su colección y 429 de su obra, y a menudo
+        la buena es la de la ficha). El aviso «Nombre de la colección actualizado en N ficha(s)» sale al guardar.
+        Guardar otra vez la ficha sin cambiar el nombre arregla las copias que quedaron atrás.
       · NSFW EN TODAS LAS LECTURAS (28-dic, revisión externa punto 9): UNA sola regla, `utils/filtro-nsfw.js`
         (oculta la ficha marcada y la de una obra/colección marcada; `condicionNsfwDocs` de api-panel decide a
         quién: nunca al admin ni al invitado con permiso NSFW). Ahora la cumplen también: la ficha de AUTOR y de
