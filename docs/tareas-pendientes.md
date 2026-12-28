@@ -104,6 +104,9 @@ el PC: 75 cambian de ISBN (33 con el anterior ausente de los créditos → a rev
 - [ ] Desplegar (abd007c + recuentos): filtro NSFW en Ubicaciones (+ aviso al recortar 3.000); lecturas de admin
   (logs, Inbox, Cuarentena, Papelera, saneamiento, campañas…) cerradas a invitados — Cuarentena y Papelera salen del
   menú del invitado; marcas «<<Le>>» limpiadas en la ingesta
+- [ ] Desplegar (6ef7d9b): una sola regla NSFW (`utils/filtro-nsfw.js`) también en las fichas de autor, editorial,
+  obra (tomo oculto = hueco) y colección, «Ver colección completa» y las versiones. Sin script. Tras desplegar,
+  comprobar con un invitado una colección completa con algún libro oculto (en el PC el Fichero no carga)
 - [ ] Recuento de libros guardado en autores/editoriales (punto 8): tras desplegar, primera pasada —
   `sudo docker exec -t gestor-biblioteca node scripts/recontar-libros-entidades.js` (seco, ~45 s; desde el PC 28-dic:
   99.273 personas y 7.173 editoriales con libros) → `--ejecutar` (solo recuentos derivados + 3 índices, ~8 MB en
