@@ -101,6 +101,15 @@ el PC: 75 cambian de ISBN (33 con el anterior ausente de los créditos → a rev
 - [ ] ISBN 9788467455625 en 132 fichas: es de otro libro
 - [ ] Rendimiento: registrar las peticiones lentas (>2 s) y el retraso del bucle de eventos para ver dónde se van
   los ~14 s de `/catalogo?cdu=94` que no son de Mongo (medido: ~1,2 s); DjVu: cola de prioridad para la página visible
+- [ ] Desplegar (abd007c + recuentos): filtro NSFW en Ubicaciones (+ aviso al recortar 3.000); lecturas de admin
+  (logs, Inbox, Cuarentena, Papelera, saneamiento, campañas…) cerradas a invitados — Cuarentena y Papelera salen del
+  menú del invitado; marcas «<<Le>>» limpiadas en la ingesta
+- [ ] Recuento de libros guardado en autores/editoriales (punto 8): tras desplegar, primera pasada —
+  `sudo docker exec -t gestor-biblioteca node scripts/recontar-libros-entidades.js` (seco, ~45 s; desde el PC 28-dic:
+  99.273 personas y 7.173 editoriales con libros) → `--ejecutar` (solo recuentos derivados + 3 índices, ~8 MB en
+  Atlas; no toca libros). Si no, la campaña «recuentos» la hace sola en ≤ 30 min. Comprobar: Autores tarda < 1 s y
+  `total` es el real (no 5.000)
+- [ ] `decodificar-entidades.js --ejecutar` otra vez tras desplegar: limpia las marcas «<<Le>>» (2 fichas + 2 colecciones)
 
 ### 0.487 La misma persona con el nombre en otro orden (26-dic) — en el NAS
 «Orwell, George» / «George Orwell»: 6.069 parejas, ~25.000 usos en libros. Se queda «Apellido, Nombre» (usuario).

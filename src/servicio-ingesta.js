@@ -16,6 +16,7 @@ import { esFalloDeConexionMongo } from './database.js';
 import { carpetaDeDoc, archivoOriginal } from './mantenimiento/util-mantenimiento.js';
 import { conectarDB } from './database.js';
 import { indexarDoc } from './utils/indice-busqueda.js';
+import { recontarDocPorId } from './utils/recuentos-entidades.js';
 import { asignarColeccion, asignarObra } from './utils/agrupar-docs.js';
 import { parsearVolumen } from './utils/multivolumen.js';
 import { resolverCDU, contrastarCduCarpeta } from './clasificador-cdu.js';
@@ -764,6 +765,8 @@ async function ingestarRecursoInterno({ rutas, contexto = {} }) {
     //     (la búsqueda cae a Mongo si el índice no está disponible).
     try { await indexarDoc(await conectarDB(), resultado._id); }
     catch (e) { console.warn(`[Servicio] No se pudo indexar para búsqueda: ${e.message}`); }
+    // Recuento de libros de sus autores/editorial (utils/recuentos-entidades.js; nunca lanza).
+    await recontarDocPorId(await conectarDB(), resultado._id);
 
     // 5c. ¿CAPÍTULO colado? Un PDF pequeño con co-capítulos SEGUROS ya catalogados (mismo ISBN, obra o título,
     //     ingeridos a la vez) se apunta en la selección «Capítulos por unir» para unirlos desde el panel. No une
@@ -941,6 +944,7 @@ export async function altaPorISBN({ base = {}, activos = [], contexto = {}, comp
     } catch (e) { console.warn(`[AltaISBN] Sidecars no escritos: ${e.message}`); }
 
     try { await indexarDoc(await conectarDB(), resultado._id); } catch { /* índice best-effort */ }
+    await recontarDocPorId(await conectarDB(), resultado._id);   // recuento de autores/editorial (nunca lanza)
 
     return {
         _id: String(resultado._id), operacion: resultado.operacion,

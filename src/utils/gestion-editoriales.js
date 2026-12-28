@@ -18,6 +18,7 @@ import fs from 'node:fs/promises';
 import { ObjectId } from 'mongodb';
 import { DIR_CDU } from '../mantenimiento/util-mantenimiento.js';
 import { decodificarImagen } from './imagen-base64.js';
+import { recuentosListos, recontarSinFallar, asegurarIndicesRecuentos, COLACION_LISTAS } from './recuentos-entidades.js';
 import { actualizarClaves } from './resolver-editorial.js';
 
 const oid = (id) => (ObjectId.isValid(id) ? new ObjectId(id) : null);
@@ -68,6 +69,24 @@ export async function listarEditoriales(db, { q = '', limite = 60, orden = 'libr
     const consulta = String(q || '').trim();
     const rx = consulta ? new RegExp(escapeRegex(consulta), 'i') : null;
     const vacio = { editoriales: [], total: 0, pagina: pag, porPagina, capado: false };
+
+    // CAMINO RÁPIDO (28-dic): recuento GUARDADO en cada editorial (utils/recuentos-entidades.js) → find indexado +
+    // paginación sobre TODAS (antes se puntuaban como mucho 5.000). Misma forma de respuesta.
+    if (await recuentosListos(db)) {
+        await asegurarIndicesRecuentos(db);
+        const filtro = {};
+        if (!consulta) filtro.n_libros = { $gt: 0 };           // sin búsqueda: solo las que tienen libros
+        if (rx) filtro.$or = [{ nombre: rx }, { nombres_alternativos: rx }];
+        const col = db.collection('editoriales');
+        const total = await col.countDocuments(filtro, { collation: COLACION_LISTAS });
+        const docs = await col.find(filtro, { projection: { ...PROY_EDITORIAL_LISTA, n_libros: 1 }, collation: COLACION_LISTAS })
+            .sort(orden === 'nombre' ? { nombre: 1 } : { n_libros: -1, nombre: 1 })
+            .skip((pag - 1) * porPagina).limit(porPagina).toArray();
+        return {
+            editoriales: docs.map((e) => ({ ...e, _id: String(e._id), n_libros: e.n_libros || 0 })),
+            total, pagina: pag, porPagina, capado: false,
+        };
+    }
 
     const conteo = await recuentoPorEditorial(db);
 
@@ -291,6 +310,8 @@ export async function fusionarEditoriales(db, destinoId, ids = []) {
 
     // Borrar las A (ya sin referencias).
     await colEd.deleteMany({ _id: { $in: absorbidosIds } });
+    // Recuento de libros guardado (utils/recuentos-entidades.js): al momento, para que la lista lo refleje ya.
+    await recontarSinFallar(db, { editoriales: [destino._id] });
 
     return {
         ok: true,
@@ -320,6 +341,8 @@ export async function quitarEditorialDeDocs(db, editorialId, ids = null) {
     let editorialBorrada = false;
     // Sin libros, pero con colecciones u obras que la nombran, se conserva: es su editorial.
     if (restantes === 0 && !(await referenciasFueraDeLibros(db, _id))) { await db.collection('editoriales').deleteOne({ _id }); editorialBorrada = true; }
+    // Recuento de libros guardado (utils/recuentos-entidades.js): al momento, para que la lista lo refleje ya.
+    await recontarSinFallar(db, { editoriales: [editorialId] });
     return { ok: true, quitados: r.modifiedCount, restantes, editorialBorrada };
 }
 
@@ -344,6 +367,8 @@ export async function reasignarDocsAEditorial(db, docIds, viejoId, nuevoId) {
     const restantes = await bib.countDocuments({ editorial: viejo });
     let editorialBorrada = false;
     if (restantes === 0 && !(await referenciasFueraDeLibros(db, viejo))) { await db.collection('editoriales').deleteOne({ _id: viejo }); editorialBorrada = true; }
+    // Recuento de libros guardado (utils/recuentos-entidades.js): al momento, para que la lista lo refleje ya.
+    await recontarSinFallar(db, { editoriales: [viejoId, nuevoId] });
     return { ok: true, reasignados: r.modifiedCount, restantes, editorialBorrada };
 }
 
@@ -364,6 +389,8 @@ export async function explotarEditorial(db, id) {
     );
     await moverReferencias(db, [_id], null);   // sus colecciones y obras, también sin editorial
     await db.collection('editoriales').deleteOne({ _id });
+    // Recuento de libros guardado (utils/recuentos-entidades.js): al momento, para que la lista lo refleje ya.
+    await recontarSinFallar(db, { editoriales: [_id] });
     return { ok: true, liberados: r.modifiedCount, nombre: editorial.nombre || '' };
 }
 

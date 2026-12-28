@@ -16,6 +16,7 @@ import { carpetaDeDoc, EXT_DOC } from '../mantenimiento/util-mantenimiento.js';
 import { reciclarCarpeta } from './papelera.js';
 import { desindexarDoc } from './indice-busqueda.js';
 import { otroDocEnCarpeta } from './carpeta-en-uso.js';
+import { recontarRefsDeDocs } from './recuentos-entidades.js';
 import { escribirGuia } from './guia-ingesta.js'; // folder-drop «libro-material» (el material viaja al reprocesar)
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -30,6 +31,7 @@ async function desvincularYReciclar(db, doc, etiqueta) {
     const carpeta = carpetaDeDoc(doc);
     await db.collection('biblioteca').deleteOne({ _id: doc._id });
     await desindexarDoc(doc._id);   // quitar del índice de búsqueda (re-ingesta lo re-añade)
+    await recontarRefsDeDocs(db, doc); // sus autores/editorial tienen un libro menos (utils/recuentos-entidades.js)
 
     // Quitar de la cabecera/colección (números) y recalcular su recuento.
     if (doc.coleccion) {

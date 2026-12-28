@@ -17,6 +17,7 @@ import { decodificarImagen } from './imagen-base64.js';
 import { ROLES_VALIDOS } from './contribuciones.js';
 import { indexarDoc } from './indice-busqueda.js';
 import { clavesDeAutor } from './resolver-persona.js';
+import { recuentosListos, recontarSinFallar, asegurarIndicesRecuentos, COLACION_LISTAS } from './recuentos-entidades.js';
 
 const oid = (id) => (ObjectId.isValid(id) ? new ObjectId(id) : null);
 
@@ -86,6 +87,13 @@ export async function listarAutores(db, { q = '', limite = 60, foto = '', bio = 
     const rx = consulta ? new RegExp(escapeRegex(consulta), 'i') : null;
     const vacio = { autores: [], total: 0, pagina: pag, porPagina, capado: false };
 
+    // CAMINO RÁPIDO (28-dic): con el recuento GUARDADO en cada autor (utils/recuentos-entidades.js) la lista es un
+    // find indexado + paginación, sobre TODOS los autores (antes solo se ordenaban los 5.000 primeros). Los roles
+    // de COLABORACIÓN (traductor…) siguen con la agregación: son pocos libros y no tienen campo propio.
+    if (!rolContrib && (await recuentosListos(db))) {
+        return listarAutoresGuardado(db, { rx, and, orden, campo: rol === 'autor' ? 'n_como_autor' : 'n_libros', min, sinLibros, consulta, pag, porPagina, soloIds });
+    }
+
     // Recuento base (como autor, o en el rol pedido). Es también el conjunto de candidatos por defecto.
     const conteo = await recuentoPorAutor(db, rol);
 
@@ -124,6 +132,40 @@ export async function listarAutores(db, { q = '', limite = 60, foto = '', bio = 
         total, pagina: pag, porPagina,
         capado: docs.length >= MAX_ESCANEO, // el recuento puede quedarse corto (se escaneó el tope)
     };
+}
+
+// Tope de «☑ Todos» (ids ligeros de TODO el filtro): el de siempre; por encima se marca `capado`.
+const MAX_IDS_TODOS = 5000;
+
+/**
+ * La lista de autores leyendo el recuento GUARDADO (`n_libros` = interviene, `n_como_autor` = autor principal; sin
+ * campo = 0 libros). Misma forma de respuesta que el cálculo de antes; `capado` solo cuando «☑ Todos» pasa del tope.
+ */
+async function listarAutoresGuardado(db, { rx, and, orden, campo, min, sinLibros, consulta, pag, porPagina, soloIds }) {
+    await asegurarIndicesRecuentos(db);
+    const filtro = {};
+    const condiciones = [...and];
+    if (sinLibros) condiciones.push({ [campo]: { $exists: false } });          // SOLO los que no tienen libros
+    else if (min > 0) condiciones.push({ [campo]: { $gte: min } });            // filtro «≥ N obras»
+    else if (!consulta) condiciones.push({ [campo]: { $gt: 0 } });             // sin búsqueda: los que tienen libros
+    if (rx) filtro.$or = [{ nombre: rx }, { nombres_alternativos: rx }];
+    if (condiciones.length) filtro.$and = condiciones;
+
+    const col = db.collection('autores');
+    const orden_ = orden === 'nombre' ? { nombre: 1 } : { [campo]: -1, nombre: 1 };
+    const total = await col.countDocuments(filtro, { collation: COLACION_LISTAS });
+    const aSalida = (a) => {
+        const { n_libros, n_como_autor, ...resto } = a;
+        return { ...resto, _id: String(a._id), n_libros: (campo === 'n_como_autor' ? n_como_autor : n_libros) || 0 };
+    };
+    if (soloIds) {
+        const docs = await col.find(filtro, { projection: { nombre: 1, [campo]: 1 }, collation: COLACION_LISTAS })
+            .sort(orden_).limit(MAX_IDS_TODOS).toArray();
+        return { ids: docs.map((a) => { const x = aSalida(a); return { _id: x._id, nombre: x.nombre, n_libros: x.n_libros }; }), total, capado: total > MAX_IDS_TODOS };
+    }
+    const docs = await col.find(filtro, { projection: { ...PROY_AUTOR, [campo]: 1 }, collation: COLACION_LISTAS })
+        .sort(orden_).skip((pag - 1) * porPagina).limit(porPagina).toArray();
+    return { autores: docs.map(aSalida), total, pagina: pag, porPagina, capado: false };
 }
 
 /**
@@ -436,6 +478,8 @@ export async function fusionarAutores(db, destinoId, ids = []) {
 
     // Refrescar el índice de búsqueda de los docs tocados (cambió el autor/colaborador asociado). Best-effort.
     for (const id of tocados) await indexarDoc(db, oid(id)).catch(() => {});
+    // Recuento de libros guardado (utils/recuentos-entidades.js): al momento, para que la lista lo refleje ya.
+    await recontarSinFallar(db, { personas: [destino._id] });
 
     return {
         ok: true,
@@ -469,6 +513,8 @@ export async function quitarAutorDeDocs(db, autorId, ids = null) {
     const restantes = await bib.countDocuments(refDelAutor);
     let autorBorrado = false;
     if (restantes === 0) { await db.collection('autores').deleteOne({ _id: aid }); autorBorrado = true; }
+    // Recuento de libros guardado (utils/recuentos-entidades.js): al momento, para que la lista lo refleje ya.
+    await recontarSinFallar(db, { personas: [autorId] });
     return { ok: true, quitados: r.modifiedCount, restantes, autorBorrado };
 }
 
@@ -516,6 +562,8 @@ export async function cambiarRolEnDocs(db, personaId, rolDestino, ids = null) {
         await bib.updateOne({ _id: d._id }, upd);
         cambiados++;
     }
+    // Recuento de libros guardado (utils/recuentos-entidades.js): al momento, para que la lista lo refleje ya.
+    await recontarSinFallar(db, { personas: [personaId] });
     return { ok: true, cambiados, total: docs.length, rol: rolDestino };
 }
 
@@ -558,6 +606,8 @@ export async function reasignarDocsAAutor(db, docIds, viejoId, nuevoId) {
     const restantes = await bib.countDocuments({ $or: [{ autores: viejo }, { 'contribuciones.persona': viejo }] });
     let autorBorrado = false;
     if (restantes === 0) { await db.collection('autores').deleteOne({ _id: viejo }); autorBorrado = true; }
+    // Recuento de libros guardado (utils/recuentos-entidades.js): al momento, para que la lista lo refleje ya.
+    await recontarSinFallar(db, { personas: [viejoId, nuevoId] });
     return { ok: true, reasignados: n, restantes, autorBorrado };
 }
 

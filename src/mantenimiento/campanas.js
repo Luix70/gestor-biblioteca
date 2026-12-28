@@ -55,6 +55,7 @@ import { editarDocumento } from '../utils/editar-doc.js';
 import { resolverEditorial as resolverEditorialComun } from '../utils/resolver-editorial.js';
 import { reinicioCuotaPacifico } from '../utils/cuota-diaria.js';
 import { conOrigenIA } from '../utils/uso-ia.js';
+import { recontarTodo, ultimoRecuentoCompleto } from '../utils/recuentos-entidades.js';
 
 const EN_CONTENEDOR = fs.existsSync('/.dockerenv');
 export const PUEDE_CAMPANAS = EN_CONTENEDOR || process.env.MANTENIMIENTO_FORZAR === '1';
@@ -730,6 +731,29 @@ export const CAMPANAS = [
             }
             const pendientes = await col.countDocuments(filtroTrasMarca((await marcaVersiones(db)) || marca));
             return { procesados, cambios, pendientes };
+        },
+    },
+
+    {
+        id: 'recuentos',
+        etiqueta: 'Recuento de libros de autores y editoriales',
+        coste: 'gratis',
+        descripcion: 'Mantiene el nº de libros GUARDADO en cada autor y editorial, con el que las páginas «Autores» y «Editoriales» ordenan y paginan al instante (antes se calculaba en cada petición: ~25 s por página, y solo sobre los 5.000 primeros). La edición de una ficha, el borrado, la ingesta y las acciones de Autores/Editoriales ya lo actualizan al momento; esta campaña rehace el recuento COMPLETO cada RECUENTOS_CADA_H horas (6 por defecto) para conciliar lo que cambian el Conformador, otras campañas y los scripts, y solo escribe lo que cambió. La primera pasada rellena todos (hasta entonces las listas siguen con el cálculo de antes). Sin IA ni APIs.',
+        version: 1,
+        loteDefecto: 1,         // no itera fichas: cada tanda es UN recuento completo
+        cadenciaDefecto: 30,
+        activaDefecto: true,    // gratis (dos agregaciones en Atlas + escribir las diferencias)
+        especial: true,         // no se sella por ficha: «pendiente» = toca un recuento completo
+        async pendientes(db) {
+            const ultimo = await ultimoRecuentoCompleto(db);
+            const cadaH = Number(process.env.RECUENTOS_CADA_H) || 6;
+            return !ultimo || Date.now() - new Date(ultimo).getTime() >= cadaH * 3600e3 ? 1 : 0;
+        },
+        async ejecutarLote(db, { onProgreso }) {
+            const r = await recontarTodo(db, { onProgreso: (fase, hechos, total) => onProgreso?.(hechos, total || 1) });
+            console.log(`🔢 [recuentos] ${r.personasConLibros} personas y ${r.editorialesConLibros} editoriales con libros; ` +
+                `${r.personasCambiadas + r.editorialesCambiadas} recuentos corregidos (${r.duracion_s} s).`);
+            return { procesados: 1, cambios: r.personasCambiadas + r.editorialesCambiadas, pendientes: 0 };
         },
     },
 

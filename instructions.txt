@@ -364,6 +364,24 @@ de ficheros clasificado por CDU.
         indicadores sin nombres que el panel les enseña (cabecera /estado, Dashboard, tráfico de Atlas, uso de
         IA). En el cliente, Cuarentena y Papelera son `admin-only` en el menú, la tarjeta de Logs también, y
         `go()` lleva al Catálogo a un invitado que llegue a una página de admin por enlace o historial.
+      · RECUENTO DE LIBROS DE AUTORES Y EDITORIALES (28-dic, revisión externa punto 8,
+        utils/recuentos-entidades.js): las páginas Autores y Editoriales calculaban el nº de libros de cada
+        entidad en CADA petición (~25 s por página de Autores) y solo puntuaban/ordenaban las 5.000 primeras
+        (`capado:true`, `total:5000` con 99.273 personas con libros: el que más tiene podía no salir). Ahora
+        cada entidad guarda su recuento — `autores.n_libros` (interviene: autor o colaborador, cada libro una
+        vez), `autores.n_como_autor` (autor principal), `editoriales.n_libros`; solo si > 0, a 0 se quitan — y
+        la lista es un find indexado (`idx_n_libros`, parcial, colación es) + paginación: < 1 s, sobre TODAS.
+        La forma de la respuesta no cambia (`autores`/`editoriales`, `total`, `pagina`, `porPagina`, `capado`);
+        sí los valores: `total` es el real y `capado` solo sale en «☑ Todos» por encima de 5.000. Los roles de
+        colaboración (traductor…) siguen con la agregación de antes. Hasta la PRIMERA pasada completa las
+        listas usan el cálculo de antes (`recuentosListos`).
+        Quién lo mantiene: al momento la edición de una ficha (`editarDocumento`, autorías de antes y de
+        después), el borrado (`reproceso·desvincularYReciclar`), el alta de la ingesta (`recontarDocPorId`) y
+        las acciones de Autores/Editoriales (fusionar, quitar, reasignar, cambiar rol, explotar); lo demás
+        (Conformador, campañas, scripts) lo concilia la campaña «recuentos» (gratis, activa por defecto):
+        recuento COMPLETO cada RECUENTOS_CADA_H horas (6), ~45 s, escribe solo lo que cambió. Primera pasada:
+        `node scripts/recontar-libros-entidades.js` (seco; `--ejecutar`) o esperar a la campaña. Crea los
+        índices `idx_n_libros` (autores, editoriales) e `idx_editorial` (biblioteca; también en setup-mongo.js).
       · UBICACIONES Y NSFW (28-dic): GET /ubicaciones/libros enseña títulos y portadas de una estantería y no
         filtraba el NSFW → ahora pasa `condicionNsfwDocs(db, req.usuario)` (el mismo filtro que /catalogo) a
         `librosDeEstanteria({condiciones})`. Su tope de 3.000 avisa: si lo alcanza, la respuesta añade

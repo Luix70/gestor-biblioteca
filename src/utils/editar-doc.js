@@ -16,6 +16,7 @@ import path from 'node:path';
 import { limpiarNombreEditorial } from './editoriales-falsas.js';
 import { modernizarCDU } from './cdu-moderna.js';
 import { resolverEditorial as resolverEditorialComun } from './resolver-editorial.js';
+import { recontarRefsDeDocs } from './recuentos-entidades.js';
 
 const TEXTO = ['subtitulo', 'idioma', 'numero_edicion', 'cdu', 'dewey', 'lcc', 'lccn', 'sinopsis', 'obra_titulo'];
 const NUM = ['año_edicion', 'paginas', 'volumen_numero'];
@@ -223,9 +224,16 @@ export async function editarDocumento(db, id, campos = {}) {
     const upd = {};
     if (Object.keys(set).length) upd.$set = set;
     if (Object.keys(unset).length) upd.$unset = unset;
+    // Si cambian autorías o editorial, las de ANTES hacen falta para recontar también a quien sale.
+    const tocaRefs = ['autores', 'contribuciones', 'editorial'].some((k) => k in set || k in unset);
+    const refsAntes = tocaRefs
+        ? await db.collection('biblioteca').findOne({ _id: new ObjectId(id) }, { projection: { autores: 1, contribuciones: 1, editorial: 1 } })
+        : null;
     const r = await db.collection('biblioteca').updateOne({ _id: new ObjectId(id) }, upd);
     if (!r.matchedCount) return { ok: false, motivo: 'documento no encontrado' };
     // Reindexar para que la búsqueda refleje los cambios (best-effort; no rompe la edición).
     await indexarDoc(db, id);
+    // Recuento de libros de autores/editoriales (utils/recuentos-entidades.js): los de antes y los de ahora.
+    if (tocaRefs) await recontarRefsDeDocs(db, refsAntes, { autores: set.autores, contribuciones: set.contribuciones, editorial: set.editorial });
     return { ok: true, avisos };
 }

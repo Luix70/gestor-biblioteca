@@ -313,6 +313,13 @@ async function main() {
     const autores = db.collection('autores');
     await asegurarIndice(autores, { nombre: 1 }, { name: 'idx_nombre' });
     await asegurarIndice(autores, { nombres_alternativos: 1 }, { sparse: true, name: 'idx_nombres_alternativos' });
+    // Recuento de libros GUARDADO (utils/recuentos-entidades.js, 28-dic): la lista «Autores»/«Editoriales» ordena y
+    // pagina por él. Parcial (solo quien tiene libros) y con la colación de las listas, que ordenan el nombre en
+    // español. El de `biblioteca.editorial` sirve al recuento por editorial y a su ficha (antes, COLLSCAN).
+    const parcialRecuento = { partialFilterExpression: { n_libros: { $gt: 0 } }, collation: { locale: 'es', strength: 1 } };
+    await asegurarIndice(autores, { n_libros: -1, nombre: 1 }, { ...parcialRecuento, name: 'idx_n_libros' });
+    await asegurarIndice(db.collection('editoriales'), { n_libros: -1, nombre: 1 }, { ...parcialRecuento, name: 'idx_n_libros' });
+    await asegurarIndice(biblioteca, { editorial: 1 }, { sparse: true, name: 'idx_editorial' });
 
     // biblioteca.contribuciones [{persona,rol}]: filtrar por rol y por persona-en-un-rol (página Autores).
     // (contribuciones e idioma_original son campos OPCIONALES; additionalProperties del validador está
