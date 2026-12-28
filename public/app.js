@@ -280,7 +280,13 @@ let logTimer = null; // intervalo de refresco de los logs en vivo (solo activo e
 
 // Cambia de página: marca el botón de nav, muestra su <section>, ajusta el título, carga sus datos
 // (loaders[pagina]) y apila la vista en el historial (para el botón atrás del móvil).
+// Páginas de administración: sus lecturas devuelven 403 a un invitado (api-panel·LECTURAS_SOLO_ADMIN), así que
+// no se le enseñan (su botón del menú es `admin-only`) y un enlace o el historial que lleve a ellas lo deja en el
+// Catálogo en vez de en una página rota.
+const PAGINAS_SOLO_ADMIN = new Set(['ubic', 'inbox', 'usuarios', 'cuar', 'pap']);
+
 function go(pagina) {
+  if (ROL !== 'admin' && PAGINAS_SOLO_ADMIN.has(pagina)) pagina = 'search';
   detalle = null;
   setModoVisual(false); // al cambiar de página se apaga el indicador; cada lista lo re-aplica si procede
   $$('#nav button').forEach((boton) => boton.classList.toggle('on', boton.dataset.p === pagina));
@@ -291,7 +297,8 @@ function go(pagina) {
   // cataloga el vigilante / qué hace el Conformador). La tarjeta es ÚNICA y se MUEVE a la página activa —
   // duplicarla habría repetido ids (#logView, #logAuto…) y roto el visor. En el resto de páginas se para el
   // temporizador: nadie está mirando.
-  const conLogs = pagina === 'inbox' || pagina === 'activity';
+  // Los registros del servidor son solo para el admin (GET /logs da 403 a un invitado): sin tarjeta ni sondeo.
+  const conLogs = ROL === 'admin' && (pagina === 'inbox' || pagina === 'activity');
   const card = $('#logCard');
   if (conLogs && card) {
     $('#p-' + pagina).appendChild(card);   // appendChild MUEVE el nodo (no lo copia): conserva sus handlers
@@ -11071,6 +11078,8 @@ async function ordenarLibrosEstanteria(ambito, estanteria) {
   try {
     const r = await api('/ubicaciones/libros?' + new URLSearchParams({ ambito, estanteria }).toString());
     items = r.docs || [];
+    // Estantería con más libros que el tope del servidor: se avisa (guardar el orden solo coloca los que se ven).
+    if (r.recortado) toast(r.aviso || 'La lista de la estantería está recortada', 'warn');
   } catch (e) {
     $('#ordList').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
     return;
@@ -12149,7 +12158,7 @@ function loadActivity() {
   loadTrafico();
   loadUsoIA();
   loadInteg();
-  logAuto();
+  if (ROL === 'admin') logAuto(); // GET /logs es solo para el admin
   aplicarPliegueActividad();
   initScriptsCard();
 }

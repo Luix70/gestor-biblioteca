@@ -396,8 +396,35 @@ export function fusionarGuiaInspector(actual, entrante) {
  * Rutas del PANEL DE CONTROL (montadas bajo /api). Acciones de operación: vigilante, papelera,
  * cuarentena, purga de obras, ingesta por día. (Mantenimiento y estadísticas viven en app.js.)
  */
+// LECTURAS SOLO PARA EL ADMINISTRADOR (28-dic, revisión externa). `autenticar` deja pasar todo GET a cualquier
+// sesión (solo cierra las mutaciones), así que un invitado podía leer los REGISTROS del servidor y los NOMBRES de
+// todo lo que hay en el Inbox, la Cuarentena y la Papelera. Estas rutas son del trabajo de administración (no
+// del catálogo): mismo 403 que las demás rutas de admin, la forma de su respuesta para el admin no cambia.
+// Se quedan abiertas a invitados las lecturas del CATÁLOGO (que ya filtran NSFW) y los indicadores agregados
+// sin nombres que el panel les enseña a propósito (cabecera /estado, Dashboard, tráfico de Atlas, uso de IA).
+//  · exactas: la ruta tal cual;  · prefijos: la ruta y todo lo que cuelga de ella («/cuarentena/…»).
+const LECTURAS_SOLO_ADMIN = new Set([
+    '/documentos/completar-sinopsis/estado', '/documentos/eliminar-lote/estado', '/isbn/lote/estado',
+    '/sanear/estado', '/busqueda/reindexar/estado', '/campanas',
+]);
+const PREFIJOS_SOLO_ADMIN = ['/logs', '/inbox', '/cuarentena', '/papelera', '/saneamiento', '/isbn/'];
+
+/** ¿Es esta lectura (GET) solo para el administrador? Pura: la usa el middleware y se puede probar sola. */
+export function lecturaSoloAdmin(ruta) {
+    if (LECTURAS_SOLO_ADMIN.has(ruta)) return true;
+    return PREFIJOS_SOLO_ADMIN.some((p) => (p.endsWith('/') ? ruta.startsWith(p) : ruta === p || ruta.startsWith(p + '/')));
+}
+
 export function rutasPanel() {
     const r = express.Router();
+
+    // Puerta de las lecturas de administración (ver LECTURAS_SOLO_ADMIN). Las mutaciones ya las cierra
+    // `autenticar`; aquí solo los GET (y HEAD, que Express atiende con el mismo manejador).
+    r.use((req, res, next) => {
+        if ((req.method === 'GET' || req.method === 'HEAD') && req.usuario?.rol !== 'admin' && lecturaSoloAdmin(req.path))
+            return res.status(403).json({ ok: false, motivo: 'solo administradores' });
+        next();
+    });
 
     // Estado consolidado (vigilante + conformador + ajustes «CDU sin IA» e «Inspección con IA») para la cabecera y
     // la página Entrada.
@@ -1795,10 +1822,15 @@ export function rutasPanel() {
         try { res.json({ ok: true, ambitos: await listarUbicacionesGestion(await conectarDB()) }); }
         catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
-    // Libros de una estantería en su orden físico (para el modal «Ordenar estantería»).
+    // Libros de una estantería en su orden físico (para el modal «Ordenar estantería» y la lista de la balda).
+    // Enseña títulos y portadas → el MISMO filtro NSFW que `/catalogo` (`condicionNsfwDocs`: null para el admin o
+    // el invitado con permiso NSFW; si no, ni las fichas marcadas ni las de una obra/colección marcada).
     r.get('/ubicaciones/libros', async (req, res) => {
-        try { res.json(await librosDeEstanteria(await conectarDB(), { ambito: req.query.ambito, estanteria: req.query.estanteria })); }
-        catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+        try {
+            const db = await conectarDB();
+            const condiciones = await condicionNsfwDocs(db, req.usuario);
+            res.json(await librosDeEstanteria(db, { ambito: req.query.ambito, estanteria: req.query.estanteria, condiciones }));
+        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     const ubicPost = (ruta, fn) => r.post('/ubicaciones/' + ruta, async (req, res) => {
         try { res.json(await fn(await conectarDB(), req.body || {})); }

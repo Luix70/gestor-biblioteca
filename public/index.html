@@ -35,8 +35,8 @@
           <button class="admin-only" data-p="inbox"><span class="ic">📥</span> Entrada</button>
           <button class="admin-only" id="navUtil"><span class="ic">🧰</span> Utilidades</button>
           <button data-p="activity"><span class="ic">🛠️</span> Mantenimiento</button>
-          <button data-p="cuar"><span class="ic">⚠</span> Cuarentena</button>
-          <button data-p="pap"><span class="ic">♻</span> Papelera</button>
+          <button class="admin-only" data-p="cuar"><span class="ic">⚠</span> Cuarentena</button>
+          <button class="admin-only" data-p="pap"><span class="ic">♻</span> Papelera</button>
           <button data-p="dashboard"><span class="ic">▥</span> Dashboard</button>
           <button class="admin-only" data-p="usuarios"><span class="ic">👥</span> Usuarios</button>
         </nav>
@@ -313,7 +313,7 @@
             <!-- Tarjeta de LOGS: es ÚNICA (sus ids lo son) y `go()` la MUEVE al final de la página activa —
                  Entrada o Mantenimiento—, en vez de duplicarla. Así hay un solo visor, un solo temporizador y
                  ningún id repetido. -->
-            <div class="card" id="logCard" style="margin-top: 16px">
+            <div class="card admin-only" id="logCard" style="margin-top: 16px">
               <div class="row" style="align-items: center; margin-bottom: 12px">
                 <h3 style="margin: 0">📜 Logs</h3>
                 <span class="muted" id="logInfo" style="font-size: 12px"></span>

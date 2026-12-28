@@ -14,6 +14,8 @@
  *     colección. Un texto que quedara vacío se quita (el título nunca: esa ficha se lista y no se toca).
  *   · EDITORIALES, COLECCIONES, OBRAS y AUTORES: nombre/título, nombres alternativos y descripción. Si el nombre
  *     limpio ya lo tiene OTRA entidad, no se renombra: se lista para fusionarlas a mano en el panel.
+ *   · MARCAS DE NO ALFABETIZACIÓN del catálogo en títulos y nombres («<<Le>> cours d'hydraulique» → «Le cours…»,
+ *     «<<Aarhus=Århus>> studies» → «Aarhus studies»), con la misma función de la ingesta. No en la sinopsis.
  * No mueve carpetas ni ficheros. Los libros tocados reciben fecha_actualizacion (la campaña «sidecars» regenera
  * su registro.json) y se reindexan en la búsqueda.
  *
@@ -35,7 +37,8 @@ const MAX_EJEMPLOS = 6;
 
 // Lo que delata HTML en un texto: una entidad o una etiqueta conocida (la consulta en Mongo; el filtro fino lo
 // hace `tieneHtml`, que solo da sí si limpiar CAMBIA algo).
-const PATRON_HTML = '&(#[0-9]{1,7}|#x[0-9a-f]{1,6}|[a-z][a-z0-9]{1,9});|<\\s*/?\\s*(i|em|b|strong|p|br|sup|sub|span|div|u|small)\\b';
+// También la marca de no alfabetización de los catálogos («<<Le>> cours d'hydraulique», 28-dic).
+const PATRON_HTML = '&(#[0-9]{1,7}|#x[0-9a-f]{1,6}|[a-z][a-z0-9]{1,9});|<\\s*/?\\s*(i|em|b|strong|p|br|sup|sub|span|div|u|small)\\b|<<[^<>]{1,61}>>';
 const filtroCampo = (campo) => ({ [campo]: { $regex: PATRON_HTML, $options: 'i' } });
 
 // Campos de los libros que se miran en la base: los de texto de CAMPOS_TEXTO_DOC que en la base SON texto
@@ -143,7 +146,7 @@ async function repararEntidades(db) {
                 }
             }
             for (const c of ent.textos) {
-                if (!tieneHtml(e[c])) continue;
+                if (!tieneHtml(e[c], { multilinea: true })) continue;
                 const limpio = limpiarTextoHtml(e[c], { multilinea: true });
                 if (limpio) set[c] = limpio; else unset[c] = '';
                 lineas.push(`${c}: «${recorta(e[c], 70)}» → «${recorta(limpio, 70)}»`);

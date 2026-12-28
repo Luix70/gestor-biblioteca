@@ -353,7 +353,22 @@ de ficheros clasificado por CDU.
       permiso: fija el ESTADO INICIAL de la casilla 🔞 del filtro de búsqueda para quien
       tiene permiso (ajuste global `ajustes/guest_nsfw`; /api/yo lo devuelve como
       `nsfw_defecto`). Marcada-por-defecto y sin tocar = INCLUIR (NSFW mezclado con
-      todo), no «solo NSFW» (client `_nsfwTocado`). Quien no tiene permiso ni ve la casilla. El acceso genérico «guest» está DESACTIVADO: cada invitado tiene
+      todo), no «solo NSFW» (client `_nsfwTocado`). Quien no tiene permiso ni ve la casilla.
+      · LECTURAS SOLO DEL ADMIN (28-dic, revisión externa): `autenticar` solo cierra las MUTACIONES, así que un
+        invitado podía leer los registros del servidor y los nombres de todo el Inbox, la Cuarentena y la
+        Papelera. Ahora `api-panel·LECTURAS_SOLO_ADMIN`/`PREFIJOS_SOLO_ADMIN` (+ `lecturaSoloAdmin(ruta)`, un
+        middleware al principio del router) devuelve el 403 de siempre («solo administradores») a /logs*,
+        /inbox*, /cuarentena*, /papelera*, /saneamiento*, /isbn/* (consulta servicios externos), /campanas y el
+        estado de los trabajos de admin (completar-sinopsis, eliminar-lote, sanear, reindexar). Para el admin la
+        respuesta no cambia. Siguen abiertas a invitados las lecturas del catálogo (filtran NSFW) y los
+        indicadores sin nombres que el panel les enseña (cabecera /estado, Dashboard, tráfico de Atlas, uso de
+        IA). En el cliente, Cuarentena y Papelera son `admin-only` en el menú, la tarjeta de Logs también, y
+        `go()` lleva al Catálogo a un invitado que llegue a una página de admin por enlace o historial.
+      · UBICACIONES Y NSFW (28-dic): GET /ubicaciones/libros enseña títulos y portadas de una estantería y no
+        filtraba el NSFW → ahora pasa `condicionNsfwDocs(db, req.usuario)` (el mismo filtro que /catalogo) a
+        `librosDeEstanteria({condiciones})`. Su tope de 3.000 avisa: si lo alcanza, la respuesta añade
+        `recortado:true`, `total` y `aviso` (el cliente lo muestra; la estantería «NAS» del ámbito «Biblioteca
+        Digital» tiene 92.287 fichas). El acceso genérico «guest» está DESACTIVADO: cada invitado tiene
       su credencial CON NOMBRE (para atribuirle el registro). El admin del .env se
       conserva como SALVAVIDAS anti-bloqueo (login sigue: BD primero, luego .env). El
       desplegable del login es un datalist que solo sugiere los usuarios de arranque —
@@ -1842,6 +1857,12 @@ de ficheros clasificado por CDU.
       catalogadas (`huecosEscalares`), en los lectores EPUB/OPF, en Google Books, OpenLibrary, el Fichero, la
       búsqueda de sinopsis y en los nombres de personas, editoriales y colecciones antes de resolverlos. Nunca en
       `nombre_archivo`/`ruta_base`: ahí un «&amp;» puede ser parte del nombre real del fichero.
+      · MARCAS DE NO ALFABETIZACIÓN (28-dic, `quitarMarcasNoAlfabetizar`, dentro de la misma función): los
+        catálogos (BNE/Aleph, MARC) ponen entre «<<…>>» el artículo que no cuenta al ordenar («<<Le>> cours
+        d'hydraulique») y con «=» la forma de ordenación («<<Aarhus=Århus>> studies…»). Se deja la palabra como
+        se lee («Le cours…», «Aarhus studies…»). Solo en textos de una línea (títulos, nombres), nunca en la
+        sinopsis, y solo marcas cortas (≤ 30): unas comillas «<<…>>» tecleadas en un texto no se tocan. El mismo
+        script las limpia en lo ya catalogado (2 fichas + 2 colecciones el 28-dic).
       · LO YA CATALOGADO: `node scripts/decodificar-entidades.js` (en seco; `--ejecutar` aplica). Desde el PC el
         28-dic: 1.026 fichas (929 sinopsis, 58 títulos, 39 subtítulos, 20 listas de materias, 8 nombres de
         colección) y 47 editoriales/colecciones/obras/autores. Un nombre limpio que ya tiene otra entidad no se

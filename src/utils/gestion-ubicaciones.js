@@ -232,23 +232,42 @@ export async function ordenarLibros(db, { ambito, estanteria, ids = [] } = {}) {
     return { ok: true, n };
 }
 
+// Tope de libros que se devuelven de UNA estantería (una balda real no llega ni de lejos; es una red contra un
+// «ámbito» mal asignado a miles de fichas). Si se alcanza, la respuesta lo dice (`recortado`, `total`).
+const MAX_LIBROS_ESTANTERIA = 3000;
+
 // Libros de una estantería en su orden físico (por `orden_estanteria`; los sin colocar, al final por título).
 // Alimenta el modal «Ordenar estantería». Campos mínimos para pintar una lista arrastrable ligera.
-export async function librosDeEstanteria(db, { ambito, estanteria } = {}) {
+//  · `condiciones`: condiciones EXTRA a AND-ear al filtro de la estantería. La ruta del panel pasa aquí las de
+//    NSFW del invitado (las mismas que `/catalogo`: ni las fichas marcadas ni las de una obra/colección marcada),
+//    porque esta lista enseña títulos y portadas (28-dic: un invitado veía en Ubicaciones lo que el catálogo le
+//    oculta). Sin condiciones (admin, análisis de lomos) se ve todo.
+export async function librosDeEstanteria(db, { ambito, estanteria, condiciones = null } = {}) {
     const a = norm(ambito), e = claveEst(estanteria);
     if (!a || !e) return { ok: false, motivo: 'faltan ámbito/estantería' };
+    const filtro = { 'ubicacion.ambito': a, 'ubicacion.estanteria': e };
+    if (Array.isArray(condiciones) && condiciones.length) filtro.$and = condiciones;
     const docs = await db.collection('biblioteca').aggregate([
-        { $match: { 'ubicacion.ambito': a, 'ubicacion.estanteria': e } },
+        { $match: filtro },
         { $addFields: { _pos: { $ifNull: ['$orden_estanteria', 1e9] } } },
         // Los ya COLOCADOS mandan por su posición; los que NO tienen posición se presentan por ORDEN DE
         // INGRESO (fecha_ingreso), no por título — así el orden inicial de la estantería coincide con el
         // de ingesta (al «Guardar orden» se fija ese). fecha_ingreso ausente → al final.
         { $sort: { _pos: 1, 'fecha_ingreso': 1, titulo: 1 } },
-        { $limit: 3000 },
+        // Uno de más: así se sabe si hubo que recortar sin un recuento aparte.
+        { $limit: MAX_LIBROS_ESTANTERIA + 1 },
         { $lookup: { from: 'autores', localField: 'autores', foreignField: '_id', as: '_au' } },
         { $project: { titulo: 1, portada: 1, 'año_edicion': 1, orden_estanteria: 1, 'fecha_ingreso': 1, autores: '$_au.nombre' } },
     ], { collation: { locale: 'es', strength: 1 } }).toArray();
-    return { ok: true, ambito: a, estanteria: e, docs: docs.map(d => ({ ...d, _id: String(d._id) })) };
+    const respuesta = { ok: true, ambito: a, estanteria: e, docs: docs.slice(0, MAX_LIBROS_ESTANTERIA).map(d => ({ ...d, _id: String(d._id) })) };
+    // Campos NUEVOS solo cuando se recorta (la forma de siempre no cambia): cuántos hay de verdad y que la
+    // lista no está completa — «Guardar orden» sobre una lista recortada solo coloca los que se ven.
+    if (docs.length > MAX_LIBROS_ESTANTERIA) {
+        respuesta.recortado = true;
+        respuesta.total = await db.collection('biblioteca').countDocuments(filtro);
+        respuesta.aviso = `La estantería tiene ${respuesta.total} libros; solo se muestran los ${MAX_LIBROS_ESTANTERIA} primeros.`;
+    }
+    return respuesta;
 }
 
 // Registrar el UID de la etiqueta NFC de una estantería/ámbito (la escritura del tag es en el cliente).

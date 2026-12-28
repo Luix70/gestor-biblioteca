@@ -133,6 +133,19 @@ const RE_INVISIBLES = /[\u200B\u2060\uFEFF\u00AD]/g;
 // Espacios «raros» (duro, fino, estrecho…) → espacio normal: el buscador y las comparaciones los tratan igual.
 const RE_ESPACIOS_RAROS = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 
+// MARCAS DE NO ALFABETIZACIÓN de los catálogos (BNE/Aleph, MARC): el artículo inicial que no cuenta al ordenar
+// va entre «<<…>>» («<<Le>> cours d'hydraulique», «<<The>> Cambridge…»), y con «=» la forma de ordenación
+// («<<Aarhus=Århus>> studies…» se lee «Aarhus», se ordena «Århus»). Es notación interna del catálogo, no texto:
+// se deja la palabra tal cual se lee. Corta (≤ 30) y sin «<>» dentro, para no tocar unas comillas «<<…>>»
+// tecleadas a mano en un texto largo; y solo en textos de UNA línea (títulos, nombres), nunca en la sinopsis.
+const RE_NO_ALFABETIZAR = /<<([^<>=]{1,30})(?:=[^<>]{1,30})?>>/g;
+
+/** «<<Le>> cours» → «Le cours»; «<<Aarhus=Århus>> studies» → «Aarhus studies». */
+export function quitarMarcasNoAlfabetizar(texto) {
+    if (typeof texto !== 'string') return texto;
+    return texto.replace(RE_NO_ALFABETIZAR, (_, seLee) => seLee.trim());
+}
+
 /**
  * Texto limpio para guardar en la ficha: entidades deshechas, etiquetas HTML conocidas quitadas, invisibles
  * fuera y espacios ordenados.
@@ -150,15 +163,21 @@ export function limpiarTextoHtml(texto, { multilinea = false } = {}) {
     if (multilinea) {
         s = s.split('\n').map((linea) => linea.replace(/[ \t]+/g, ' ').trim()).join('\n').replace(/\n{3,}/g, '\n\n');
     } else {
-        s = s.replace(/\s+/g, ' ');
+        s = quitarMarcasNoAlfabetizar(s).replace(/\s+/g, ' ');
     }
     return s.trim();
 }
 
-/** ¿Tiene este texto algo que `limpiarTextoHtml` cambiaría por ser HTML (entidad o etiqueta conocida)? */
-export function tieneHtml(texto) {
+/**
+ * ¿Tiene este texto algo que `limpiarTextoHtml` cambiaría por ser HTML (entidad o etiqueta conocida) o una marca
+ * de no alfabetización del catálogo («<<Le>>»)? Las marcas cuentan solo en textos de una línea (`multilinea`
+ * falso), igual que al limpiar.
+ */
+export function tieneHtml(texto, { multilinea = false } = {}) {
     if (typeof texto !== 'string') return false;
-    return quitarEtiquetas(decodificarEntidades(texto)) !== texto;
+    let s = quitarEtiquetas(decodificarEntidades(texto));
+    if (!multilinea) s = quitarMarcasNoAlfabetizar(s);
+    return s !== texto;
 }
 
 // Campos de TEXTO de una ficha (`biblioteca`) que se limpian. Lista cerrada a propósito: `nombre_archivo`,
@@ -184,7 +203,7 @@ export function limpiarEntidadesDoc(doc) {
         if (valor === undefined || valor === null) continue;
 
         if (tipo === 'linea' || tipo === 'multilinea') {
-            if (typeof valor !== 'string' || !tieneHtml(valor)) continue;
+            if (typeof valor !== 'string' || !tieneHtml(valor, { multilinea: tipo === 'multilinea' })) continue;
             const limpio = limpiarTextoHtml(valor, { multilinea: tipo === 'multilinea' });
             if (limpio) doc[campo] = limpio;
             else delete doc[campo];

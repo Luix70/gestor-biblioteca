@@ -86,6 +86,8 @@ el PC: 75 cambian de ISBN (33 con el anterior ausente de los créditos → a rev
   `sudo docker exec -t gestor-biblioteca node scripts/decodificar-entidades.js` (seco) → con OK `--ejecutar` →
   repetir el seco (0). A mano: fusionar «G.P. Putnam&apos;s Sons» con «G.P. Putnam's Sons» (Editoriales) y renombrar
   la colección «<Strong> Ideas Series» → «Strong Ideas Series» (MIT Press; 2 libros con ese coleccion_nombre)
+  — **Ejecutado 28-dic** (1.026 + 47; seco repetido desde el PC: 0, salvo Putnam). Añadidas después las marcas de no
+  alfabetización «<<Le>>» (2 fichas + 2 colecciones): desplegar y repetir `--ejecutar` (seco → copia → ejecutar)
 - [ ] «Battles of the Dark Ages»: tras unirse, su CDU 94(100)"1914/1918" (Primera Guerra Mundial) es errónea → corregir a mano
 
 ### 0.4865 Revisión externa de la API (28-dic) — cotejo, /recursos, sesiones
