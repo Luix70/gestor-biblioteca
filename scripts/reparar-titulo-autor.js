@@ -4,7 +4,10 @@
  * en motor-enriquecimiento); esto repara lo ya catalogado. Motor: src/utils/titulo-autor.js.
  *
  * Por ficha: el título del Fichero por su ISBN si está en el nombre del fichero; si no, el del nombre leído con la
- * regla nueva. Los autores que eran un trozo del título salen; si no queda ninguno, los del nombre. Se aplica con
+ * regla nueva. Y las que la regla no ve (28-dic: el nombre no trae señal fuerte de título, «Leonard Cottrell - Realms of
+ * Gold…», y el título repite a un autor de la propia ficha): solo si el Fichero tiene una OBRA de ese autor con el
+ * título de detrás del guion (titulo-autor·tituloPorObraDelAutor, el mismo que usa la ingesta); si no lo confirma, a
+ * la selección de revisión. Si la ficha tiene un ISBN cuyo título en el Fichero es otro, se marca `isbn_sospechoso`. Los autores que eran un trozo del título salen; si no queda ninguno, los del nombre. Se aplica con
  * editarDocumento (sube fecha_actualizacion: la campaña de sidecars los reescribe y la de «Versiones del mismo libro»
  * une después las que ahora tengan el mismo título que otra versión). Las revistas y lo que no se sabe arreglar van a
  * la selección «Título = autor por revisar». Nunca toca una ficha bloqueada (`locked`).
@@ -26,7 +29,8 @@ import '../src/utils/log-script.js';   // marca de tiempo en pantalla + registro
 import '../src/config.js';
 import { ObjectId } from 'mongodb';
 import { conectarDB } from '../src/database.js';
-import { decidirArregloTituloAutor, tieneTituloAutor, tituloIgualAlPrimerTramo, revisarReparacionTituloAutor } from '../src/utils/titulo-autor.js';
+import { decidirArregloTituloAutor, tieneTituloAutor, tituloIgualAlPrimerTramo, revisarReparacionTituloAutor, tituloEsAutorDeLaFicha, tituloPorObraDelAutor, mismaPersonaFichero } from '../src/utils/titulo-autor.js';
+import { mismoTituloLibro, tituloCasaBusqueda, tituloEnNombreFichero } from '../src/utils/titulo-libro.js';
 import { buscarAutoridadPorISBN } from '../src/utils/autoridad-isbn.js';
 import { variantesISBN } from '../src/utils/identificadores.js';
 import { editarDocumento } from '../src/utils/editar-doc.js';
@@ -102,14 +106,15 @@ for await (const d of col.find(filtro, { projection: proy })) {
     const nombres = (d.autores || []).map((x) => autores.get(String(x))).filter(Boolean);
     // Seguras por el nombre o por sus autores; y las dudosas (título = lo de delante del guion) si tienen ISBN, para
     // que decida la autoridad (sus autores) en el paso 2.
-    if (tieneTituloAutor(d) || (d.isbn && tituloIgualAlPrimerTramo(d))) candidatas.push({ doc: d, nombres });
+    // Y las que repiten como título a un autor suyo que va delante del guion (las decide el Fichero por la obra del autor).
+    if (tieneTituloAutor(d) || (d.isbn && tituloIgualAlPrimerTramo(d)) || tituloEsAutorDeLaFicha(d, nombres)) candidatas.push({ doc: d, nombres });
 }
 p1.fin();
 console.log(`   ${candidatas.length} de ${total} fichas candidatas (autor como título, o dudosas que decide el Fichero).\n`);
 
 // ── 2. Decidir (Fichero por ISBN, sin red) ───────────────────────────────────────────────────────────────
-const arreglos = [], revisar = [];
-const st = { autoridad: 0, nombre: 0, autores: 0, revista: 0, sinArreglo: 0 };
+const arreglos = [], revisar = [], sinConfirmar = [];
+const st = { autoridad: 0, nombre: 0, 'obra-del-autor': 0, autores: 0, revista: 0, sinArreglo: 0, sinConfirmar: 0, isbnSospechoso: 0 };
 const lista = candidatas.slice(0, LIMITE);
 const p2 = progreso(lista.length, 'Decidiendo');
 for (const { doc, nombres } of lista) {
@@ -119,7 +124,22 @@ for (const { doc, nombres } of lista) {
     if (doc.tipo_recurso !== 'libro') { st.revista++; revisar.push(doc._id); continue; }
     let autoridad = null;
     if (doc.isbn) autoridad = await buscarAutoridadPorISBN(variantesISBN(doc.isbn), { enLinea: false }).catch(() => null);
-    const a = decidirArregloTituloAutor(doc, nombres, autoridad);
+    let a = decidirArregloTituloAutor(doc, nombres, autoridad);
+    // La regla no lo ve, pero el título repite a su autor: que lo confirme la obra del autor en el Fichero.
+    if (!a && tituloEsAutorDeLaFicha(doc, nombres)) {
+        const r = await tituloPorObraDelAutor(doc, nombres);
+        if (!r) { st.sinConfirmar++; revisar.push(doc._id); sinConfirmar.push(doc); continue; }
+        a = { titulo: r.titulo, fuente: 'obra-del-autor', motivo: r.motivo };
+        const sub = String(doc.subtitulo || '').trim();
+        if (r.subtitulo && (sub.length < 3 || !String(doc.nombre_archivo).toLowerCase().includes(sub.toLowerCase()))) a.subtitulo = r.subtitulo;
+        // Su ISBN da en el Fichero OTRO título: el ISBN es de otro libro (no se quita: se marca para revisarlo). Salvo que
+        // el registro del ISBN tenga a su vez de título al autor («William Allan»): roto es ese registro, no el ISBN.
+        // Y no cuenta como «otro libro» el mismo dicho de otra manera («Recherchers sur…», con su subtítulo, en mayúsculas).
+        const mismoLibro = (t) => mismoTituloLibro(t, r.titulo) || tituloCasaBusqueda(r.titulo, t) || tituloCasaBusqueda(t, r.titulo)
+            || tituloEnNombreFichero(t, doc.nombre_archivo);
+        if (doc.isbn && autoridad?.titulo && !mismoLibro(autoridad.titulo)
+            && !mismaPersonaFichero(autoridad.titulo, doc.titulo)) { a.isbnSospechoso = autoridad.titulo; st.isbnSospechoso++; }
+    }
     if (!a) {
         // Una dudosa que la autoridad no confirma: no tenía el autor como título (no es para revisar).
         if (tieneTituloAutor(doc, autoridad?.autores || [])) { st.sinArreglo++; revisar.push(doc._id); }
@@ -137,17 +157,25 @@ console.log('\n=== DIAGNÓSTICO ===');
 console.log(`   se arreglan                      : ${arreglos.length}`);
 console.log(`      · título del Fichero (por ISBN) : ${st.autoridad}`);
 console.log(`      · título del nombre del fichero : ${st.nombre}`);
+console.log(`      · obra del autor en el Fichero  : ${st['obra-del-autor']}${st.isbnSospechoso ? ` (de ellas, ${st.isbnSospechoso} con un ISBN de otro libro → isbn_sospechoso)` : ''}`);
 console.log(`      · además, autores corregidos    : ${st.autores}`);
-console.log(`   a revisión                       : ${revisar.length} (revistas ${st.revista}, sin arreglo claro ${st.sinArreglo})`);
+console.log(`   a revisión                       : ${revisar.length} (revistas ${st.revista}, sin arreglo claro ${st.sinArreglo}, título = su autor sin obra en el Fichero ${st.sinConfirmar})`);
 console.log(`   dudosas que el Fichero no confirma (se quedan como están): ${st.descartadas || 0}`);
 console.log('\n   Ejemplos:');
-for (const { doc, nombres, a } of arreglos.slice(0, 15)) {
+// Todas las de la obra del autor (son pocas y conviene verlas) y 15 de las demás.
+for (const { doc, nombres, a } of [...arreglos.filter((x) => x.a.fuente === 'obra-del-autor'), ...arreglos.filter((x) => x.a.fuente !== 'obra-del-autor').slice(0, 15)]) {
     console.log(`   · «${doc.titulo}» → «${a.titulo}»${a.subtitulo ? ` : «${a.subtitulo.slice(0, 50)}»` : ''}`
-        + `${a.autores ? `  · autores [${nombres.join('; ').slice(0, 50)}] → [${a.autores.join('; ').slice(0, 50)}]` : ''}  (${a.fuente})`);
+        + `${a.autores ? `  · autores [${nombres.join('; ').slice(0, 50)}] → [${a.autores.join('; ').slice(0, 50)}]` : ''}  (${a.fuente})`
+        + `${a.isbnSospechoso ? `  ⚠ su ISBN es de «${String(a.isbnSospechoso).slice(0, 40)}»` : ''}`);
+}
+
+if (sinConfirmar.length) {
+    console.log(`\n   Título = su autor, pero el Fichero no tiene esa obra (a revisión; a veces el mal puesto es el AUTOR):`);
+    for (const d of sinConfirmar) console.log(`   · ${d._id} «${d.titulo}»  · ${String(d.nombre_archivo).slice(0, 90)}`);
 }
 
 if (SELECCION && !ID) {
-    const descripcion = 'Fichas con el autor como título que no se arreglan solas: revistas (cabecera inventada con el nombre de los autores) o sin un título claro. Corrige el título a mano, o «🧹 Reidentificar desde el contenido».';
+    const descripcion = 'Fichas con el autor como título que no se arreglan solas: revistas (cabecera inventada con el nombre de los autores), sin un título claro, o que repiten como título a su autor sin que el Fichero tenga esa obra (a veces lo que está mal es el AUTOR: «Numerical Recipes in C»). Corrige el título (o el autor) a mano, o «🧹 Reidentificar desde el contenido».';
     const ya = await db.collection('selecciones').findOne({ nombre: NOMBRE_SELECCION }, { projection: { _id: 1 } });
     if (revisar.length) {
         if (ya) { await reemplazarDocs(db, ya._id, revisar); await db.collection('selecciones').updateOne({ _id: ya._id }, { $set: { descripcion } }); }
@@ -172,7 +200,9 @@ for (const { doc, a } of arreglos) {
         if (a.autores) campos.autores = a.autores;
         const r = await editarDocumento(db, String(doc._id), campos);
         if (!r.ok) { hecho.fallos++; p3.nota(`   ⛔ ${doc._id}: ${r.motivo}`); continue; }
-        await col.updateOne({ _id: doc._id }, { $push: { alertas_agente: `Título corregido: era el autor (${a.motivo}). Reparación 22-dic.` } });
+        const upd = { $push: { alertas_agente: `Título corregido: era el autor (${a.motivo}). Reparación ${a.fuente === 'obra-del-autor' ? '28-dic' : '22-dic'}.` } };
+        if (a.isbnSospechoso) upd.$set = { isbn_sospechoso: `el ISBN ${doc.isbn} es de «${a.isbnSospechoso}» según el Fichero, no de «${a.titulo}»`, revision_requerida: true };
+        await col.updateOne({ _id: doc._id }, upd);
         hecho.ok++;
     } catch (e) { hecho.fallos++; p3.nota(`   ⛔ ${doc._id}: ${e.message}`); }
 }

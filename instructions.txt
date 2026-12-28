@@ -1857,6 +1857,19 @@ de ficheros clasificado por CDU.
         de la autoridad tiene que estar en el lado del TÍTULO del nombre, no casar solo por el autor). Se corrigen con
         `node scripts/reparar-titulo-autor.js --revisar-reparadas [--ejecutar]` (repite la decisión desde el título
         que tenía antes, guardado en su alerta; las de otro libro quedan con `isbn_sospechoso`).
+      · LAS QUE LA REGLA NO VE (28-dic, revisión externa punto 6): «Leonard Cottrell - Realms of Gold A Journey in
+        Search of The Mycenaeans.djvu» quedó con título Y autor «Leonard Cottrell»: el nombre no trae señal fuerte de
+        título y no hay ISBN que lo desmienta. Si el título repite a un autor de la propia ficha que va delante del
+        guion, se pregunta al Fichero por las OBRAS DE ESE AUTOR (`titulo-autor·tituloPorObraDelAutor`): solo si tiene
+        una cuyo título es lo de detrás del guion se cambia. El Fichero solo dice dónde acaba el título; el texto sale
+        del nombre (o del Fichero si trae tildes que el nombre no) y el subtítulo SOLO del nombre (el del Fichero es de
+        su edición: «Romeo I Julia», «AUDIO BOOK»…); «Sophocles. Philoctetes» = «Sophocles: Philoctetes». Si su ISBN es
+        en el Fichero de otro libro, queda `isbn_sospechoso` (la Biblioteca Científica Salvat comparte uno). Sin
+        confirmación, a la selección «Título = autor por revisar» (a veces lo mal puesto es el AUTOR: «Numerical
+        Recipes in C»). Gemelo en la ingesta: `servicio-ingesta·corregirTituloAutorEnIngesta`, antes de identificar la
+        edición. Seco del 28-dic desde el PC: 117 se arreglan (109 por la obra del autor, 18 con ISBN de otro libro),
+        40 a revisión. Desde el PC se puede consultar el Fichero con Node 18:
+        `PATH_FICHERO=U:/Fichero/fichero.db npx -y -p node@18 node scripts/…` (better-sqlite3 está compilado para él).
     · AUTORES QUE NO SON EL AUTOR (23-dic, `utils/autor-basura.js`): medido en la biblioteca, ~1.250 libros con un
       «autor» que es la cuenta del ordenador o de quien escaneó el PDF («Unknown» ×117, «Administrator» ×92, «test»,
       «Default», «Owner», «QuangNguyen», «cmolinab», «user@EQUIPO», cirílico mal descodificado «4<8=8AB@0B>@»…) y

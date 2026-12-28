@@ -37,6 +37,7 @@ import { datosDeObraDeCandidatas } from './utils/datos-de-obra.js';
 import { decidirLote, esCduGruesa } from './utils/refinar-cdu.js';
 import { conOrigenIA } from './utils/uso-ia.js';
 import { imagenesAPdf } from './utils/escaneo-a-pdf.js';
+import { tituloPorObraDelAutor } from './utils/titulo-autor.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ = path.resolve(__dirname, '..');
@@ -246,6 +247,30 @@ async function atajoPorHash(rutas, contexto = {}) {
         }
     }
     return null; // doc sin carpeta/nombre fiable → procesar normal (el pipeline lo coloca)
+}
+
+/**
+ * Paso 0b de la ingesta: TÍTULO = SU AUTOR que la lectura del nombre no supo evitar («Leonard Cottrell - Realms of Gold
+ * A Journey in Search of The Mycenaeans.djvu» → título y autor «Leonard Cottrell»: el nombre no trae señal fuerte de
+ * título y no hay ISBN que lo desmienta). Si el Fichero tiene una obra de ese autor con el título de detrás del guion,
+ * se pone esa (utils/titulo-autor.js · tituloPorObraDelAutor, gemelo de scripts/reparar-titulo-autor.js). Sin
+ * confirmación no se toca nada. Best-effort: nunca rompe la ingesta. Modifica `documento` en sitio.
+ */
+export async function corregirTituloAutorEnIngesta(documento, nombreArchivo) {
+    try {
+        if (!documento?.titulo || documento.tipo_recurso === 'revista' || documento.naturaleza === 'comic') return;
+        const nombres = (documento.autores || []).filter((a) => typeof a === 'string');
+        const doc = { titulo: documento.titulo, nombre_archivo: documento.nombre_archivo || nombreArchivo };
+        const r = await tituloPorObraDelAutor(doc, nombres);
+        if (!r) return;
+        documento.titulo = r.titulo;
+        const sub = String(documento.subtitulo || '').trim();
+        if (r.subtitulo && (sub.length < 3 || !doc.nombre_archivo.toLowerCase().includes(sub.toLowerCase()))) documento.subtitulo = r.subtitulo;
+        documento.alertas_agente = [...(documento.alertas_agente || []), `Título corregido: ${r.motivo}.`];
+        console.log(`  📝 ${r.motivo}`);
+    } catch (e) {
+        console.warn(`  ⚠️  Comprobación título = autor omitida: ${e.message}`);
+    }
 }
 
 /**
@@ -472,6 +497,8 @@ async function ingestarRecursoInterno({ rutas, contexto = {} }) {
     // autoridad (identificar-edicion: Fichero local; en español, también la BNE en línea) con reglas estrictas.
     // Una sola edición confirmada → su ISBN y los huecos que traiga; varias → quedan como candidatas en el
     // documento y la ficha pregunta «¿Cuál es tu edición?». Best-effort: nunca rompe la ingesta.
+    // Antes, el título que es su propio autor (0b): con el título bueno la edición también se encuentra.
+    if (rutas.length === 1) await corregirTituloAutorEnIngesta(documento, path.basename(rutas[0]));
     await identificarEdicionEnIngesta(documento);
 
     // 1bis. CONTRASTE CON LA CDU DE LA CARPETA (agente de estructura, fase 3). Aquí y no antes: la CDU ya es la

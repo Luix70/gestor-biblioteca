@@ -102,7 +102,10 @@ el PC: 75 cambian de ISBN (33 con el anterior ausente de los créditos → a rev
   `registro.json`, copia de la ficha) — cookie de sesión HttpOnly o direcciones firmadas
 - [ ] Decidir: lista persistente de tokens revocados (hoy el logout se olvida al reiniciar)
 - [ ] Título = autor que se escapa a la regla (63 fichas, p. ej. «Leonard Cottrell», «David Willis McCullough»:
-  «Nombre Apellido - Título sin señal fuerte»): corroborar con el Fichero (autor + obra) en la ingesta y en el script
+  «Nombre Apellido - Título sin señal fuerte»): corroborado con el Fichero (obra del autor) en la ingesta y en el
+  script (28-dic). Seco desde el PC: 117 se arreglan (109 por la obra del autor; 18 con ISBN de otro libro →
+  `isbn_sospechoso`), 40 a revisión. Desplegar → copia → `reparar-titulo-autor.js` (seco; crea la selección
+  «Título = autor por revisar») → con OK `--ejecutar` → repetir el seco
 - [ ] ISBN 9788467455625 en 132 fichas: es de otro libro
 - [ ] Rendimiento: registrar las peticiones lentas (>2 s) y el retraso del bucle de eventos para ver dónde se van
   los ~14 s de `/catalogo?cdu=94` que no son de Mongo (medido: ~1,2 s); DjVu: cola de prioridad para la página visible
