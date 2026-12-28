@@ -89,8 +89,10 @@ el PC: 75 cambian de ISBN (33 con el anterior ausente de los créditos → a rev
 Ingesta arreglada (`resolver-persona` busca por `clave_natural`). Seco en el PC: 6.069 grupos, 6.103 autores se
 funden, 765 cambian de grafía.
 - [x] Desplegar
-- [ ] Copia de la base
-- [ ] `sudo docker exec -t gestor-biblioteca node scripts/depurar-autores.js --fases 4` → revisar → con OK `--fases 4 --ejecutar`
+- [x] Copia de la base
+- [x] `sudo docker exec -t gestor-biblioteca node scripts/depurar-autores.js --fases 4` → revisar → con OK `--fases 4 --ejecutar`
+  — **ejecutado 26-dic** (21:56-02:12, 4 h 16 min): 6.071 grupos, 6.105 autores fundidos, 24.969 usos, 765 cambian de
+  grafía. Verificado 28-dic: una nueva pasada encuentra 0 grupos.
 - [ ] Después: reindexar la búsqueda (los nombres de autor cambian en ~25.000 libros) y dejar que la campaña «sidecars» rehaga los registro.json
 - [ ] A mano en Autores: «de Cesarea, Procopio» → «Procopio de Cesarea»
 
