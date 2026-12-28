@@ -16,6 +16,7 @@ import { variantesISBN } from './identificadores.js';
 import { ObjectId } from 'mongodb';
 import { claveSerie } from './series-texto.js';
 import { mismaSerie } from './serie-autoridad.js';
+import { conCondiciones } from './filtro-nsfw.js';
 
 /** Título comparable: el mismo libro sale con grafías distintas («A course in arithmetic» / «course in arithmetic.»). */
 export const claveTitulo = (t) => String(t || '')
@@ -197,12 +198,14 @@ export function rangos(lista) {
  * La serie completa de una COLECCIÓN de la biblioteca, lista para el panel: cada entrada con lo que tienes (el libro
  * de la biblioteca con alguno de sus ISBN, sea o no de la colección; o el miembro de la colección con ese número o
  * ese título), y aparte tus libros de la colección que la autoridad no conoce.
+ * `condiciones`: las NSFW de la sesión (utils/filtro-nsfw.js; null = todo). Un libro oculto no cuenta como
+ * «lo tienes»: queda como hueco de la serie, igual que uno que no se tiene.
  */
-export async function serieCompletaDeColeccion(db, coleccionId) {
+export async function serieCompletaDeColeccion(db, coleccionId, { condiciones = null } = {}) {
     const c = await db.collection('colecciones').findOne({ _id: coleccionId });
     if (!c) return { ok: false, motivo: 'colección no encontrada' };
     const PROY = { titulo: 1, isbn: 1, coleccion_numero: 1, portada: 1, formatos: 1, año_edicion: 1 };
-    const miembros = await db.collection('biblioteca').find({ coleccion: c._id }, { projection: PROY }).toArray();
+    const miembros = await db.collection('biblioteca').find(conCondiciones({ coleccion: c._id }, condiciones), { projection: PROY }).toArray();
 
     const ubicada = localizarSerie({ nombre: c.nombre, issn: c.issn, isbnsMiembros: miembros.map((m) => m.isbn).filter(Boolean) });
     if (!ubicada) return { ok: true, disponible: false, motivo: 'Ni el Fichero ni Crossref conocen esta serie por su nombre o su ISSN.' };
@@ -230,7 +233,7 @@ export async function serieCompletaDeColeccion(db, coleccionId) {
     const isbns = [...new Set(todas.flatMap((x) => [...x.isbns]))];
     const docPorIsbn = new Map();
     for (let i = 0; i < isbns.length; i += 5000) {
-        const docs = await db.collection('biblioteca').find({ isbn: { $in: isbns.slice(i, i + 5000) } }, { projection: { ...PROY, coleccion: 1 } }).toArray();
+        const docs = await db.collection('biblioteca').find(conCondiciones({ isbn: { $in: isbns.slice(i, i + 5000) } }, condiciones), { projection: { ...PROY, coleccion: 1 } }).toArray();
         // Si hay varios documentos con ese ISBN, el de la colección manda (los otros suelen ser duplicados).
         for (const d of docs) for (const v of variantesISBN(d.isbn)) {
             const ya = docPorIsbn.get(v);

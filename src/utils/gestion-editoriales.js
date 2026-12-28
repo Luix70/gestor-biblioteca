@@ -20,6 +20,7 @@ import { DIR_CDU } from '../mantenimiento/util-mantenimiento.js';
 import { decodificarImagen } from './imagen-base64.js';
 import { recuentosListos, recontarSinFallar, asegurarIndicesRecuentos, COLACION_LISTAS } from './recuentos-entidades.js';
 import { actualizarClaves } from './resolver-editorial.js';
+import { conCondiciones } from './filtro-nsfw.js';
 
 const oid = (id) => (ObjectId.isValid(id) ? new ObjectId(id) : null);
 
@@ -118,9 +119,9 @@ export async function listarEditoriales(db, { q = '', limite = 60, orden = 'libr
 
 /**
  * Ficha de una editorial: sus datos + los libros que publica (docs cuyo `editorial` == su `_id`).
- * Devuelve null si no existe.
+ * Devuelve null si no existe. `condiciones`: las NSFW de la sesión (utils/filtro-nsfw.js; null = todos).
  */
-export async function fichaEditorial(db, id) {
+export async function fichaEditorial(db, id, { condiciones = null } = {}) {
     const _id = oid(id);
     if (!_id) return null;
     const editorial = await db.collection('editoriales').findOne({ _id }, { projection: PROY_EDITORIAL });
@@ -128,7 +129,7 @@ export async function fichaEditorial(db, id) {
 
     const PROY = { titulo: 1, portada: 1, 'año_edicion': 1, cdu: 1, tipo_recurso: 1, naturaleza: 1, nsfw: 1, formatos: 1, 'nfc.fecha_vinculacion': 1 };
     const docs = await db.collection('biblioteca')
-        .find({ editorial: _id }, { projection: PROY }).sort({ 'año_edicion': 1, titulo: 1 }).toArray();
+        .find(conCondiciones({ editorial: _id }, condiciones), { projection: PROY }).sort({ 'año_edicion': 1, titulo: 1 }).toArray();
 
     const libros = docs.map((l) => ({
         _id: String(l._id), titulo: l.titulo, portada: l.portada, 'año_edicion': l['año_edicion'],
@@ -223,11 +224,12 @@ export async function guardarLogoEditorial(db, id, base64) {
  * Imágenes disponibles en los LIBROS de esta editorial (portada + carrusel), para elegir una como logo y
  * recortarla luego en el editor de imágenes. Gemelo de `imagenesDeObras` (autores).
  */
-export async function imagenesDeLibros(db, id) {
+//  · `condiciones`: las NSFW de la sesión (utils/filtro-nsfw.js; null = se ve todo).
+export async function imagenesDeLibros(db, id, { condiciones = null } = {}) {
     const _id = oid(id);
     if (!_id) return { ok: false, motivo: 'id inválido' };
     const docs = await db.collection('biblioteca')
-        .find({ editorial: _id }, { projection: { titulo: 1, portada: 1, imagenes: 1 } })
+        .find(conCondiciones({ editorial: _id }, condiciones), { projection: { titulo: 1, portada: 1, imagenes: 1 } })
         .limit(200)
         .toArray();
     const obras = [];

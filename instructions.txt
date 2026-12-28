@@ -386,7 +386,17 @@ de ficheros clasificado por CDU.
         filtraba el NSFW → ahora pasa `condicionNsfwDocs(db, req.usuario)` (el mismo filtro que /catalogo) a
         `librosDeEstanteria({condiciones})`. Su tope de 3.000 avisa: si lo alcanza, la respuesta añade
         `recortado:true`, `total` y `aviso` (el cliente lo muestra; la estantería «NAS» del ámbito «Biblioteca
-        Digital» tiene 92.287 fichas). El acceso genérico «guest» está DESACTIVADO: cada invitado tiene
+        Digital» tiene 92.287 fichas).
+      · NSFW EN TODAS LAS LECTURAS (28-dic, revisión externa punto 9): UNA sola regla, `utils/filtro-nsfw.js`
+        (oculta la ficha marcada y la de una obra/colección marcada; `condicionNsfwDocs` de api-panel decide a
+        quién: nunca al admin ni al invitado con permiso NSFW). Ahora la cumplen también: la ficha de AUTOR y de
+        EDITORIAL (y sus selectores de imagen), la de OBRA (un tomo oculto sale como HUECO y no cuenta en «tomos
+        presentes»), la de COLECCIÓN (antes se colaban los libros de una obra marcada; el contador descuenta los
+        ocultos), «👻 Ver colección completa» (colección marcada = no existe; un libro oculto no sale como «lo
+        tienes») y la lista de VERSIONES de una ficha (oculta = «documento no encontrado», como la ficha). La forma
+        de las respuestas no cambia. Probado contra la base real con escrituras bloqueadas: un autor 59→41 libros
+        para el invitado, una editorial 261→150, una obra 7→6 tomos presentes.
+      · El acceso genérico «guest» está DESACTIVADO: cada invitado tiene
       su credencial CON NOMBRE (para atribuirle el registro). El admin del .env se
       conserva como SALVAVIDAS anti-bloqueo (login sigue: BD primero, luego .env). El
       desplegable del login es un datalist que solo sugiere los usuarios de arranque —

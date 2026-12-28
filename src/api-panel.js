@@ -94,6 +94,7 @@ import { cotejarPortadas, elegirPortadaCandidata } from './utils/portadas-cotejo
 import { buscarUnISBN, iniciarLoteISBN, estadoLoteISBN } from './utils/lote-isbn.js';
 import { confirmarEditorial } from './utils/confirmar-editorial.js';
 import { serieCompletaDeColeccion } from './utils/serie-completa.js';
+import { condicionesNsfw, conCondiciones, cuantosOcultos, docOcultoPorNsfw } from './utils/filtro-nsfw.js';
 
 // Proyección mínima de un documento para mostrarlo como "tomo" en la vista de obra.
 const PROY_VOL = { titulo: 1, volumen_titulo: 1, volumen_numero: 1, formatos: 1, isbn: 1, portada: 1, paginas: 1, tipo_recurso: 1, nsfw: 1, locked: 1, nfc: 1 };
@@ -344,26 +345,16 @@ async function ocultarNsfw(sess) {
 
 // NSFW para INVITADOS (guest): no ven docs marcados nsfw NI los que pertenezcan a una obra/colección
 // marcada nsfw (propaga hacia abajo) — salvo que el ajuste les permita verlo. Array de condiciones a
-// AND-ear, o null si no hay que ocultar nada (admin, o invitados con permiso NSFW).
+// AND-ear, o null si no hay que ocultar nada (admin, o invitados con permiso NSFW). La REGLA vive en
+// `utils/filtro-nsfw.js`, una sola para todas las lecturas que enseñan fichas (catálogo, autor, editorial,
+// obra, colección, serie completa, estanterías, versiones…); aquí solo se decide QUIÉN la sufre.
 async function condicionNsfwDocs(db, sess) {
     if (!(await ocultarNsfw(sess))) return null; // admin, o invitado con permiso NSFW → ve todo
-    const [obras, cols] = await Promise.all([
-        db.collection('obras').find({ nsfw: true }, { projection: { _id: 1 } }).toArray(),
-        db.collection('colecciones').find({ nsfw: true }, { projection: { _id: 1 } }).toArray(),
-    ]);
-    const cond = [{ nsfw: { $ne: true } }];
-    if (obras.length) cond.push({ obra: { $nin: obras.map(o => o._id) } });
-    if (cols.length) cond.push({ coleccion: { $nin: cols.map(c => c._id) } });
-    return cond;
+    return condicionesNsfw(db);
 }
 
 // ¿Está OCULTO este doc para un invitado? (nsfw propio o de su obra/colección.)
-async function docOcultoParaGuest(db, doc) {
-    if (doc.nsfw) return true;
-    if (doc.obra && (await db.collection('obras').findOne({ _id: doc.obra }, { projection: { nsfw: 1 } }))?.nsfw) return true;
-    if (doc.coleccion && (await db.collection('colecciones').findOne({ _id: doc.coleccion }, { projection: { nsfw: 1 } }))?.nsfw) return true;
-    return false;
-}
+const docOcultoParaGuest = (db, doc) => docOcultoPorNsfw(db, doc);
 
 /**
  * Guía que se GUARDA desde el Inspector: la del formulario FUSIONADA con la que ya había.
@@ -1657,17 +1648,23 @@ export function rutasPanel() {
             if (await ocultarNsfw(req.usuario) && obra.nsfw) return res.status(404).json({ ok: false, motivo: 'obra no encontrada' });
             registrarVista(req, req.usuario, 'obra', obra._id, { titulo: obra.titulo }); // registro de actividad
 
+            // NSFW (utils/filtro-nsfw.js): un tomo oculto para esta sesión se enseña como HUECO (presente:false,
+            // doc:null) — indistinguible de uno que no se tiene — y no cuenta en `volumenes_presentes`.
+            const condiciones = await condicionNsfwDocs(db, req.usuario);
             const idsPresentes = (obra.volumenes || []).filter(v => v && v._id).map(v => v._id);
             const idsSin = (obra.volumenes_sin_numero || []).filter(Boolean);
             const todos = [...idsPresentes, ...idsSin];
+            const filtroTomos = { _id: { $in: todos } };
             const docs = todos.length
-                ? await db.collection('biblioteca').find({ _id: { $in: todos } }, { projection: PROY_VOL }).toArray()
+                ? await db.collection('biblioteca').find(conCondiciones(filtroTomos, condiciones), { projection: PROY_VOL }).toArray()
                 : [];
+            const ocultos = todos.length ? await cuantosOcultos(db, filtroTomos, condiciones) : 0;
             const mapa = new Map(docs.map(d => [String(d._id), { ...d, _id: String(d._id) }]));
+            const visible = (v) => !!v._id && (!condiciones || mapa.has(String(v._id)));
 
             const volumenes = (obra.volumenes || []).map(v => ({
-                numero: v.numero, presente: !!v._id,
-                doc: v._id ? (mapa.get(String(v._id)) || null) : null,
+                numero: v.numero, presente: visible(v),
+                doc: visible(v) ? (mapa.get(String(v._id)) || null) : null,
             }));
             const sin_numero = idsSin.map(id => mapa.get(String(id))).filter(Boolean);
 
@@ -1680,7 +1677,7 @@ export function rutasPanel() {
                     editorial: await nombrePorId(db, 'editoriales', obra.editorial),
                     coleccion: await nombrePorId(db, 'colecciones', obra.coleccion),
                     fecha_inicio: obra.fecha_inicio || null, fecha_fin: obra.fecha_fin || null,
-                    total_volumenes: obra.total_volumenes || 0, volumenes_presentes: obra.volumenes_presentes || 0,
+                    total_volumenes: obra.total_volumenes || 0, volumenes_presentes: Math.max(0, (obra.volumenes_presentes || 0) - ocultos),
                     completa: !!obra.completa, revision_requerida: !!obra.revision_requerida,
                     valoracion: obra.valoracion || 0, nsfw: !!obra.nsfw,
                 },
@@ -1823,7 +1820,7 @@ export function rutasPanel() {
         catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     // Libros de una estantería en su orden físico (para el modal «Ordenar estantería» y la lista de la balda).
-    // Enseña títulos y portadas → el MISMO filtro NSFW que `/catalogo` (`condicionNsfwDocs`: null para el admin o
+    // Enseña títulos y portadas → el MISMO filtro NSFW que `/catalogo` (`condicionNsfwDocs` → utils/filtro-nsfw.js: null para el admin o
     // el invitado con permiso NSFW; si no, ni las fichas marcadas ni las de una obra/colección marcada).
     r.get('/ubicaciones/libros', async (req, res) => {
         try {
@@ -1858,7 +1855,15 @@ export function rutasPanel() {
         try {
             if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ ok: false, motivo: 'id inválido' });
             const db = await conectarDB();
-            const r2 = await serieCompletaDeColeccion(db, new ObjectId(req.params.id));
+            const colId = new ObjectId(req.params.id);
+            // NSFW (utils/filtro-nsfw.js): una colección marcada no existe para esta sesión, y de las demás no se
+            // enseña como «lo tienes» un libro oculto (queda como hueco de la serie).
+            if (await ocultarNsfw(req.usuario)) {
+                const col = await db.collection('colecciones').findOne({ _id: colId }, { projection: { nsfw: 1 } });
+                if (col?.nsfw) return res.status(404).json({ ok: false, motivo: 'colección no encontrada' });
+            }
+            const condiciones = await condicionNsfwDocs(db, req.usuario);
+            const r2 = await serieCompletaDeColeccion(db, colId, { condiciones });
             if (r2.ok && r2.disponible && req.usuario?.rol === 'admin') {
                 const fuentes = fuentesCopia();
                 for (const x of [...r2.numeradas, ...r2.sin_numero]) {
@@ -1881,8 +1886,11 @@ export function rutasPanel() {
             registrarVista(req, req.usuario, 'coleccion', col._id, { titulo: col.nombre }); // registro de actividad
 
             const esRevista = col.tipo === 'revista';
-            const matchMiembros = { coleccion: col._id };
-            if (await ocultarNsfw(req.usuario)) matchMiembros.nsfw = { $ne: true };
+            // NSFW (utils/filtro-nsfw.js): la MISMA regla que el catálogo. Antes solo se miraba la marca propia
+            // del miembro, y un libro de una OBRA marcada seguía saliendo en la colección.
+            const condiciones = await condicionNsfwDocs(db, req.usuario);
+            const matchMiembros = conCondiciones({ coleccion: col._id }, condiciones);
+            const ocultos = await cuantosOcultos(db, { coleccion: col._id }, condiciones);
             const proy = { ...PROY_VOL, clave_numero: 1, 'año_edicion': 1, mes_publicacion: 1, numero_issue: 1, coleccion_numero: 1, coleccion_numero_auto: 1,
                 // Transmedia: para agrupar/filtrar los miembros por nivel (Stage) y rol del material.
                 // `autores` (ObjectId) se resuelve a nombres abajo, para el filtro por título/autor del panel.
@@ -1918,7 +1926,7 @@ export function rutasPanel() {
                     descripcion: col.descripcion || null, cdu: col.cdu || null, cdu_desc: await cduDesc(db, col.cdu),
                     editorial: await nombrePorId(db, 'editoriales', col.editorial),
                     fecha_inicio: col.fecha_inicio || null, fecha_fin: col.fecha_fin || null,
-                    numeros_presentes: col.numeros_presentes || (esRevista ? miembros.length : 0),
+                    numeros_presentes: col.numeros_presentes ? Math.max(0, col.numeros_presentes - ocultos) : (esRevista ? miembros.length : 0),
                     revision_requerida: !!col.revision_requerida,
                     valoracion: col.valoracion || 0, nsfw: !!col.nsfw,
                 },
@@ -2586,7 +2594,13 @@ export function rutasPanel() {
     r.get('/documentos/:id/versiones', async (req, res) => {
         try {
             if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ ok: false, motivo: 'id inválido' });
-            res.json(await versionesDeDoc(await conectarDB(), req.params.id));
+            const db = await conectarDB();
+            // NSFW: la misma comprobación que la ficha (`GET /documentos/:id`) — oculto = no existe.
+            if (await ocultarNsfw(req.usuario)) {
+                const doc = await db.collection('biblioteca').findOne({ _id: new ObjectId(req.params.id) }, { projection: { nsfw: 1, obra: 1, coleccion: 1 } });
+                if (doc && await docOcultoParaGuest(db, doc)) return res.status(404).json({ ok: false, motivo: 'documento no encontrado' });
+            }
+            res.json(await versionesDeDoc(db, req.params.id));
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     r.post('/documentos/:id/versiones/separar', async (req, res) => {
@@ -3383,12 +3397,15 @@ export function rutasPanel() {
     // Todas las imágenes de las obras del autor (para elegir su foto de una de ellas).
     r.get('/autores/:id/imagenes-obras', async (req, res) => {
         try {
-            res.json(await imagenesDeObras(await conectarDB(), req.params.id));
+            const db = await conectarDB();
+            res.json(await imagenesDeObras(db, req.params.id, { condiciones: await condicionNsfwDocs(db, req.usuario) }));
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     r.get('/autores/:id', async (req, res) => {
         try {
-            const ficha = await fichaAutor(await conectarDB(), req.params.id);
+            // NSFW (utils/filtro-nsfw.js): sus libros, con la misma regla que el catálogo.
+            const db = await conectarDB();
+            const ficha = await fichaAutor(db, req.params.id, { condiciones: await condicionNsfwDocs(db, req.usuario) });
             if (!ficha) return res.status(404).json({ ok: false, motivo: 'autor no encontrado' });
             registrarVista(req, req.usuario, 'autor', req.params.id, { titulo: ficha.nombre || ficha.autor?.nombre || null }); // registro
             res.json({ ok: true, ...ficha });
@@ -3455,12 +3472,15 @@ export function rutasPanel() {
     // Todas las imágenes de los libros de la editorial (para elegir su LOGO de una de ellas y recortarlo luego).
     r.get('/editoriales/:id/imagenes-libros', async (req, res) => {
         try {
-            res.json(await imagenesDeLibros(await conectarDB(), req.params.id));
+            const db = await conectarDB();
+            res.json(await imagenesDeLibros(db, req.params.id, { condiciones: await condicionNsfwDocs(db, req.usuario) }));
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     r.get('/editoriales/:id', async (req, res) => {
         try {
-            const ficha = await fichaEditorial(await conectarDB(), req.params.id);
+            // NSFW (utils/filtro-nsfw.js): sus libros, con la misma regla que el catálogo.
+            const db = await conectarDB();
+            const ficha = await fichaEditorial(db, req.params.id, { condiciones: await condicionNsfwDocs(db, req.usuario) });
             if (!ficha) return res.status(404).json({ ok: false, motivo: 'editorial no encontrada' });
             res.json({ ok: true, ...ficha });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }

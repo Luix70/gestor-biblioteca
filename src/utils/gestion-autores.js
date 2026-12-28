@@ -18,6 +18,7 @@ import { ROLES_VALIDOS } from './contribuciones.js';
 import { indexarDoc } from './indice-busqueda.js';
 import { clavesDeAutor } from './resolver-persona.js';
 import { recuentosListos, recontarSinFallar, asegurarIndicesRecuentos, COLACION_LISTAS } from './recuentos-entidades.js';
+import { conCondiciones } from './filtro-nsfw.js';
 
 const oid = (id) => (ObjectId.isValid(id) ? new ObjectId(id) : null);
 
@@ -259,11 +260,12 @@ export async function eliminarAutoresConAutoria(db, ids = []) {
  * Todas las imágenes (portada + carrusel) de las OBRAS en las que interviene este autor (como autor o
  * contribuyente) — para elegir una como foto del autor (p. ej. una foto suya del interior del libro).
  */
-export async function imagenesDeObras(db, id) {
+//  · `condiciones`: las NSFW de la sesión (utils/filtro-nsfw.js; null = se ve todo).
+export async function imagenesDeObras(db, id, { condiciones = null } = {}) {
     const _id = oid(id);
     if (!_id) return { ok: false, motivo: 'id inválido' };
     const docs = await db.collection('biblioteca')
-        .find({ $or: [{ autores: _id }, { 'contribuciones.persona': _id }] }, { projection: { titulo: 1, portada: 1, imagenes: 1 } })
+        .find(conCondiciones({ $or: [{ autores: _id }, { 'contribuciones.persona': _id }] }, condiciones), { projection: { titulo: 1, portada: 1, imagenes: 1 } })
         .toArray();
     const obras = [];
     for (const d of docs) {
@@ -279,8 +281,10 @@ export async function imagenesDeObras(db, id) {
  * Ficha de un autor: sus datos + los libros en los que interviene (como AUTOR y como CONTRIBUYENTE, con el
  * rol correspondiente) + la lista de roles que desempeña. Cada libro lleva `rol` ('autor' | traductor | …);
  * si aparece como autor Y como contribuyente del mismo libro, gana 'autor'. Devuelve null si no existe.
+ * `condiciones`: las NSFW de la sesión (utils/filtro-nsfw.js; null = todos sus libros) — la ficha enseña
+ * títulos y portadas, así que oculta lo mismo que el catálogo.
  */
-export async function fichaAutor(db, id) {
+export async function fichaAutor(db, id, { condiciones = null } = {}) {
     const _id = oid(id);
     if (!_id) return null;
     const autor = await db.collection('autores').findOne({ _id }, { projection: PROY_AUTOR });
@@ -301,8 +305,8 @@ export async function fichaAutor(db, id) {
 
     // Libros como AUTOR + libros donde figura en CONTRIBUCIONES (traductor/ilustrador/…).
     const [comoAutor, comoContrib] = await Promise.all([
-        db.collection('biblioteca').find({ autores: _id }, { projection: PROY }).sort({ 'año_edicion': 1, titulo: 1 }).toArray(),
-        db.collection('biblioteca').find({ 'contribuciones.persona': _id }, { projection: PROY }).sort({ 'año_edicion': 1, titulo: 1 }).toArray(),
+        db.collection('biblioteca').find(conCondiciones({ autores: _id }, condiciones), { projection: PROY }).sort({ 'año_edicion': 1, titulo: 1 }).toArray(),
+        db.collection('biblioteca').find(conCondiciones({ 'contribuciones.persona': _id }, condiciones), { projection: PROY }).sort({ 'año_edicion': 1, titulo: 1 }).toArray(),
     ]);
 
     const porId = new Map();

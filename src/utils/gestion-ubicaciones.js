@@ -14,6 +14,7 @@
  *   nfc        — registra el UID de la etiqueta NFC de una estantería/ámbito.
  */
 import { ObjectId } from 'mongodb';
+import { conCondiciones } from './filtro-nsfw.js';
 
 const SIN = 'Sin asignar';
 const norm = (s) => String(s ?? '').trim();
@@ -245,8 +246,7 @@ const MAX_LIBROS_ESTANTERIA = 3000;
 export async function librosDeEstanteria(db, { ambito, estanteria, condiciones = null } = {}) {
     const a = norm(ambito), e = claveEst(estanteria);
     if (!a || !e) return { ok: false, motivo: 'faltan ámbito/estantería' };
-    const filtro = { 'ubicacion.ambito': a, 'ubicacion.estanteria': e };
-    if (Array.isArray(condiciones) && condiciones.length) filtro.$and = condiciones;
+    const filtro = conCondiciones({ 'ubicacion.ambito': a, 'ubicacion.estanteria': e }, condiciones);
     const docs = await db.collection('biblioteca').aggregate([
         { $match: filtro },
         { $addFields: { _pos: { $ifNull: ['$orden_estanteria', 1e9] } } },
