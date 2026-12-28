@@ -140,6 +140,7 @@ export async function reenriquecerDoc(db, doc, { aplicar = true, sinIA = false }
         // TEXTO cuando el Fichero/crosswalk determinista no la resuelven. Con sinIA=true no se permite → gratis.
         datos = await buscarMetadatosExternos(doc.titulo || '', '', null, {
             incluirSinopsis: !doc.sinopsis, incluirCdu: !doc.cdu, isbnsArchivo: isbnVar, idioma: doc.idioma || null, sinIA,
+            aprender: aplicar,   // en seco no se escribe en la caché de equivalencias CDU
         });
     } catch (e) { return { ok: false, motivo: `la consulta a las fuentes falló: ${e.message}` }; }
 

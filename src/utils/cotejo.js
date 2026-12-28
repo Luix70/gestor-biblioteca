@@ -6,8 +6,14 @@
  * registro.json/.marc.xml. Se puede investigar CON o SIN IA, y aplicar a ESTE documento o a TODOS los que
  * comparten el identificador.
  *
- *   · investigarIdentificador(db, doc, {usarIA}) → { ok, identificador, valor, actual, entrante, campos[], compartidos, fuentes }
+ *   · investigarIdentificador(db, doc, {usarIA}) → { ok, identificador, valor, actual, entrante, campos[], compartidos,
+ *       compartidosFichas[], compartidosPermitido, compartidosMotivo, fuentes }
  *   · aplicarCotejo(db, {docIds, campos}) → { ok, aplicados, reubicadas, fallidos, errores }
+ *
+ * ALCANCE «todos los que comparten el identificador» (28-dic): solo por ISBN y con tope. Por ISSN NO: en una
+ * revista el ISSN lo comparten todos los números, y aplicar el título, el año o la CDU de uno a cientos de números
+ * (moviendo sus carpetas) los destrozaría. Y con más de MAX_COMPARTIDOS fichas en un ISBN, el ISBN casi seguro es
+ * de otro libro (la misma regla que la fusión de versiones): no se propaga.
  *
  * Los VALORES entrantes se devuelven ya en el formato que espera editarDocumento (autores «;»-separados,
  * palabras_clave «,»-separadas, editorial/cdu por su valor), así que aplicar = pasar el subconjunto elegido
@@ -41,15 +47,45 @@ const CAMPOS = [
 
 const norm = (v) => String(v ?? '').trim().toLowerCase();
 
-/** ¿Qué documentos comparten el identificador de `doc`? (para el alcance «todos los que lo comparten»). */
-export async function docsQueComparten(db, doc) {
-    const bib = db.collection('biblioteca');
-    if (doc.isbn) {
-        const vars = variantesISBN(doc.isbn);
-        return (await bib.find({ isbn: { $in: vars.length ? vars : [doc.isbn] } }, { projection: { _id: 1 } }).toArray()).map((d) => d._id);
+// Tope de fichas a las que se propaga un cotejo. 5 o más fichas con un ISBN es casi siempre un ISBN equivocado.
+export const MAX_COMPARTIDOS = Number(process.env.COTEJO_MAX_COMPARTIDOS) || 4;
+
+/**
+ * Las fichas que comparten el ISBN de `doc` (incluida ella), con lo justo para listarlas: [{_id, titulo, formatos}].
+ * Por ISSN no se comparte nada (ver arriba): una ficha sin ISBN solo se tiene a sí misma.
+ */
+export async function fichasQueComparten(db, doc) {
+    const propia = [{ _id: doc._id, titulo: doc.titulo || null, formatos: doc.formatos || [] }];
+    if (!doc.isbn) return propia;
+    const vars = variantesISBN(doc.isbn);
+    const lista = await db.collection('biblioteca')
+        .find({ isbn: { $in: vars.length ? vars : [doc.isbn] } }, { projection: { titulo: 1, formatos: 1 } })
+        .sort({ _id: 1 }).limit(200).toArray();
+    return lista.length ? lista.map((d) => ({ _id: d._id, titulo: d.titulo || null, formatos: d.formatos || [] })) : propia;
+}
+
+/**
+ * ¿A qué fichas se aplica el alcance «compartidos»? → { ok, ids, motivo }. `elegidos` (opcional, del cliente):
+ * los ids que investigar le enseñó; se aplican solo los que de verdad comparten el ISBN.
+ */
+export async function alcanceCompartidos(db, doc, elegidos = null) {
+    const fichas = await fichasQueComparten(db, doc);
+    if (fichas.length > MAX_COMPARTIDOS) {
+        return { ok: false, ids: [], motivo: `${fichas.length} fichas comparten el ISBN ${doc.isbn} (tope ${MAX_COMPARTIDOS}): casi seguro es un ISBN equivocado; aplica ficha a ficha` };
     }
-    if (doc.issn) return (await bib.find({ issn: doc.issn }, { projection: { _id: 1 } }).toArray()).map((d) => d._id);
-    return [doc._id];
+    let ids = fichas.map((f) => f._id);
+    if (Array.isArray(elegidos)) {
+        const pedidos = new Set(elegidos.map(String));
+        ids = ids.filter((id) => pedidos.has(String(id)));
+        if (!ids.length) return { ok: false, ids: [], motivo: 'ninguna de las fichas indicadas comparte el ISBN' };
+    }
+    return { ok: true, ids, motivo: null };
+}
+
+/** Compatibilidad: los ids del alcance «compartidos» (o solo el propio si no se puede propagar). */
+export async function docsQueComparten(db, doc) {
+    const r = await alcanceCompartidos(db, doc);
+    return r.ok ? r.ids : [doc._id];
 }
 
 /** Recopila la info entrante (Fichero + APIs, con o sin IA) y la coteja con la del documento. */
@@ -63,6 +99,7 @@ export async function investigarIdentificador(db, doc, { usarIA = false } = {}) 
     try {
         datos = await buscarMetadatosExternos(doc.titulo || '', '', null, {
             incluirSinopsis: true, incluirCdu: true, isbnsArchivo, idioma: doc.idioma || null, sinIA: !usarIA,
+            aprender: false,   // investigar es SOLO consulta: nada se escribe en la caché de equivalencias CDU
         });
     } catch (e) { return { ok: false, motivo: `la consulta a las fuentes falló: ${e.message}` }; }
 
@@ -79,6 +116,7 @@ export async function investigarIdentificador(db, doc, { usarIA = false } = {}) 
             const rc = await resolverCDU({
                 dewey: dw, lcc: lc, titulo: doc.titulo, autor: (resueltos.autores || [])[0] || null,
                 sinopsis: doc.sinopsis, categorias: doc.palabras_clave || [], permitirIA: !!usarIA,
+                aprender: false,
             }).catch(() => null);
             const cdu = rc && (typeof rc === 'string' ? rc : rc.cdu);
             if (cdu && cdu !== '000') datos.cdu = cdu;
@@ -92,9 +130,18 @@ export async function investigarIdentificador(db, doc, { usarIA = false } = {}) 
         return { campo, label, actual, entrante, difiere };
     });
 
-    const compartidos = (await docsQueComparten(db, doc)).length;
+    // La lista EXACTA de fichas que tocaría «aplicar a todos los que comparten el ISBN» (y si se permite).
+    const fichas = await fichasQueComparten(db, doc);
+    const compartidosPermitido = fichas.length > 1 && fichas.length <= MAX_COMPARTIDOS;
+    const compartidosMotivo = !doc.isbn
+        ? 'sin ISBN: por ISSN no se propaga (lo comparten todos los números de la revista)'
+        : fichas.length > MAX_COMPARTIDOS ? `más de ${MAX_COMPARTIDOS} fichas con este ISBN: casi seguro es un ISBN equivocado`
+            : fichas.length <= 1 ? 'ninguna otra ficha tiene este ISBN' : null;
     return {
-        ok: true, identificador, valor, campos, compartidos,
+        ok: true, identificador, valor, campos,
+        compartidos: fichas.length,
+        compartidosFichas: fichas.map((f) => ({ _id: String(f._id), titulo: f.titulo, formatos: f.formatos })),
+        compartidosPermitido, compartidosMotivo,
         // Procedencia (qué fuentes respondieron) y si se usó IA, para mostrarlo en la UI.
         fuentes: datos.alertas || [], usarIA: !!usarIA,
     };

@@ -32,6 +32,7 @@ import { reemplazarFicheroDoc } from './utils/reemplazar-fichero.js';   // «�
 import { conectarDB } from './database.js';
 import { cargarAjustesIngesta } from './utils/ajustes-ingesta.js';
 import { login, logout, validar, autenticar, tokenDe, listarUsuarios, loginBasic, verificarPasswordAdmin } from './auth.js';
+import { cabecerasRecursos } from './utils/cabeceras-recursos.js';
 import { registrar, ipDe } from './utils/registro-actividad.js';
 import { ObjectId } from 'mongodb';
 
@@ -130,15 +131,9 @@ app.use('/recursos', express.static(DIR_CDU, {
     // propósito para que la verificación de copia la ignore). Por defecto express.static las 404. Aquí no
     // hay secretos bajo el árbol CDU (solo marcadores .ruta_fija/.transmedia y estas portadas).
     dotfiles: 'allow',
-    setHeaders: (res, ruta) => {
-        if (/\.(pdf|jpe?g|png|webp|gif|svg)$/i.test(ruta)) res.setHeader('Content-Disposition', 'inline');
-        // Páginas web del catálogo (libros en HTML, material): se abren en una pestaña, pero AISLADAS en un origen
-        // opaco (sandbox sin allow-same-origin). Sus scripts funcionan (menús, simulaciones) pero no pueden leer el
-        // token del panel ni llamar a la API como el usuario: vienen de descargas, no son de fiar.
-        if (/\.(html?|xhtml|svg)$/i.test(ruta)) {
-            res.setHeader('Content-Security-Policy', 'sandbox allow-scripts allow-popups allow-forms allow-modals');
-        }
-    },
+    // Inline para PDF/imágenes y, salvo en el PDF, `CSP: sandbox` en TODO (origen opaco: un HTML/XHTML/SVG/XML del
+    // árbol no puede leer el token del panel). Ver utils/cabeceras-recursos.js.
+    setHeaders: cabecerasRecursos,
 }));
 
 // Panel de control (estático). La página y el login son públicos; los datos van por /api (protegido).

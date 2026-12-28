@@ -3378,10 +3378,15 @@ async function cotejarIdentificador(docId) {
     const alcance = ($$('#ctBody input[name=ctAlc]:checked')[0] || {}).value || 'doc';
     const n = Object.keys(campos).length;
     if (!n) { $('#ctMsg').textContent = 'No has marcado ningún campo.'; return; }
-    if (!confirm(`¿Reemplazar ${n} campo(s) ${alcance === 'compartidos' ? `en TODOS los que comparten el identificador (${ultimo.compartidos})` : 'en este documento'}?\n\nSi cambia la CDU se MOVERÁ la carpeta, y se regeneran los sidecars.`)) return;
+    // Con alcance «compartidos», la confirmación enseña la lista EXACTA de fichas, y solo esas se envían.
+    const fichasAlc = alcance === 'compartidos' ? (ultimo.compartidosFichas || []) : [];
+    const listaAlc = fichasAlc.map((f) => `  · ${recortar(f.titulo || f._id, 70)} [${(f.formatos || []).join(', ')}]`).join('\n');
+    if (!confirm(`¿Reemplazar ${n} campo(s) ${alcance === 'compartidos' ? `en las ${fichasAlc.length} fichas que comparten el ISBN:\n${listaAlc}` : 'en este documento'}?\n\nSi cambia la CDU se MOVERÁ la carpeta, y se regeneran los sidecars.`)) return;
     $('#ctAplicar').disabled = true; $('#ctMsg').textContent = 'Aplicando…';
     let r;
-    try { r = await api('/documentos/' + encodeURIComponent(docId) + '/cotejar/aplicar', { method: 'POST', body: JSON.stringify({ campos, alcance }) }); }
+    const cuerpo = { campos, alcance };
+    if (alcance === 'compartidos') cuerpo.docIds = fichasAlc.map((f) => f._id);
+    try { r = await api('/documentos/' + encodeURIComponent(docId) + '/cotejar/aplicar', { method: 'POST', body: JSON.stringify(cuerpo) }); }
     catch (e) { $('#ctMsg').textContent = e.message; $('#ctAplicar').disabled = false; return; }
     if (!r.ok) { $('#ctMsg').textContent = r.motivo || 'no se pudo aplicar'; $('#ctAplicar').disabled = false; return; }
     cerrarCmp();
@@ -3406,7 +3411,9 @@ async function cotejarIdentificador(docId) {
         <td style="color:var(--mut);padding:3px 6px">${esc(recortar(String(c.actual ?? '∅'), 90))}</td>
         <td style="padding:3px 6px${dif ? ';color:var(--acc)' : ''}">${esc(recortar(String(c.entrante ?? '∅'), 90))}</td></tr>`;
     }).join('');
-    const alcCompartir = r.compartidos > 1;
+    // Por ISSN nunca se propaga (lo comparten todos los números de una revista) y por ISBN hay tope: lo decide el
+    // servidor (compartidosPermitido) y aquí se explica por qué no.
+    const alcCompartir = r.compartidosPermitido === true || (r.compartidosPermitido === undefined && r.compartidos > 1);
     $('#ctBody').innerHTML = `
       <div class="muted" style="font-size:12px;margin-bottom:8px">${esc(r.identificador.toUpperCase())} <b>${esc(r.valor)}</b> · ${esc((r.fuentes || []).slice(0, 3).join(' · ') || 'sin fuentes')}${r.usarIA ? ' · 🤖' : ''}</div>
       <div style="overflow:auto;max-height:44vh"><table style="width:100%;border-collapse:collapse;font-size:12px">
@@ -3414,7 +3421,7 @@ async function cotejarIdentificador(docId) {
         <tbody>${filas}</tbody></table></div>
       <div class="row" style="gap:14px;align-items:center;margin-top:12px;flex-wrap:wrap">
         <label style="font-size:13px;cursor:pointer"><input type="radio" name="ctAlc" value="doc" checked> Este documento</label>
-        <label style="font-size:13px${alcCompartir ? ';cursor:pointer' : ';opacity:.5'}"><input type="radio" name="ctAlc" value="compartidos" ${alcCompartir ? '' : 'disabled'}> Todos los que comparten el ${esc(r.identificador.toUpperCase())} (${r.compartidos})</label>
+        <label style="font-size:13px${alcCompartir ? ';cursor:pointer' : ';opacity:.5'}" title="${esc(alcCompartir ? (r.compartidosFichas || []).map((f) => f.titulo || f._id).join('\n') : (r.compartidosMotivo || ''))}"><input type="radio" name="ctAlc" value="compartidos" ${alcCompartir ? '' : 'disabled'}> Todos los que comparten el ISBN (${r.compartidos})${!alcCompartir && r.compartidosMotivo ? ` — ${esc(r.compartidosMotivo)}` : ''}</label>
         <span style="flex:1"></span>
         <button class="btn pri" id="ctAplicar">Reemplazar los marcados</button></div>
       <div id="ctMsg" style="color:var(--bad);font-size:12px;min-height:1.1em;margin-top:6px"></div>`;

@@ -98,6 +98,7 @@ async function main() {
         try {
             datos = await buscarMetadatosExternos(doc.titulo || '', '', null, {
                 incluirSinopsis: true, incluirCdu: true, isbnsArchivo: isbnVar, idioma: doc.idioma || null,
+                aprender: EJECUTAR,   // en seco no se escribe en la caché de equivalencias CDU
             });
         } catch (e) {
             console.error(`  ⛔ [${doc._id}] lookup falló: ${e.message}`); fallos++;

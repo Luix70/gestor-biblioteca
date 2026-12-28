@@ -691,11 +691,22 @@ de ficheros clasificado por CDU.
       con IA = además la IA deduce la CDU que no salga por crosswalk). Al «Reemplazar los
       marcados» los cambios se aplican vía editarDocumento (que si cambia la CDU MUEVE la
       carpeta al árbol nuevo) y se REGENERAN los sidecars al instante; alcance elegible:
-      ESTE documento o TODOS los que comparten el identificador (útil para arreglar de golpe
-      todos los que colgaban de un mismo ISBN/ISSN). POST /documentos/:id/cotejar {usarIA} →
-      {actual,entrante,campos[],compartidos}; POST /documentos/:id/cotejar/aplicar
-      {campos,alcance:'doc'|'compartidos'}. El flag SIN IA llega hasta resolverCDU
-      (permitirIA:false) vía buscarMetadatosExternos({sinIA}).
+      ESTE documento o TODOS los que comparten el ISBN. POST /documentos/:id/cotejar {usarIA} →
+      {actual,entrante,campos[],compartidos,compartidosFichas[],compartidosPermitido,
+      compartidosMotivo}; POST /documentos/:id/cotejar/aplicar {campos,alcance:'doc'|'compartidos',
+      docIds?}. El flag SIN IA llega hasta resolverCDU (permitirIA:false) vía
+      buscarMetadatosExternos({sinIA}).
+      · INVESTIGAR NO ESCRIBE NADA (28-dic): /cotejar llamaba a resolverCDU sin `aprender:false`
+        y guardaba en `equivalencias_cdu` la CDU que deducía (la caché sirve esa decisión a todos
+        los libros con el código: el fallo del seco del 9-oct). Ahora investigar solo consulta
+        (buscarMetadatosExternos acepta `aprender`); igual el Enriquecedor en seco, el seco de
+        re-enriquecer-degradados y el de «Investigar CDU» (resolverCduDoc con aplicar:false).
+      · ALCANCE «COMPARTIDOS» SOLO POR ISBN Y CON TOPE (28-dic): por ISSN ya no se propaga (lo
+        comparten todos los números de una revista: aplicar el título, el año o la CDU de uno a
+        los 334 de una cabecera, moviendo sus carpetas); con más de 4 fichas en un ISBN se rechaza
+        (casi seguro es un ISBN equivocado; `COTEJO_MAX_COMPARTIDOS`). /cotejar devuelve la lista
+        EXACTA de fichas (compartidosFichas) y el panel la enseña al confirmar y la manda en
+        `docIds`: solo se tocan las de esa lista que de verdad comparten el ISBN.
       COTEJAR EN LOTE (botón «🔎 Cotejar (ISBN)» del panel de acciones de la selección,
       admin): mismo cotejo pero sobre la selección. Se ELIGEN los campos a reemplazar UNA vez
       (los de IDENTIDAD —título/subtítulo/autores/editorial— DESMARCADOS por defecto: sin
@@ -2462,6 +2473,12 @@ de ficheros clasificado por CDU.
       PROPIA 1ª página rasterizada (poppler) en «<colección>/.portadas/» (oculta) → ni
       portadas repetidas ni docs con icono genérico. Esa carpeta empieza por punto, así que
       /recursos se sirve con dotfiles:'allow' (si no, express.static la 404).
+      · AISLAMIENTO DE /recursos (28-dic, utils/cabeceras-recursos.js): `CSP: sandbox` en TODO lo que
+        sirve el árbol salvo el PDF (el visor de PDF de Chrome no abre un documento con sandbox), y
+        `X-Content-Type-Options: nosniff`. Antes iba solo en .html/.htm/.xhtml/.svg y se escapaban
+        .xht, .xml (registro.marc.xml incluido), .shtml (text/html), .svgz, .xsl/.xslt, .rss/.atom…,
+        que en el origen del panel podían leer el token de localStorage. A una portada (<img>), un
+        audio o un EPUB leído con fetch la CSP no se le aplica.
     · ruta_fija:true en la colección y en cada miembro (+ marcador «.ruta_fija» en la raíz):
       Integridad/Conformador NO podan, mueven ni deduplican ese subárbol.
     · FICHA DE COLECCIÓN: barra de filtros por NIVEL (Stage) y por MATERIAL (rol), con

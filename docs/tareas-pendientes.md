@@ -88,6 +88,18 @@ el PC: 75 cambian de ISBN (33 con el anterior ausente de los créditos → a rev
   la colección «<Strong> Ideas Series» → «Strong Ideas Series» (MIT Press; 2 libros con ese coleccion_nombre)
 - [ ] «Battles of the Dark Ages»: tras unirse, su CDU 94(100)"1914/1918" (Primera Guerra Mundial) es errónea → corregir a mano
 
+### 0.4865 Revisión externa de la API (28-dic) — cotejo, /recursos, sesiones
+- [ ] Desplegar: investigar un cotejo ya no escribe en la caché de CDU; «aplicar a los que comparten» solo por ISBN,
+  tope 4 y con la lista exacta; `CSP: sandbox` en todo /recursos salvo PDF (+ nosniff)
+- [ ] Decidir: `/recursos` se sirve SIN sesión (comprobado: portada y PDF con 206 sin credenciales, y también
+  `registro.json`, copia de la ficha) — cookie de sesión HttpOnly o direcciones firmadas
+- [ ] Decidir: lista persistente de tokens revocados (hoy el logout se olvida al reiniciar)
+- [ ] Título = autor que se escapa a la regla (63 fichas, p. ej. «Leonard Cottrell», «David Willis McCullough»:
+  «Nombre Apellido - Título sin señal fuerte»): corroborar con el Fichero (autor + obra) en la ingesta y en el script
+- [ ] ISBN 9788467455625 en 132 fichas: es de otro libro
+- [ ] Rendimiento: registrar las peticiones lentas (>2 s) y el retraso del bucle de eventos para ver dónde se van
+  los ~14 s de `/catalogo?cdu=94` que no son de Mongo (medido: ~1,2 s); DjVu: cola de prioridad para la página visible
+
 ### 0.487 La misma persona con el nombre en otro orden (26-dic) — en el NAS
 «Orwell, George» / «George Orwell»: 6.069 parejas, ~25.000 usos en libros. Se queda «Apellido, Nombre» (usuario).
 Ingesta arreglada (`resolver-persona` busca por `clave_natural`). Seco en el PC: 6.069 grupos, 6.103 autores se

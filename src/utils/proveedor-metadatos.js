@@ -165,6 +165,9 @@ export function tituloBuscable(titulo) {
 export async function buscarMetadatosExternos(titulo, autor, imagenBase64 = null, opciones = {}) {
     const { incluirSinopsis = true, incluirCdu = true, isbnsArchivo = [], idioma = null, cipDewey = null, cipLcc = null, sinIA = false,
         revista = false, sinCatalogos = null } = opciones;
+    // `aprender: false` = la CDU se CONSULTA sin escribir en la caché de equivalencias (investigar, previsualizar,
+    // en seco): resolverCDU aprende lo que resuelve y esa caché sirve UNA decisión a todos los libros con el código.
+    const aprender = opciones.aprender !== false;
     let datosExtra = {
         isbn: null,
         titulo: null,        // título de la autoridad (solo se usa si el archivo no aporta uno fiable)
@@ -217,7 +220,7 @@ export async function buscarMetadatosExternos(titulo, autor, imagenBase64 = null
             ? 'Revista: sin búsqueda en catálogos de libros (sinopsis, autor, editorial y Dewey no aplican a un número).'
             : `${sinCatalogos}: sin búsqueda en catálogos de libros.`);
         if (incluirCdu && tituloBuscable(titulo)) {
-            const { cdu, fuente } = await resolverCDU({ titulo, permitirIA: !sinIA });
+            const { cdu, fuente } = await resolverCDU({ titulo, permitirIA: !sinIA, aprender });
             datosExtra.cdu = cdu;
             datosExtra.cdu_fuente = fuente;
         }
@@ -521,6 +524,7 @@ export async function buscarMetadatosExternos(titulo, autor, imagenBase64 = null
             autor: (datosExtra.autores && datosExtra.autores[0]) || autor || null,
             sinopsis: datosExtra.sinopsis,
             permitirIA: !sinIA && conQueRazonar,   // investigación «sin IA»: solo caché + crosswalk determinista
+            aprender,
         });
         datosExtra.cdu = cdu;
         datosExtra.cdu_fuente = fuente;   // 'cache:…'|'api:…'|'ia' — para colorear la procedencia en el panel

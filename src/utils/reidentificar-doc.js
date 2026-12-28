@@ -922,7 +922,8 @@ export async function resolverCduDoc(db, doc, { conIA = false, forzar = false, a
         // Nombre del primer autor (ayuda a la IA con la literatura: se clasifica por la tradición del autor).
         let autorNom = null;
         if (doc.autores?.length) { const a = await db.collection('autores').findOne({ _id: doc.autores[0] }, { projection: { nombre: 1 } }).catch(() => null); autorNom = a?.nombre || null; }
-        const r = await resolverCDU({ dewey, lcc, titulo: doc.titulo, autor: autorNom, sinopsis: doc.sinopsis, categorias: doc.palabras_clave || [], permitirIA: conIA }).catch(() => null);
+        // En seco (`aplicar:false`) solo se consulta: nada se escribe en la caché de equivalencias CDU.
+        const r = await resolverCDU({ dewey, lcc, titulo: doc.titulo, autor: autorNom, sinopsis: doc.sinopsis, categorias: doc.palabras_clave || [], permitirIA: conIA, aprender: aplicar }).catch(() => null);
         cdu = r && (typeof r === 'string' ? r : r.cdu);
     }
     if (!cdu || cdu === '000') return { estado: 'cdu-no-hallada', motivo: conIA ? 'ni el crosswalk ni la IA dieron una CDU' : 'el crosswalk determinista no la resuelve (marca «con IA» para investigar)' };
