@@ -81,17 +81,20 @@ el PC: 75 cambian de ISBN (33 con el anterior ausente de los créditos → a rev
   — desplegado 1394; seco del NAS 28-dic: 87 fichas retiradas con versiones propias, **97** versiones en la Papelera,
   0 no encontradas. **Ejecutado 28-dic**: 97 devueltas a su ficha; seco repetido: 97 ya en su ficha, 0 faltan
   («Battles of the Dark Ages»: PDF + AZW3 + EPUB, los tres en su carpeta).
-- [ ] Entidades HTML en los textos («Broca&#x2019;s Brain», «Science &amp; Conservation», «&lt;em&gt;»…): ingesta
+- [x] Entidades HTML en los textos («Broca&#x2019;s Brain», «Science &amp; Conservation», «&lt;em&gt;»…): ingesta
   arreglada (utils/entidades-html.js). Seco desde el PC 28-dic: 1.026 fichas + 47 entidades. Desplegar → copia →
   `sudo docker exec -t gestor-biblioteca node scripts/decodificar-entidades.js` (seco) → con OK `--ejecutar` →
   repetir el seco (0). A mano: fusionar «G.P. Putnam&apos;s Sons» con «G.P. Putnam's Sons» (Editoriales) y renombrar
   la colección «<Strong> Ideas Series» → «Strong Ideas Series» (MIT Press; 2 libros con ese coleccion_nombre)
   — **Ejecutado 28-dic** (1.026 + 47; seco repetido desde el PC: 0, salvo Putnam). Añadidas después las marcas de no
-  alfabetización «<<Le>>» (2 fichas + 2 colecciones): desplegar y repetir `--ejecutar` (seco → copia → ejecutar)
+  alfabetización «<<Le>>» (2 fichas + 2 colecciones): **ejecutado en 1403** (2 fichas + 3 entidades); seco repetido
+  desde el PC: 0 fichas. Putnam ya fusionada. Quedan: el nombre alternativo «G.P. Putnam&apos;s Sons» que la fusión
+  copió tal cual a la editorial buena (otro `--ejecutar` lo limpia, 5 s) y renombrar a mano la colección
+  «<Strong> Ideas Series» (6adc7ff1898c0a1a4dabf3f1) → «Strong Ideas Series» (1 ficha lleva ese coleccion_nombre)
 - [ ] «Battles of the Dark Ages»: tras unirse, su CDU 94(100)"1914/1918" (Primera Guerra Mundial) es errónea → corregir a mano
 
 ### 0.4865 Revisión externa de la API (28-dic) — cotejo, /recursos, sesiones
-- [ ] Desplegar: investigar un cotejo ya no escribe en la caché de CDU; «aplicar a los que comparten» solo por ISBN,
+- [x] Desplegar (1403): investigar un cotejo ya no escribe en la caché de CDU; «aplicar a los que comparten» solo por ISBN,
   tope 4 y con la lista exacta; `CSP: sandbox` en todo /recursos salvo PDF (+ nosniff)
 - [ ] Decidir: `/recursos` se sirve SIN sesión (comprobado: portada y PDF con 206 sin credenciales, y también
   `registro.json`, copia de la ficha) — cookie de sesión HttpOnly o direcciones firmadas
@@ -101,13 +104,14 @@ el PC: 75 cambian de ISBN (33 con el anterior ausente de los créditos → a rev
 - [ ] ISBN 9788467455625 en 132 fichas: es de otro libro
 - [ ] Rendimiento: registrar las peticiones lentas (>2 s) y el retraso del bucle de eventos para ver dónde se van
   los ~14 s de `/catalogo?cdu=94` que no son de Mongo (medido: ~1,2 s); DjVu: cola de prioridad para la página visible
-- [ ] Desplegar (abd007c + recuentos): filtro NSFW en Ubicaciones (+ aviso al recortar 3.000); lecturas de admin
+- [x] Desplegar (1403; abd007c + recuentos): filtro NSFW en Ubicaciones (+ aviso al recortar 3.000); lecturas de admin
   (logs, Inbox, Cuarentena, Papelera, saneamiento, campañas…) cerradas a invitados — Cuarentena y Papelera salen del
   menú del invitado; marcas «<<Le>>» limpiadas en la ingesta
-- [ ] Desplegar (6ef7d9b): una sola regla NSFW (`utils/filtro-nsfw.js`) también en las fichas de autor, editorial,
+- [x] Desplegar (1403; 6ef7d9b): una sola regla NSFW (`utils/filtro-nsfw.js`) también en las fichas de autor, editorial,
   obra (tomo oculto = hueco) y colección, «Ver colección completa» y las versiones. Sin script. Tras desplegar,
   comprobar con un invitado una colección completa con algún libro oculto (en el PC el Fichero no carga)
-- [ ] Recuento de libros guardado en autores/editoriales (punto 8): tras desplegar, primera pasada —
+- [x] Recuento de libros guardado en autores/editoriales (punto 8) — **ejecutado 28-dic en 1403** (99.274 personas, 7.174
+  editoriales, 192 s; índices creados): tras desplegar, primera pasada —
   `sudo docker exec -t gestor-biblioteca node scripts/recontar-libros-entidades.js` (seco, ~45 s; desde el PC 28-dic:
   99.273 personas y 7.173 editoriales con libros) → `--ejecutar` (solo recuentos derivados + 3 índices, ~8 MB en
   Atlas; no toca libros). Si no, la campaña «recuentos» la hace sola en ≤ 30 min. Comprobar: Autores tarda < 1 s y
