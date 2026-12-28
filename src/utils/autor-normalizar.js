@@ -1,4 +1,5 @@
 import { explotarMencion } from './explotar-mencion.js';
+import { limpiarTextoHtml } from './entidades-html.js';
 /**
  * Normaliza el nombre de un autor tal y como puede venir del Fichero (BNE/OL): el volcado de la BNE une
  * varios contribuyentes con el marcador «/**​/» (autor /**​/ traductor /**​/ …) e incluye las FECHAS de vida
@@ -25,7 +26,7 @@ export function separarAutores(raw) {
 }
 
 export function normalizarAutor(raw) {
-    let s = String(raw || '').trim();
+    let s = limpiarTextoHtml(String(raw || ''));   // «O&#39;Brien, Flann» → «O'Brien, Flann»
     if (!s) return { nombre: '', nacimiento: null, fallecimiento: null };
     // 1) Solo el primer contribuyente (antes del primer marcador /**​/).
     s = s.split(/\/\*+\/?/)[0];

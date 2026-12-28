@@ -6,6 +6,7 @@ import { validarISBN } from './identificadores.js';
 import { esTituloArtefacto } from './parsear-nombre.js';
 import { depurarAutoresDeMetadatos } from './autor-basura.js';
 import { extraerISBNs } from './lector-pdf.js';   // mismo criterio de captura de ISBN en texto que en un PDF
+import { limpiarTextoHtml } from './entidades-html.js';
 
 const RE_PORTADA = /cover|portada|caratula|cubierta|frontcover/i;
 const RE_RUIDO = /logo|ex_?libris|fuente|epl|brand|banner|sello/i;
@@ -335,12 +336,9 @@ export async function extraerMetadatosEpub(rutaArchivo) {
     // Limpia HTML/entidades de un texto (las descripciones EPUB suelen traer <p>…</p>).
     function limpiarTexto(t) {
         if (!t) return null;
-        const limpio = repararMojibake(t)
-            .replace(/<[^>]+>/g, ' ')
-            .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&')
-            .replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"')
-            .replace(/\s+/g, ' ')
-            .trim();
+        // Etiquetas reales fuera; luego TODAS las entidades (también &#160;, &#8212;, &#x2019;…) y las etiquetas
+        // que venían escapadas («&lt;p&gt;»), con utils/entidades-html.js.
+        const limpio = limpiarTextoHtml(repararMojibake(t).replace(/<[^>]+>/g, ' '));
         return limpio || null;
     }
 

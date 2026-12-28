@@ -15,6 +15,7 @@ import { modernizarCDU } from './utils/cdu-moderna.js';
 import { cduReligionModerna } from './utils/cdu-religion.js';
 import { resolverEditorial as resolverEditorialComun } from './utils/resolver-editorial.js';
 import { alertasDepuradas } from './utils/alertas-informativas.js';
+import { limpiarEntidadesDoc } from './utils/entidades-html.js';
 
 const vacio = (v) => v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
 const union = (a, b) => Array.from(new Set([...(a || []), ...(b || [])]));
@@ -29,10 +30,14 @@ const RE_TEXTO_VACIO = /^(null|undefined|none|nan|n\/a|n\.a\.|-)$/i;
  *   · un campo de primer nivel cuyo valor es un texto «vacío» (`"null"`, `"undefined"`, `"N/A"`…) se quita;
  *   · `año_edicion` debe ser un número: un texto con un año dentro («2004», «c2004», «2004-05-01») se
  *     convierte; si no hay un año plausible, se quita (mejor sin año que un año inventado o un rechazo);
- *   · `mes_publicacion` escrito con cifras pasa a número (1-12; fuera de rango, se quita).
+ *   · `mes_publicacion` escrito con cifras pasa a número (1-12; fuera de rango, se quita);
+ *   · los textos (título, subtítulo, sinopsis, materias, nombres) sin entidades ni etiquetas HTML.
  * Modifica `doc` en el sitio.
  */
 export function sanearValoresDeTexto(doc) {
+    // Entidades y etiquetas HTML de los textos («Broca&#x2019;s Brain», «&lt;em&gt;», «&break;»): vienen de las
+    // descripciones de Google Books/OpenLibrary y de los EPUB; ver utils/entidades-html.js.
+    limpiarEntidadesDoc(doc);
     for (const [campo, valor] of Object.entries(doc)) {
         if (typeof valor === 'string' && RE_TEXTO_VACIO.test(valor.trim())) delete doc[campo];
         // Listas de nombres (autores, palabras clave…): fuera los elementos «vacíos» escritos como texto. Así

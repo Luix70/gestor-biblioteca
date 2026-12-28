@@ -1,3 +1,4 @@
+import { limpiarTextoHtml } from './entidades-html.js';
 /**
  * «Editoriales» que en realidad son GRUPOS DE MAQUETACIÓN/DIFUSIÓN o RE-EDITORES de dominio público, NO casas
  * editoriales de verdad. Fuente ÚNICA de la lista (antes estaba duplicada, con criterios distintos, en
@@ -68,7 +69,7 @@ const desparejado = (s, abre, cierra) => (abre === cierra ? veces(s, abre) % 2 =
 
 export function limpiarNombreEditorial(nombre) {
     if (nombre === undefined || nombre === null) return nombre;
-    let s = String(nombre).replace(/\s+/g, ' ').trim();
+    let s = limpiarTextoHtml(String(nombre));   // «G.P. Putnam&apos;s Sons», «Science &amp; Business»
     // «Alianza, etc», «Printed for J. Johnson [etc.]», «…; [etc., etc.]»: la ficha abrevia varios pies de imprenta.
     s = s.replace(/[\s,;]+(\[?etc\.?\]?[\s,.]*)+$/i, '');
 

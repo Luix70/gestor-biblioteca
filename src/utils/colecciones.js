@@ -9,6 +9,7 @@
 import { esTituloArtefacto } from './parsear-nombre.js';
 import { validarISSN } from './identificadores.js';
 import { primeraSerie } from './series-texto.js';
+import { limpiarTextoHtml } from './entidades-html.js';
 
 // ¿El nombre de una colección es un PLACEHOLDER/ARTEFACTO (no un nombre real)? Su propio ISSN, un ISSN
 // suelto, un DOI o una cadena URL-codificada (restos de una 1ª ingesta fallida). Sirve para RENOMBRARLA
@@ -218,7 +219,7 @@ const RE_COLA_SEP = new RegExp('[\\s,;:.·\\-–—]+$');                       
 export function limpiarNombreColeccion(nombre) {
     // Varias series juntas con « /**/ » (volcado de la BNE: «Punto de lectura /**/  Biblioteca de bolsillo»): la
     // colección es la PRIMERA; el separador nunca forma parte de un nombre (25 colecciones así, 30-sep).
-    const original = primeraSerie(nombre) || String(nombre || '').trim();
+    const original = limpiarTextoHtml(primeraSerie(nombre) || String(nombre || '').trim());   // «Science &amp; Technology»
     let s = original, prev;
     do {
         prev = s;

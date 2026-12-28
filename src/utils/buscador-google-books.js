@@ -1,6 +1,7 @@
 import { http } from './http.js';
 import { ErrorInfraestructura, esErrorDeRed } from '../errores.js';
 import { reinicioCuotaPacifico } from './cuota-diaria.js';
+import { limpiarTextoHtml } from './entidades-html.js';
 
 const BASE = 'https://www.googleapis.com/books/v1/volumes';
 
@@ -26,14 +27,15 @@ function normalizar(volumen) {
 
     return {
         isbn: isbn,
-        titulo: info.title || null,
-        subtitulo: info.subtitle || null,
+        // Google Books devuelve entidades y etiquetas («&#39;», «<b>», «&break;» en las descripciones).
+        titulo: limpiarTextoHtml(info.title) || null,
+        subtitulo: limpiarTextoHtml(info.subtitle) || null,
         autores: Array.isArray(info.authors) ? info.authors : [],
-        editorial: info.publisher || null,
+        editorial: limpiarTextoHtml(info.publisher) || null,
         año_edicion: info.publishedDate ? (parseInt(info.publishedDate.substring(0, 4)) || null) : null,
-        sinopsis: info.description || null,
+        sinopsis: limpiarTextoHtml(info.description, { multilinea: true }) || null,
         idioma: info.language || null,           // ISO 639-1
-        categorias: Array.isArray(info.categories) ? info.categories : [],
+        categorias: Array.isArray(info.categories) ? info.categories.map((c) => limpiarTextoHtml(c)).filter(Boolean) : [],
         portada_url: portada_url
     };
 }

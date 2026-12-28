@@ -21,6 +21,7 @@ import { conectarDB } from '../database.js';
 import { buscarMetadatosExternos } from './proveedor-metadatos.js';
 import { buscarEnFicheroLocal } from './buscador-local.js';
 import { variantesISBN } from './identificadores.js';
+import { limpiarTextoHtml } from './entidades-html.js';
 
 /** Sinopsis mínima aceptable: descarta restos tipo «.» o «Sin descripción» que no aportan nada. */
 const SINOPSIS_MIN = 40;
@@ -44,7 +45,7 @@ export async function buscarSinopsis(doc, { soloFichero = false } = {}) {
         try {
             const local = await buscarEnFicheroLocal({ isbns: isbnVar });
             return utilizable(local?.sinopsis)
-                ? { sinopsis: local.sinopsis.trim(), fuente: 'fichero' }
+                ? { sinopsis: limpiarTextoHtml(local.sinopsis, { multilinea: true }), fuente: 'fichero' }
                 : { sinopsis: null, fuente: null };
         } catch { return { sinopsis: null, fuente: null }; }
     }
@@ -59,7 +60,7 @@ export async function buscarSinopsis(doc, { soloFichero = false } = {}) {
             sinIA: true,                // explícito: esta vía NUNCA gasta IA
         });
         return utilizable(datos?.sinopsis)
-            ? { sinopsis: datos.sinopsis.trim(), fuente: 'cascada' }
+            ? { sinopsis: limpiarTextoHtml(datos.sinopsis, { multilinea: true }), fuente: 'cascada' }
             : { sinopsis: null, fuente: null };
     } catch {
         return { sinopsis: null, fuente: null };   // API caída: se reintentará en otra pasada

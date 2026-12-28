@@ -1,5 +1,6 @@
 import { crearHttp } from './http.js';
 import { ErrorInfraestructura, esErrorDeRed } from '../errores.js';
+import { limpiarTextoHtml } from './entidades-html.js';
 
 const BASE = 'https://openlibrary.org';
 
@@ -85,7 +86,8 @@ async function obtenerSinopsis(workKey) {
         const res = await olAxios.get(`${BASE}${workKey}.json`);
         const desc = res.data && res.data.description;
         if (!desc) return null;
-        return typeof desc === 'string' ? desc : (desc.value || null);
+        const texto = typeof desc === 'string' ? desc : (desc.value || null);
+        return limpiarTextoHtml(texto, { multilinea: true }) || null;
     } catch (e) {
         return null;
     }

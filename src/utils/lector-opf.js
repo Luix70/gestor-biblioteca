@@ -15,6 +15,7 @@ import * as cheerio from 'cheerio';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { extraerIsbnDublinCore, extraerContribucionesEpub, extraerSerieEpub } from './lector-epub.js';
+import { limpiarTextoHtml } from './entidades-html.js';
 
 const normNum = (v) => (v == null ? null : String(v).trim().replace(/\.0+$/, '') || null);
 
@@ -23,9 +24,7 @@ const normNum = (v) => (v == null ? null : String(v).trim().replace(/\.0+$/, '')
 function limpiarHtml(s, max = 5000) {
     if (!s) return null;
     let t = String(s).replace(/<[^>]+>/g, ' ');
-    t = t.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-        .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&nbsp;/g, ' ');
-    t = t.replace(/\s+/g, ' ').trim();
+    t = limpiarTextoHtml(t);   // todas las entidades (también &#8217;, &#x2014;…), no solo las cinco de siempre
     return t ? t.slice(0, max) : null;
 }
 

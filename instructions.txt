@@ -1820,6 +1820,21 @@ de ficheros clasificado por CDU.
         reciben los del Fichero por su ISBN y 722 se quedan sin autor). 26 a la selección «Autores por revisar»
         (el nombre y el Fichero, con el mismo título, dicen personas distintas).
       · ORDEN: este arreglo ANTES de `fusionar-versiones --ejecutar`, que suma los autores de las versiones.
+    · ENTIDADES HTML EN LOS TEXTOS (28-dic, `utils/entidades-html.js`): las sinopsis de Google Books y
+      OpenLibrary, el <dc:description> de los EPUB y algunos MOBI traen el texto con entidades y etiquetas HTML
+      («Broca&#x2019;s Brain», «Science &amp; Conservation», «&lt;em&gt;Phenomenology&lt;/em&gt;», «&break;»,
+      «&#147;…&#148;»), y cada lector solo deshacía unas pocas. Ahora una sola función (`limpiarTextoHtml`) las
+      deshace TODAS (numéricas, hexadecimales, con nombre, las de Windows-1252 y las doblemente escapadas), quita
+      las etiquetas conocidas (las de línea —<i>, <em>, <strong>…— solo si están emparejadas: «<Strong> Ideas
+      Series» es la serie «Strong Ideas» del MIT) y conserva los párrafos de la sinopsis. Se aplica en la puerta de
+      toda alta o fusión (`motor-catalogo·sanearValoresDeTexto`), en el relleno de huecos de las fichas ya
+      catalogadas (`huecosEscalares`), en los lectores EPUB/OPF, en Google Books, OpenLibrary, el Fichero, la
+      búsqueda de sinopsis y en los nombres de personas, editoriales y colecciones antes de resolverlos. Nunca en
+      `nombre_archivo`/`ruta_base`: ahí un «&amp;» puede ser parte del nombre real del fichero.
+      · LO YA CATALOGADO: `node scripts/decodificar-entidades.js` (en seco; `--ejecutar` aplica). Desde el PC el
+        28-dic: 1.026 fichas (929 sinopsis, 58 títulos, 39 subtítulos, 20 listas de materias, 8 nombres de
+        colección) y 47 editoriales/colecciones/obras/autores. Un nombre limpio que ya tiene otra entidad no se
+        renombra: se lista para fusionarlas a mano («G.P. Putnam&apos;s Sons» → «G.P. Putnam's Sons»).
     · UNA FICHA POR LIBRO: LOS FORMATOS Y ESCANEOS SON VERSIONES (22-dic, decisión del usuario,
       `utils/fusionar-versiones.js`): el PDF, el EPUB y el MOBI del mismo libro (mismo ISBN y mismo título), u otro
       escaneo, ya no son tres fichas con los mismos datos. Queda UNA; los ficheros de las demás pasan a su carpeta y

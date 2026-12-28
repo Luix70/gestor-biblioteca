@@ -81,8 +81,11 @@ el PC: 75 cambian de ISBN (33 con el anterior ausente de los créditos → a rev
   — desplegado 1394; seco del NAS 28-dic: 87 fichas retiradas con versiones propias, **97** versiones en la Papelera,
   0 no encontradas. **Ejecutado 28-dic**: 97 devueltas a su ficha; seco repetido: 97 ya en su ficha, 0 faltan
   («Battles of the Dark Ages»: PDF + AZW3 + EPUB, los tres en su carpeta).
-- [ ] Entidades HTML sin decodificar en fichas antiguas: 75 títulos, 28 subtítulos, 846 sinopsis («Broca&#x2019;s
-  Brain», «Science &amp; Conservation»…) — pendiente de decidir arreglo + gemelo en la ingesta
+- [ ] Entidades HTML en los textos («Broca&#x2019;s Brain», «Science &amp; Conservation», «&lt;em&gt;»…): ingesta
+  arreglada (utils/entidades-html.js). Seco desde el PC 28-dic: 1.026 fichas + 47 entidades. Desplegar → copia →
+  `sudo docker exec -t gestor-biblioteca node scripts/decodificar-entidades.js` (seco) → con OK `--ejecutar` →
+  repetir el seco (0). A mano: fusionar «G.P. Putnam&apos;s Sons» con «G.P. Putnam's Sons» (Editoriales) y renombrar
+  la colección «<Strong> Ideas Series» → «Strong Ideas Series» (MIT Press; 2 libros con ese coleccion_nombre)
 - [ ] «Battles of the Dark Ages»: tras unirse, su CDU 94(100)"1914/1918" (Primera Guerra Mundial) es errónea → corregir a mano
 
 ### 0.487 La misma persona con el nombre en otro orden (26-dic) — en el NAS

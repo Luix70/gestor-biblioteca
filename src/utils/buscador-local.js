@@ -25,6 +25,7 @@ import { normalizarTituloBibliografico } from './titulos.js';
 import { modernizarCDU, encabezamientoCDU } from './cdu-moderna.js';
 import { limpiarNombreEditorial } from './editoriales-falsas.js';
 import { primeraSerie } from './series-texto.js';
+import { limpiarTextoHtml } from './entidades-html.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -122,7 +123,7 @@ function fusionar(filas) {
         // El encabezamiento que la BNE pega a la CDU («929 Tesla, Nikola») es una materia: se guarda como tal.
         categorias: [...lista(primero('palabras_clave')), encabezamientoCDU(primero('cdu'))].filter(Boolean),
         coleccion_nombre: primeraSerie(primero('coleccion_nombre')),   // la BNE junta varias con « /**/ »
-        sinopsis: primero('sinopsis'),
+        sinopsis: limpiarTextoHtml(primero('sinopsis'), { multilinea: true }) || null,
         portada_url: primero('portada_url'),
         lengua_original: primero('lengua_original'),   // → idioma_original del documento (traducciones)
         fuentes: [...new Set(orden.map(f => f.fuente))],

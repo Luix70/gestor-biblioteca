@@ -22,6 +22,7 @@ import { resolverPersona } from './resolver-persona.js';
 import { cduDeAutoridadFiable } from './autoridad-isbn.js';
 import { modernizarCDU } from './cdu-moderna.js';
 import { mismaPersonaLaxa } from './autor-basura.js';
+import { limpiarTextoHtml } from './entidades-html.js';
 
 const vacio = (v) => v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
 
@@ -31,6 +32,13 @@ const vacio = (v) => v === undefined || v === null || v === '' || (Array.isArray
  * @returns {{ set: object, cambios: Array<{campo, de, a}> }}
  */
 export function huecosEscalares(doc, datos = {}) {
+    // Lo que trae la autoridad, sin entidades ni etiquetas HTML (la sinopsis de Google Books/OpenLibrary las trae).
+    datos = {
+        ...datos,
+        sinopsis: limpiarTextoHtml(datos.sinopsis, { multilinea: true }),
+        subtitulo: limpiarTextoHtml(datos.subtitulo),
+        categorias: Array.isArray(datos.categorias) ? datos.categorias.map((c) => limpiarTextoHtml(c)) : datos.categorias,
+    };
     const set = {};
     const cambios = [];
     const rellena = (campo, valor, etiqueta = valor) => {
