@@ -57,8 +57,8 @@ que están al final y dan el ISBN del EPUB; además quedó en «es») y «Battle
 dura 2006 + AZW3/EPUB de la rústica 2009, misma página de créditos; y el título del PDF con su subtítulo pegado con
 « - »). Ingesta arreglada (rama MOBI del orquestador, Extraer ISBN, regla de misma edición). Muestra de 250 MOBI desde
 el PC: 75 cambian de ISBN (33 con el anterior ausente de los créditos → a revisar).
-- [ ] Desplegar
-- [ ] Copia de la base
+- [x] Desplegar
+- [x] Copia de la base
 - [x] Desplegar (1390) · `isbn-de-creditos.js --mobi` (seco 27-dic, 8 min): 1.314 candidatos, 300 cambian (188 con el
   anterior ausente de los créditos → a revisar), 434 ya bien, 209 se quedan, 371 sin créditos. Revisado contra el
   Fichero: los nuevos ISBN casan con su libro; las 3 fichas cuyo TÍTULO era de otro libro («What Just Happened» = «The
@@ -71,13 +71,15 @@ el PC: 75 cambian de ISBN (33 con el anterior ausente de los créditos → a rev
 - [x] `fusionar-versiones.js --misma-edicion` (seco 27-dic, 31 min): 90 seguros (73 por los créditos), 465 grupos a
   «Ediciones por revisar» (1.011 fichas); ejemplos revisados (mismo nombre de fichero y editorial). `--ejecutar` (27-dic):
   90 grupos unidos, 93 fichas retiradas, 2 con el ISBN de otra versión. «Battles of the Dark Ages» entre los seguros.
-- [ ] Desplegar: la campaña «Título e idioma original» abría .azw3/.chm/.djvu con pdftotext (cientos de avisos en el
+- [x] Desplegar (1394, 28-dic): la campaña «Título e idioma original» abría .azw3/.chm/.djvu con pdftotext (cientos de avisos en el
   log desde que una ficha une formatos): ahora lee el mejor fichero de la ficha (EPUB > PDF > MOBI, también de sus
   versiones) y MOBI/AZW3 por sus créditos; la ingesta MOBI lee también el título original.
 - [ ] **URGENTE (antes de que se vacíe la Papelera)** — la fusión dejaba fuera las versiones que la ficha retirada ya
   tenía (su carpeta, con ellas dentro, iba a la Papelera): 95 ficheros en 86 fichas («Battles of the Dark Ages» perdió
   su EPUB). Arreglado en la fusión; seco desde el PC: las 95 están en la Papelera. Desplegar → copia →
   `sudo docker exec -t gestor-biblioteca node scripts/reparar-versiones-perdidas.js` (seco) → con OK `--ejecutar`
+  — desplegado 1394; seco del NAS 28-dic: 87 fichas retiradas con versiones propias, **97** versiones en la Papelera,
+  0 no encontradas. Falta: copia → `--ejecutar` → repetir el seco (debe dar 0 en la Papelera).
 - [ ] Entidades HTML sin decodificar en fichas antiguas: 75 títulos, 28 subtítulos, 846 sinopsis («Broca&#x2019;s
   Brain», «Science &amp; Conservation»…) — pendiente de decidir arreglo + gemelo en la ingesta
 - [ ] «Battles of the Dark Ages»: tras unirse, su CDU 94(100)"1914/1918" (Primera Guerra Mundial) es errónea → corregir a mano
@@ -86,7 +88,7 @@ el PC: 75 cambian de ISBN (33 con el anterior ausente de los créditos → a rev
 «Orwell, George» / «George Orwell»: 6.069 parejas, ~25.000 usos en libros. Se queda «Apellido, Nombre» (usuario).
 Ingesta arreglada (`resolver-persona` busca por `clave_natural`). Seco en el PC: 6.069 grupos, 6.103 autores se
 funden, 765 cambian de grafía.
-- [ ] Desplegar
+- [x] Desplegar
 - [ ] Copia de la base
 - [ ] `sudo docker exec -t gestor-biblioteca node scripts/depurar-autores.js --fases 4` → revisar → con OK `--fases 4 --ejecutar`
 - [ ] Después: reindexar la búsqueda (los nombres de autor cambian en ~25.000 libros) y dejar que la campaña «sidecars» rehaga los registro.json
@@ -107,22 +109,22 @@ el título de otro libro).
 ### 0.47 Título = autor (22-dic) — en el NAS
 La ingesta leía «Autor - Título» al revés («Henry Chadwick» como título). Ingesta arreglada (parsear-nombre +
 motor-enriquecimiento). En seco desde el PC: **917 fichas** se arreglan y 131 revistas van a revisión.
-- [ ] Desplegar
-- [ ] Copia de la base
+- [x] Desplegar
+- [x] Copia de la base
 - [x] `sudo docker exec -t gestor-biblioteca node scripts/reparar-titulo-autor.js` — en seco; crea «Título = autor por revisar»
 - [x] Con OK: `… --ejecutar` (23-dic: 910 arregladas); repetir en seco: solo deberían quedar las de revisión
-- [ ] Después, `fusionar-versiones.js --ejecutar` (o la campaña, si ya está activa) une las que ahora tienen el mismo título
+- [x] Después, `fusionar-versiones.js --ejecutar` (23-dic) une las que ahora tienen el mismo título
 - [ ] Panel: «Título = autor por revisar» (revistas con la cabecera inventada)
 
 ### 0.48 Una ficha por libro: formatos y escaneos como versiones (22-dic) — en el NAS (mueve ficheros, retira fichas)
 El PDF, el EPUB y el MOBI del mismo libro (mismo ISBN y título) eran fichas separadas. Ingesta arreglada (paso 5d:
 la versión nueva se adjunta a la ficha existente). En seco desde el PC el 22-dic: **5.708 grupos seguros** (2.503 de formatos
 distintos), 6.593 fichas sobrantes, ~21 MB; 624 grupos por revisar y 732 de «ISBN compartido».
-- [ ] Desplegar (la ingesta deja de crear fichas repetidas)
-- [ ] Copia de la base (`D:\Bibliobak\CopiaBase.ps1`) y del disco
-- [ ] `sudo docker exec -t gestor-biblioteca node scripts/fusionar-versiones.js` — en seco: grupos, ahorro y selecciones
-- [ ] Con OK: `… --ejecutar --limite 20`, revisar unas fichas en el panel (selector «📄 Texto», «🗂️ Archivos»)
-- [ ] `… --ejecutar` (el resto); repetir en seco: SEGUROS debería quedar en 0. Al acabar esta pasada COMPLETA se
+- [x] Desplegar (la ingesta deja de crear fichas repetidas)
+- [x] Copia de la base (`D:\Bibliobak\CopiaBase.ps1`) y del disco
+- [x] `sudo docker exec -t gestor-biblioteca node scripts/fusionar-versiones.js` — en seco: grupos, ahorro y selecciones
+- [x] Con OK: `… --ejecutar --limite 20`, revisar unas fichas en el panel (selector «📄 Texto», «🗂️ Archivos»)
+- [x] `… --ejecutar` (el resto; 22-23-dic, marca de la campaña fijada); repetir en seco: SEGUROS debería quedar en 0. Al acabar esta pasada COMPLETA se
       enciende sola la campaña «Versiones del mismo libro» (ISBN puestos después de la ingesta); comprobar en el panel
       que aparece con sus pendientes
 - [ ] Panel: «Versiones por revisar» → «🔗 Fusionar versiones» en los que sean el mismo libro
