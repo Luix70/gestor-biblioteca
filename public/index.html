@@ -29,7 +29,7 @@
           <button data-p="obras"><span class="ic">📖</span> Obras</button>
           <button data-p="colecciones"><span class="ic">🗂️</span> Colecciones</button>
           <button data-p="autores"><span class="ic">👤</span> Autores</button>
-          <button data-p="sel"><span class="ic">📌</span> Selecciones</button>
+          <button class="admin-only" data-p="sel"><span class="ic">📌</span> Selecciones</button>
           <button data-p="editoriales"><span class="ic">🏢</span> Editoriales</button>
           <button class="admin-only" data-p="ubic"><span class="ic">📍</span> Ubicaciones</button>
           <button class="admin-only" data-p="inbox"><span class="ic">📥</span> Entrada</button>
@@ -72,13 +72,13 @@
                 <h3>📈 Ingesta (últimos 30 días)</h3>
                 <div class="chart" id="chart"></div>
               </div>
-              <div class="card">
+              <div class="card admin-only">
                 <h3>⚠ Requieren atención</h3>
                 <div id="aten"></div>
               </div>
             </div>
             <div class="grid g2" style="margin-top: 16px">
-              <div class="card">
+              <div class="card admin-only">
                 <h3>🩹 Defectos del catálogo</h3>
                 <div id="defs"></div>
               </div>

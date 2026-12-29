@@ -123,6 +123,21 @@ el PC: 75 cambian de ISBN (33 con el anterior ausente de los créditos → a rev
   `total` es el real (no 5.000)
 - [ ] `decodificar-entidades.js --ejecutar` otra vez tras desplegar: limpia las marcas «<<Le>>» (2 fichas + 2 colecciones)
 
+### 0.4866 Informe de BiblioLud «DEFECTOS-SERVIDOR-ANTIGUO» + fichas de lectura por usuario (29-dic)
+Arreglos C (Cancelar un alta), B (subidas: tildes, nombres de cifras, duplicado exacto a la Papelera, ok:false del
+duplicado, categoría de dañado/DRM, tiempo de espera, turno pesado), A (privacidad de invitados), D (rendimiento) y F
+(fichas de lectura de cada cuenta). Detalle y lo que cambia para un cliente: instructions.txt «INFORME DE BIBLIOLUD».
+- [ ] Desplegar
+- [ ] `sudo docker exec -t gestor-biblioteca node scripts/asignar-fichas-lectura.js` (seco; desde el PC 29-dic: 1 ficha
+  sin dueño, de «Luis») → `--ejecutar` (solo pone `creada_por`; no hace falta copia, 1 ficha)
+- [ ] Comprobar con un invitado: crear/editar/borrar una ficha de lectura suya; no ve las del admin; Selecciones fuera
+  del menú; «Cancelar» de un alta ya fusionada → 409
+- [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt)
+- [ ] Opcional: 12 fichas con el nombre en mojibake de subidas antiguas («TeorÃ­a cuÃ¡ntica…») — script de reparación
+  por hacer si se quiere
+- [ ] Decidir (sigue abierto): `/recursos` sin sesión — afecta también a las imágenes de las fichas de lectura (nombre
+  aleatorio como mitigación)
+
 ### 0.487 La misma persona con el nombre en otro orden (26-dic) — en el NAS
 «Orwell, George» / «George Orwell»: 6.069 parejas, ~25.000 usos en libros. Se queda «Apellido, Nombre» (usuario).
 Ingesta arreglada (`resolver-persona` busca por `clave_natural`). Seco en el PC: 6.069 grupos, 6.103 autores se

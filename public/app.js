@@ -283,7 +283,8 @@ let logTimer = null; // intervalo de refresco de los logs en vivo (solo activo e
 // Páginas de administración: sus lecturas devuelven 403 a un invitado (api-panel·LECTURAS_SOLO_ADMIN), así que
 // no se le enseñan (su botón del menú es `admin-only`) y un enlace o el historial que lleve a ellas lo deja en el
 // Catálogo en vez de en una página rota.
-const PAGINAS_SOLO_ADMIN = new Set(['ubic', 'inbox', 'usuarios', 'cuar', 'pap']);
+// 'sel' (29-dic): las selecciones son del admin; el servidor ya no se las da a un invitado.
+const PAGINAS_SOLO_ADMIN = new Set(['ubic', 'inbox', 'usuarios', 'cuar', 'pap', 'sel']);
 
 function go(pagina) {
   if (ROL !== 'admin' && PAGINAS_SOLO_ADMIN.has(pagina)) pagina = 'search';
@@ -2060,7 +2061,7 @@ function pintarObra(r) {
     r.sin_numero && r.sin_numero.length
       ? `<div class="card" style="margin-top:14px"><h3 style="color:var(--warn)">Tomos sin número (${r.sin_numero.length})</h3><div class="vol-grid">${r.sin_numero.map((d) => tomoCard(d, '?', false)).join('')}</div></div>`
       : '';
-  const secFichasLectura = ROL === 'admin' ? fichasLecturaSeccionHTML() : '';
+  const secFichasLectura = ROL ? fichasLecturaSeccionHTML() : ''; // cada cuenta, las suyas (admin: todas)
   $('#p-detalle').innerHTML =
     head +
     `<div class="card"><div id="selbarDet"></div><div class="row" style="align-items:center;justify-content:space-between;gap:8px"><h3 style="margin:0">Tomos</h3>${numBtn}</div><div class="vol-grid" style="margin-top:10px">${vols}</div></div>` +
@@ -2289,7 +2290,7 @@ function pintarColeccion(r) {
     : '';
   const tituloGrid = esRev ? 'Números' : esTrans ? 'Documentos' : 'Libros';
   const contadorHtml = filtrable ? ' <span id="colCount" class="muted" style="font-size:13px;font-weight:400"></span>' : '';
-  const secFichasLectura = ROL === 'admin' ? fichasLecturaSeccionHTML() : '';
+  const secFichasLectura = ROL ? fichasLecturaSeccionHTML() : ''; // cada cuenta, las suyas (admin: todas)
   $('#p-detalle').innerHTML =
     head +
     `<div class="card"><div id="selbarDet"></div><div class="row" style="align-items:center;justify-content:space-between;gap:8px"><h3 style="margin:0">${tituloGrid}${contadorHtml}</h3><div class="row" style="gap:6px;flex-wrap:wrap">${completaBtns}${numBtn}</div></div>${resumenCompleta}${chipsBar}${buscarBar}<div class="vol-grid" id="colGrid" style="margin-top:10px">${cards}</div>${pagerBar}</div>` +
@@ -4121,8 +4122,8 @@ function pintarDoc(r, ctx) {
     ? `<details class="card foldcard" id="matDet" open style="margin-top:14px"><summary>📎 Material que acompaña al libro</summary>`
       + `<div id="matBody" style="margin-top:10px">${_tieneAdj ? materialSeccionHTML(d) : '<span class="muted">Cargando…</span>'}</div></details>`
     : '';
-  // 📖 Fichas de lectura (admin-only): registros de lectura personales enlazados a ESTE documento.
-  const secFichasLectura = ROL === 'admin' ? fichasLecturaSeccionHTML() : '';
+  // 📖 Fichas de lectura: registros de lectura personales enlazados a ESTE documento (un invitado ve las suyas).
+  const secFichasLectura = ROL ? fichasLecturaSeccionHTML() : ''; // cada cuenta, las suyas (admin: todas)
   // Navegación entre documentos (⏮◀ N/M ▶⏭): recorre TODOS los resultados de la búsqueda del Catálogo
   // (no solo la página). El contenedor #fichaNav se rellena async (los ids se traen y cachean por búsqueda).
   // Imágenes y sinopsis DESPLEGADAS y ANTES de las acciones; el resto (lectura, catalográficos, salud) plegado, después.
@@ -7695,8 +7696,8 @@ function reproductorAudioHtml(audios, id, tamanos) {
   const tz = tamanos || {};
   const sufZip = (b) => (b ? ` · ~${fmtBytes(b)}` : '');
   const descargas = id
-    ? `<a class="btn" href="/api/descargar/${esc(id)}?que=audio" download title="Descargar todas las pistas en un ZIP" style="padding:4px 10px;font-size:12px">⬇ Playlist${sufZip(tz.audio)}</a>
-       <a class="btn" href="/api/descargar/${esc(id)}?que=todo" download title="Descargar TODO el contenido (audio + imágenes + extras) en un ZIP" style="padding:4px 10px;font-size:12px">⬇ Todo (ZIP)${sufZip(tz.total)}</a>`
+    ? `<a class="btn" href="/api/descargar/${esc(id)}?que=audio${esc(testigoDescarga())}" download title="Descargar todas las pistas en un ZIP" style="padding:4px 10px;font-size:12px">⬇ Playlist${sufZip(tz.audio)}</a>
+       <a class="btn" href="/api/descargar/${esc(id)}?que=todo${esc(testigoDescarga())}" download title="Descargar TODO el contenido (audio + imágenes + extras) en un ZIP" style="padding:4px 10px;font-size:12px">⬇ Todo (ZIP)${sufZip(tz.total)}</a>`
     : '';
   // «Reordenar» (admin): ordenar por pista/título/duración y/o mover a mano; se persiste.
   const reord = (id && ROL === 'admin')
@@ -7990,6 +7991,12 @@ let _expR = null; // { id, sub }
 // su descarga y, para admin, marcar «solo admin» / quitarlo. Más descargas globales (todo / solo el libro).
 // Los enlaces llevan `?token=` porque un <a download> no manda el Bearer y el servidor necesita saber el rol
 // (para dejar —o no— bajar lo «solo admin»).
+// La sesión en un enlace de descarga (`&token=`): un <a download> no manda cabeceras, y `/descargar` la necesita para
+// los adjuntos «solo admin» y, desde el 29-dic, para el material para adultos.
+function testigoDescarga() {
+  return TOKEN ? '&token=' + encodeURIComponent(TOKEN) : '';
+}
+
 function materialSeccionHTML(d) {
   const id = d._id;
   const admin = ROL === 'admin';
@@ -8164,13 +8171,13 @@ const _estrellasFicha = (n) => (n > 0 ? '★'.repeat(n) + '☆'.repeat(5 - n) : 
 
 // HTML de la SECCIÓN plegable (admin-only). Carga perezosa al abrir (attachFichasLectura).
 function fichasLecturaSeccionHTML() {
-  return '<details class="card foldcard admin-only" id="flDet" style="margin-top:14px"><summary>📖 Fichas de lectura</summary>'
+  return '<details class="card foldcard" id="flDet" style="margin-top:14px"><summary>📖 Fichas de lectura</summary>'
     + '<div id="flBody" class="muted" style="margin-top:10px">Abre para ver tus fichas de lectura…</div></details>';
 }
 // Engancha la sección: carga perezosa la primera vez que se despliega.
 function attachFichasLectura(ambito, ref) {
   const det = $('#flDet');
-  if (!det || ROL !== 'admin') return;
+  if (!det || !ROL) return;
   det.addEventListener('toggle', () => {
     if (det.open && !det._cargada) { det._cargada = true; cargarFichasLectura(ambito, ref); }
   });
@@ -8197,7 +8204,9 @@ function pintarFichasLectura(el, fichas, ambito, ref) {
     const lector = f.lector ? '👤 ' + esc(f.lector) : '';
     const fi = _fechaCorta(f.fecha_inicio), ff = _fechaCorta(f.fecha_fin);
     const rango = fi || ff ? '📅 ' + [fi, ff].filter(Boolean).join(' → ') : '';
-    const meta = [est, lector, rango, val ? '<span title="Valoración">' + val + '</span>' : ''].filter(Boolean).join(' · ');
+    // El administrador ve también las de los invitados: se marca de quién es la que no es suya.
+    const ajena = !f.mia && f.creada_por ? '<span title="Ficha de otra cuenta">✍️ ' + esc(f.creada_por) + '</span>' : '';
+    const meta = [est, lector, rango, val ? '<span title="Valoración">' + val + '</span>' : '', ajena].filter(Boolean).join(' · ');
     const notas = f.notas_html ? '<div class="fl-notas" style="margin-top:8px;font-size:14px">' + f.notas_html + '</div>' : '';
     return '<div class="card" data-flid="' + f._id + '" style="padding:12px;margin-bottom:10px">'
       + '<div class="row" style="align-items:flex-start;gap:8px">'
@@ -8636,7 +8645,7 @@ function previewArchivoBase(r) {
   // SOFTWARE (paquete verbatim en bloque): no hay un fichero único → EXPLORADOR de ficheros de SOLO LECTURA.
   const esSoftware = r.tipo_recurso === 'software' || (r.doc && r.doc.tipo_recurso === 'software') || r.naturaleza === 'software';
   if (esSoftware && id) {
-    const zip = `<a class="btn" href="/api/descargar/${esc(id)}?que=todo" download title="Descargar todo el paquete en un ZIP">⬇ Paquete (ZIP)${sufZip(tz.total)}</a>`;
+    const zip = `<a class="btn" href="/api/descargar/${esc(id)}?que=todo${esc(testigoDescarga())}" download title="Descargar todo el paquete en un ZIP">⬇ Paquete (ZIP)${sufZip(tz.total)}</a>`;
     return (
       audio +
       `<div class="fileprev"><h3 style="margin:16px 0 8px;color:var(--mut);font-size:13px">💿 Paquete de software</h3>
@@ -8653,7 +8662,7 @@ function previewArchivoBase(r) {
   // Solo "Descargar": PDF y EPUB se LEEN EMBEBIDOS aquí (visores propios). Ya no se ofrece "Abrir en
   // pestaña" (en PC, según la config del navegador, descargaba el PDF en vez de previsualizarlo).
   // «Carpeta (ZIP)» descarga TODA la carpeta ruta_base (el fichero + portadas + extras) en streaming.
-  const zip = id ? `<a class="btn" href="/api/descargar/${esc(id)}?que=todo" download title="Descargar toda la carpeta en un ZIP">⬇ Carpeta (ZIP)${sufZip(tz.total)}</a>` : '';
+  const zip = id ? `<a class="btn" href="/api/descargar/${esc(id)}?que=todo${esc(testigoDescarga())}" download title="Descargar toda la carpeta en un ZIP">⬇ Carpeta (ZIP)${sufZip(tz.total)}</a>` : '';
   // La descarga va por la API (?que=archivo: fichero crudo, registrado); `url` (/recursos) se reserva para los
   // visores embebidos. &token= porque el <a download> no manda el Bearer.
   const urlDescarga = id ? '/api/descargar/' + encodeURIComponent(id) + '?que=archivo' + (TOKEN ? '&token=' + encodeURIComponent(TOKEN) : '') : url;

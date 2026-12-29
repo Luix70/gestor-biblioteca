@@ -19,6 +19,7 @@ import { indexarDoc } from './indice-busqueda.js';
 import { clavesDeAutor } from './resolver-persona.js';
 import { recuentosListos, recontarSinFallar, asegurarIndicesRecuentos, COLACION_LISTAS } from './recuentos-entidades.js';
 import { conCondiciones } from './filtro-nsfw.js';
+import { sinLibrosVisibles } from './recuentos-ocultos.js';
 
 const oid = (id) => (ObjectId.isValid(id) ? new ObjectId(id) : null);
 
@@ -77,7 +78,9 @@ function condicionCampo(campo, valor) {
  * SIN búsqueda ni rol muestra los autores QUE TIENEN LIBROS (los miles del volcado sin libros son ruido;
  * aparecen al buscarlos por nombre). foto/bio se aplican siempre.
  */
-export async function listarAutores(db, { q = '', limite = 60, foto = '', bio = '', orden = 'libros', rol = '', minLibros = 0, sinLibros = false, pagina = 1, soloIds = false } = {}) {
+// `ocultos` (utils/recuentos-ocultos.js · personas): para un invitado, los libros que no puede ver de cada persona; se
+// descuentan del recuento y no sale quien se queda sin ninguno (29-dic). null/vacío = el admin, sin descuento.
+export async function listarAutores(db, { q = '', limite = 60, foto = '', bio = '', orden = 'libros', rol = '', minLibros = 0, sinLibros = false, pagina = 1, soloIds = false, ocultos = null } = {}) {
     const porPagina = Math.min(200, Math.max(1, Number(limite) || 60)); // autores por página
     const pag = Math.max(1, Number(pagina) || 1);
     const MAX_ESCANEO = 5000; // tope de autores a puntuar (para el recuento y la paginación)
@@ -92,7 +95,7 @@ export async function listarAutores(db, { q = '', limite = 60, foto = '', bio = 
     // find indexado + paginación, sobre TODOS los autores (antes solo se ordenaban los 5.000 primeros). Los roles
     // de COLABORACIÓN (traductor…) siguen con la agregación: son pocos libros y no tienen campo propio.
     if (!rolContrib && (await recuentosListos(db))) {
-        return listarAutoresGuardado(db, { rx, and, orden, campo: rol === 'autor' ? 'n_como_autor' : 'n_libros', min, sinLibros, consulta, pag, porPagina, soloIds });
+        return listarAutoresGuardado(db, { rx, and, orden, campo: rol === 'autor' ? 'n_como_autor' : 'n_libros', min, sinLibros, consulta, pag, porPagina, soloIds, ocultos });
     }
 
     // Recuento base (como autor, o en el rol pedido). Es también el conjunto de candidatos por defecto.
@@ -142,10 +145,17 @@ const MAX_IDS_TODOS = 5000;
  * La lista de autores leyendo el recuento GUARDADO (`n_libros` = interviene, `n_como_autor` = autor principal; sin
  * campo = 0 libros). Misma forma de respuesta que el cálculo de antes; `capado` solo cuando «☑ Todos» pasa del tope.
  */
-async function listarAutoresGuardado(db, { rx, and, orden, campo, min, sinLibros, consulta, pag, porPagina, soloIds }) {
+async function listarAutoresGuardado(db, { rx, and, orden, campo, min, sinLibros, consulta, pag, porPagina, soloIds, ocultos = null }) {
     await asegurarIndicesRecuentos(db);
     const filtro = {};
     const condiciones = [...and];
+    // Invitado: fuera quien solo tiene libros que no puede ver (sus recuentos guardados se comparan con lo oculto).
+    if (ocultos?.size && !sinLibros) {
+        const conOcultos = await db.collection('autores')
+            .find({ _id: { $in: [...ocultos.keys()].filter(ObjectId.isValid).map((id) => new ObjectId(id)) } }, { projection: { [campo]: 1 } }).toArray();
+        const fuera = sinLibrosVisibles(conOcultos, ocultos, campo);
+        if (fuera.length) condiciones.push({ _id: { $nin: fuera } });
+    }
     if (sinLibros) condiciones.push({ [campo]: { $exists: false } });          // SOLO los que no tienen libros
     else if (min > 0) condiciones.push({ [campo]: { $gte: min } });            // filtro «≥ N obras»
     else if (!consulta) condiciones.push({ [campo]: { $gt: 0 } });             // sin búsqueda: los que tienen libros
@@ -157,7 +167,9 @@ async function listarAutoresGuardado(db, { rx, and, orden, campo, min, sinLibros
     const total = await col.countDocuments(filtro, { collation: COLACION_LISTAS });
     const aSalida = (a) => {
         const { n_libros, n_como_autor, ...resto } = a;
-        return { ...resto, _id: String(a._id), n_libros: (campo === 'n_como_autor' ? n_como_autor : n_libros) || 0 };
+        const guardado = (campo === 'n_como_autor' ? n_como_autor : n_libros) || 0;
+        const oculto = ocultos?.get(String(a._id))?.[campo] || 0;
+        return { ...resto, _id: String(a._id), n_libros: Math.max(0, guardado - oculto) };
     };
     if (soloIds) {
         const docs = await col.find(filtro, { projection: { nombre: 1, [campo]: 1 }, collation: COLACION_LISTAS })

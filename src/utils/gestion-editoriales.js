@@ -21,6 +21,7 @@ import { decodificarImagen } from './imagen-base64.js';
 import { recuentosListos, recontarSinFallar, asegurarIndicesRecuentos, COLACION_LISTAS } from './recuentos-entidades.js';
 import { actualizarClaves } from './resolver-editorial.js';
 import { conCondiciones } from './filtro-nsfw.js';
+import { sinLibrosVisibles } from './recuentos-ocultos.js';
 
 const oid = (id) => (ObjectId.isValid(id) ? new ObjectId(id) : null);
 
@@ -63,7 +64,9 @@ async function recuentoPorEditorial(db) {
  * buscarlas por nombre). Devuelve { editoriales, total, pagina, porPagina, capado } (misma forma que Autores):
  * se escanea hasta MAX_ESCANEO, se puntúa/ordena TODO el conjunto y se pagina en memoria devolviendo el total.
  */
-export async function listarEditoriales(db, { q = '', limite = 60, orden = 'libros', pagina = 1 } = {}) {
+// `ocultos` (utils/recuentos-ocultos.js · editoriales): para un invitado, los libros de cada editorial que no puede ver;
+// se descuentan y no sale la que se queda sin ninguno (29-dic). null/vacío = el admin.
+export async function listarEditoriales(db, { q = '', limite = 60, orden = 'libros', pagina = 1, ocultos = null } = {}) {
     const porPagina = Math.min(200, Math.max(1, Number(limite) || 60));
     const pag = Math.max(1, Number(pagina) || 1);
     const MAX_ESCANEO = 5000; // tope de editoriales a puntuar (para el recuento y la paginación)
@@ -79,12 +82,17 @@ export async function listarEditoriales(db, { q = '', limite = 60, orden = 'libr
         if (!consulta) filtro.n_libros = { $gt: 0 };           // sin búsqueda: solo las que tienen libros
         if (rx) filtro.$or = [{ nombre: rx }, { nombres_alternativos: rx }];
         const col = db.collection('editoriales');
+        if (ocultos?.size) {
+            const conOcultos = await col.find({ _id: { $in: [...ocultos.keys()].filter(ObjectId.isValid).map((id) => new ObjectId(id)) } }, { projection: { n_libros: 1 } }).toArray();
+            const fuera = sinLibrosVisibles(conOcultos, ocultos);
+            if (fuera.length) filtro._id = { $nin: fuera };
+        }
         const total = await col.countDocuments(filtro, { collation: COLACION_LISTAS });
         const docs = await col.find(filtro, { projection: { ...PROY_EDITORIAL_LISTA, n_libros: 1 }, collation: COLACION_LISTAS })
             .sort(orden === 'nombre' ? { nombre: 1 } : { n_libros: -1, nombre: 1 })
             .skip((pag - 1) * porPagina).limit(porPagina).toArray();
         return {
-            editoriales: docs.map((e) => ({ ...e, _id: String(e._id), n_libros: e.n_libros || 0 })),
+            editoriales: docs.map((e) => ({ ...e, _id: String(e._id), n_libros: Math.max(0, (e.n_libros || 0) - (ocultos?.get(String(e._id)) || 0)) })),
             total, pagina: pag, porPagina, capado: false,
         };
     }

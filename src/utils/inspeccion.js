@@ -2,6 +2,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { conectarDB } from '../database.js';
+import { conCondiciones } from './filtro-nsfw.js';
 import { reciclar, reciclarCarpeta } from './papelera.js';
 import { retirarCarpeta } from './borrado-seguro.js';
 import { destinoLibre } from './mover-arbol.js';
@@ -464,11 +465,12 @@ export async function reingestarSeleccion(ids) {
 }
 
 // ── Ingesta por día (para la gráfica del panel) ──────────────────────────────
-export async function ingestaPorDia(dias = 30) {
+// `condiciones` (utils/filtro-nsfw.js): las que dejan fuera lo oculto a un invitado; null = todo (admin).
+export async function ingestaPorDia(dias = 30, { condiciones = null } = {}) {
     const db = await conectarDB();
     const desde = new Date(Date.now() - dias * 86400000);
     const agg = await db.collection('biblioteca').aggregate([
-        { $match: { fecha_ingreso: { $gte: desde } } },
+        { $match: conCondiciones({ fecha_ingreso: { $gte: desde } }, condiciones) },
         { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$fecha_ingreso' } }, n: { $sum: 1 } } },
         { $sort: { _id: 1 } },
     ]).toArray();

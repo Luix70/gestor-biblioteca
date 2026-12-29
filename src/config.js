@@ -191,6 +191,15 @@ export const AJUSTES = {
     // Nº de páginas DjVu ya rasterizadas que se guardan en caché (memoria): re-ver o re-seleccionar una
     // página es instantáneo y no vuelve a gastar el Atom. Una página a 72 dpi ~30 KB, a 150 ~300 KB.
     DJVU_CACHE_PAGINAS: 300,
+
+    // --- Fichas de lectura (cada cuenta las suyas; el administrador ve todas) ---
+    // Topes para los INVITADOS (el administrador solo tiene el tope general del texto): que una cuenta de invitado
+    // no pueda llenar la base (Atlas gratuito = 512 MB) ni el disco del NAS con sus notas.
+    FICHAS_LECTURA_MAX_INVITADO: 200,          // fichas por cuenta de invitado
+    FICHAS_LECTURA_NOTAS_KB: 200,              // tamaño máximo del texto rico (notas_html, ya saneado), cualquiera
+    FICHAS_LECTURA_NOTAS_KB_INVITADO: 50,      // …y para un invitado
+    FICHAS_LECTURA_IMAGEN_MB_INVITADO: 2,      // tamaño de cada imagen que sube un invitado (admin: 8 MB)
+    FICHAS_LECTURA_IMAGENES_INVITADO: 20,      // imágenes por ficha de un invitado
 };
 
 // Siembra process.env con los valores de AJUSTES que .env NO haya definido (env > config).

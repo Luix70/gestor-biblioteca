@@ -1,11 +1,17 @@
 /**
- * FICHAS DE LECTURA — registros de lectura PRIVADOS del administrador, enlazados a un documento, una obra o
+ * FICHAS DE LECTURA — registros de lectura PERSONALES, enlazados a un documento, una obra o
  * una colección. Una misma entidad puede tener VARIAS (relecturas, varios lectores). Viven en su propia
  * colección `fichas_lectura` (no en `biblioteca`) para no ensuciar el pipeline ni el $jsonSchema: son datos
  * del propietario, no de catalogación.
  *
  * Identidad del enlace: (`ambito`, `ref`) — `ambito` ∈ {documento, obra, coleccion}, `ref` = _id de la
  * entidad en su colección. Índice `idx_ambito_ref` (scripts/setup-mongo.js).
+ *
+ * DUEÑO (29-dic, petición de BiblioLud): cada ficha guarda en `creada_por` la cuenta que la creó, tomada SIEMPRE
+ * de la sesión (nunca del cuerpo de la petición) e inmutable al editar. El administrador ve y toca todas; un
+ * invitado solo las suyas (filtradas en la propia consulta a Mongo). Las respuestas añaden `mia` (booleano):
+ * ¿la ficha es de quien pregunta? Las fichas anteriores a este campo se asignan a la cuenta del administrador
+ * con `scripts/asignar-fichas-lectura.js`.
  *
  * El texto rico (`notas_html`) se SANEA siempre al guardar (defensa en profundidad; ver utils/sanear-html.js):
  * se almacena y se re-inyecta en la página, así que un `<script>` guardado sería un XSS persistente.
@@ -53,17 +59,45 @@ export async function entidadExiste(db, ambito, ref) {
     return !!e;
 }
 
-/** Fichas de una entidad, más nuevas primero (por fecha de actualización). */
-export async function listarFichas(db, ambito, ref) {
+// Filtro de DUEÑO: sin `creadaPor` (administrador) no restringe nada; con él, solo las fichas de esa cuenta.
+function filtroDueno(creadaPor) {
+    return creadaPor ? { creada_por: creadaPor } : {};
+}
+
+/** Añade `mia` (¿la ficha es de `usuario`?) sin tocar el resto de campos de la respuesta. */
+export function conMia(ficha, usuario) {
+    if (!ficha) return ficha;
+    return { ...ficha, mia: !!usuario && ficha.creada_por === usuario };
+}
+
+/** Una ficha por _id (o null). */
+export async function obtenerFicha(db, id) {
+    if (!ObjectId.isValid(id)) return null;
+    return db.collection('fichas_lectura').findOne({ _id: new ObjectId(id) });
+}
+
+/** Cuántas fichas tiene una cuenta (para el tope de los invitados). */
+export async function contarFichasDe(db, creadaPor) {
+    return db.collection('fichas_lectura').countDocuments({ creada_por: creadaPor });
+}
+
+/**
+ * Fichas de una entidad, más nuevas primero (por fecha de actualización). `opciones.creadaPor` = solo las de esa
+ * cuenta (lo que ve un invitado); sin él, todas (administrador).
+ */
+export async function listarFichas(db, ambito, ref, { creadaPor = null } = {}) {
     if (!COL_POR_AMBITO[ambito] || !ObjectId.isValid(ref)) return [];
     return db.collection('fichas_lectura')
-        .find({ ambito, ref: new ObjectId(ref) })
+        .find({ ambito, ref: new ObjectId(ref), ...filtroDueno(creadaPor) })
         .sort({ fecha_actualizacion: -1 })
         .toArray();
 }
 
-/** Crea una ficha (borrador) enlazada a una entidad ya validada. Devuelve el doc insertado. */
-export async function crearFicha(db, { ambito, ref, ...resto }) {
+/**
+ * Crea una ficha (borrador) enlazada a una entidad ya validada. Devuelve el doc insertado. `opciones.creadaPor` =
+ * la cuenta de la SESIÓN; un `creada_por` que viniera en el cuerpo se ignora (`camposFicha` no lo admite).
+ */
+export async function crearFicha(db, { ambito, ref, ...resto }, { creadaPor = null } = {}) {
     const { set } = camposFicha(resto);
     const ahora = new Date();
     const ficha = {
@@ -76,6 +110,7 @@ export async function crearFicha(db, { ambito, ref, ...resto }) {
         notas_html: set.notas_html || '',
         ...(set.fecha_inicio ? { fecha_inicio: set.fecha_inicio } : {}),
         ...(set.fecha_fin ? { fecha_fin: set.fecha_fin } : {}),
+        ...(creadaPor ? { creada_por: creadaPor } : {}),
         fecha_creacion: ahora,
         fecha_actualizacion: ahora,
     };
@@ -83,23 +118,27 @@ export async function crearFicha(db, { ambito, ref, ...resto }) {
     return { ...ficha, _id: r.insertedId };
 }
 
-/** Actualiza los campos presentes de una ficha. Devuelve la ficha resultante o null si no existe. */
-export async function actualizarFicha(db, id, body) {
+/**
+ * Actualiza los campos presentes de una ficha. Devuelve la ficha resultante o null si no existe (o, con
+ * `opciones.creadaPor`, si no es de esa cuenta: el filtro va en la propia escritura, sin ventana entre comprobar
+ * y escribir). `creada_por` NUNCA se cambia: `camposFicha` no lo admite.
+ */
+export async function actualizarFicha(db, id, body, { creadaPor = null } = {}) {
     if (!ObjectId.isValid(id)) return null;
     const { set, unset } = camposFicha(body);
     set.fecha_actualizacion = new Date();
     const upd = { $set: set };
     if (Object.keys(unset).length) upd.$unset = unset;
     const r = await db.collection('fichas_lectura').findOneAndUpdate(
-        { _id: new ObjectId(id) }, upd, { returnDocument: 'after' });
+        { _id: new ObjectId(id), ...filtroDueno(creadaPor) }, upd, { returnDocument: 'after' });
     // Driver v6 devuelve el DOCUMENTO directamente (o null); v4/5 lo envolvían en {value}. `r?.value ?? r`
     // cubre ambos SIN petar cuando no se encuentra (r === null → devuelve null).
     return r?.value ?? r ?? null;
 }
 
-/** Borra una ficha. Devuelve la ficha borrada (para reciclar sus imágenes) o null. */
-export async function borrarFicha(db, id) {
+/** Borra una ficha (con `opciones.creadaPor`, solo si es de esa cuenta). Devuelve la borrada (para reciclar sus imágenes) o null. */
+export async function borrarFicha(db, id, { creadaPor = null } = {}) {
     if (!ObjectId.isValid(id)) return null;
-    const r = await db.collection('fichas_lectura').findOneAndDelete({ _id: new ObjectId(id) });
+    const r = await db.collection('fichas_lectura').findOneAndDelete({ _id: new ObjectId(id), ...filtroDueno(creadaPor) });
     return r?.value ?? r ?? null; // v6 → documento (o null); v4/5 → {value}
 }

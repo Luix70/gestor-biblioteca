@@ -193,6 +193,17 @@ async function rellenarHuecosPorContexto(doc, ruta, contexto = {}) {
     return rellenos;
 }
 
+/**
+ * Un duplicado EXACTO (mismo hash que una ficha cuya copia está en el árbol) a la Papelera. Antes se borraba con
+ * fs.rm: era el único borrado de un fichero que se permitía. Si la Papelera no lo acepta (inaccesible), se borra
+ * como antes —es idéntico a uno archivado— para no dejarlo en el Inbox, donde se volvería a procesar sin fin.
+ */
+async function apartarDuplicadoExacto(rutas, idExistente) {
+    const reciclada = await reciclar(rutas, `duplicado-exacto-${idExistente}`).catch(() => null);
+    if (reciclada) return;
+    for (const r of rutas) { await fs.chmod(r, 0o666).catch(() => {}); await fs.rm(r, { force: true }).catch(() => {}); }
+}
+
 async function atajoPorHash(rutas, contexto = {}) {
     if (!rutas || rutas.length !== 1) return null;
     try { const ov = await leerOverride(rutas[0]); if (ov?.forzar_nuevo) return null; } catch { /* sin override */ }
@@ -228,10 +239,12 @@ async function atajoPorHash(rutas, contexto = {}) {
     const carpeta = carpetaDeDoc(doc);
     const original = carpeta ? await archivoOriginal(carpeta) : null;
     if (original) {
-        // Duplicado EXACTO ya archivado y referenciado → borrar el entrante SIN reprocesar (ahorra API/IA).
-        for (const r of rutas) { await fs.chmod(r, 0o666).catch(() => {}); await fs.rm(r, { force: true }).catch(() => {}); }
-        console.log(`  🗑️  [Atajo hash] «${path.basename(rutas[0])}» ya archivado como ${doc._id} → borrado sin reprocesar${sufijo}.`);
-        return { ...comun, operacion: 'duplicado_exacto', accion: 'borrado' };
+        // Duplicado EXACTO ya archivado y referenciado → el entrante a la Papelera SIN reprocesar (ahorra API/IA).
+        // Papelera y no borrado (29-dic, informe de BiblioLud): es idéntico, pero así un error de detección no
+        // cuesta un fichero.
+        await apartarDuplicadoExacto(rutas, doc._id);
+        console.log(`  ♻️  [Atajo hash] «${path.basename(rutas[0])}» ya archivado como ${doc._id} → a la Papelera sin reprocesar${sufijo}.`);
+        return { ...comun, operacion: 'duplicado_exacto', accion: 'reciclado' };
     }
     // El doc existe pero su FICHERO falta → restaurar con el entrante (mismo contenido) en su carpeta.
     if (carpeta && doc.nombre_archivo) {
@@ -662,14 +675,14 @@ async function ingestarRecursoInterno({ rutas, contexto = {} }) {
             documento: { ...resultado },
         };
         if (identico) {
-            // REGLA DE SEGURIDAD (usuario): el ÚNICO fs.rm de un fichero permitido es un duplicado por hash con
-            // su copia ARCHIVADA PRESENTE FÍSICAMENTE en la ruta. `hashExistente` pudo salir de la BD aunque el
-            // fichero falte, así que se comprueba el disco AQUÍ, antes de borrar el único ejemplar.
+            // REGLA DE SEGURIDAD (usuario): un duplicado por hash solo se aparta si su copia ARCHIVADA está
+            // PRESENTE FÍSICAMENTE en la ruta. `hashExistente` pudo salir de la BD aunque el fichero falte, así que
+            // se comprueba el disco AQUÍ. Y se aparta a la Papelera, no se borra (29-dic).
             const original = await archivoOriginal(carpetaDeDoc(resultado), resultado.nombre_archivo).catch(() => null);
             if (original) {
-                for (const r of rutas) { await fs.chmod(r, 0o666).catch(() => {}); await fs.rm(r, { force: true }).catch(() => {}); }
-                console.log(`  🗑️  Duplicado EXACTO (hash) de ${idExist}, copia archivada PRESENTE: «${path.basename(rutas[0])}» → borrado.`);
-                return { ...comun, operacion: 'duplicado_exacto', accion: 'borrado' };
+                await apartarDuplicadoExacto(rutas, idExist);
+                console.log(`  ♻️  Duplicado EXACTO (hash) de ${idExist}, copia archivada PRESENTE: «${path.basename(rutas[0])}» → a la Papelera.`);
+                return { ...comun, operacion: 'duplicado_exacto', accion: 'reciclado' };
             }
             // La copia archivada FALTA → el entrante (mismo contenido) la RESTAURA en la carpeta del doc; NUNCA
             // se borra a ciegas dejando cero ejemplares.

@@ -405,6 +405,39 @@ de ficheros clasificado por CDU.
         tienes») y la lista de VERSIONES de una ficha (oculta = «documento no encontrado», como la ficha). La forma
         de las respuestas no cambia. Probado contra la base real con escrituras bloqueadas: un autor 59→41 libros
         para el invitado, una editorial 261→150, una obra 7→6 tomos presentes.
+      · INFORME DE BIBLIOLUD «DEFECTOS-SERVIDOR-ANTIGUO» (29-dic; cada punto comprobado en el código antes de
+        tocarlo; la forma de las respuestas que ya funcionaban no cambia salvo lo listado al final):
+        ACCIONES PELIGROSAS — «Cancelar» un alta (POST /documentos/:id/descartar) toma el TURNO PESADO (espera
+        hasta 2 min, si no 409 «el servidor está catalogando»), relee la ficha y se NIEGA (409, «usa Eliminar
+        con contraseña») si ya no es solo el alta: tiene versiones fusionadas, varios textos o fichas retiradas
+        que redirigen a ella (`motivoParaNoDescartar`).
+        SUBIDAS (POST /api/ingestar) — los nombres con tildes llegan bien (multer `defParamCharset:'utf8'`: antes
+        «GaldÃ³s»; 12 fichas viejas lo arrastran); un nombre de solo cifras se conserva si es un ISBN válido; el
+        duplicado EXACTO va a la Papelera (`servicio-ingesta·apartarDuplicadoExacto`, `accion:'reciclado'`; antes
+        se borraba); un duplicado responde ok:false + destino 'cuarentena' + categoria 'duplicados'; dañado/DRM
+        van a su categoría (ilegibles/drm, campo `categoria`); cada unidad toma el turno pesado (la subida ya no
+        compite con el vigilante); una unidad que supera el tiempo de espera NO se manda a Cuarentena mientras
+        sigue en marcha: responde destino 'en_curso' y, cuando acaba, se registra y, si falla, se aparta.
+        PRIVACIDAD (invitados) — SELECCIONES solo admin (/selecciones, /documentos/:id/selecciones, ?seleccion=
+        del catálogo ignorado; menú oculto); los atajos de defectos del catálogo (`filtro=`) solo admin; tarjetas
+        y fichas sin `leido`/`like`/UID NFC (`ocultarMarcasPersonales`; las tarjetas llevan ahora `ubicacion`);
+        /estadisticas por público (NSFW filtrado; defectos y anomalías a cero para el invitado; caché 5 min,
+        ESTADISTICAS_CACHE_S); /ingesta (por día), /ubicaciones/gestion (sin UID NFC), /autores, /editoriales y
+        /colecciones descuentan lo oculto (`utils/recuentos-ocultos.js·ocultosPorEntidad`, caché 10 min); el
+        explorador /documentos/:id/archivos oculta las carpetas de miembros ocultos y los sidecars registro.*;
+        /descargar/:id de un doc oculto → 404, salvo admin, invitado con permiso NSFW o enlace compartido que lo
+        cubra (`?s=`, que las vistas compartidas añaden a sus enlaces de descarga).
+        RENDIMIENTO — /cdu/descripciones calcula «tiene libros» con un conjunto de prefijos cacheado 10 min
+        (MATERIAS_CACHE_MIN); /catalogo?soloTotal=1 da solo el total (docs: []); `dia`/`desde`/`hasta` del
+        catálogo son días UTC.
+        DESCARTADO (no se confirmó o es así a propósito): espacios en las ubicaciones (0 casos); `urlArchivo`
+        sin codificar (cada cliente codifica por segmento; codificarlo aquí lo haría dos veces); /recursos sin
+        sesión (pendiente de decisión: cookie o URL firmada).
+        LO QUE CAMBIA PARA UN CLIENTE: duplicado ok:false (+destino/categoria/error, el resto igual); destino nuevo
+        'en_curso'; campo `categoria`; `accion:'reciclado'` en vez de 'borrado'; 409 en descartar; invitado: sin
+        leido/like/nfc.uid, `ubicacion` en tarjetas, selecciones 403, estadísticas de defectos a cero, nfc null en
+        ubicaciones, registro.* fuera de /archivos, recuentos sin lo oculto; días UTC; `&s=` en descarga_url de lo
+        compartido; parámetro soloTotal; fichas de lectura con `creada_por` y `mia`.
       · El acceso genérico «guest» está DESACTIVADO: cada invitado tiene
       su credencial CON NOMBRE (para atribuirle el registro). El admin del .env se
       conserva como SALVAVIDAS anti-bloqueo (login sigue: BD primero, luego .env). El
@@ -3577,13 +3610,27 @@ de ficheros clasificado por CDU.
       la UBICACION fisica y el inventario `adjuntos[]` con los nombres de los "solo admin" -> iba dentro del
       ZIP de ?que=todo. Ahora NINGUN no-admin recibe los sidecars (registro.json / .marc.xml), ni a traves de
       un enlace compartido ni como invitado. Las fichas de lectura no se consultan en la ruta publica y sus
-      imagenes viven fuera de la carpeta del documento.
+      imagenes viven fuera de la carpeta del documento. Las SELECCIONES son solo del administrador (29-dic):
+      /selecciones, /documentos/:id/selecciones y ?seleccion= del catalogo, para un invitado, 403 / ignorado.
 
-  ── FICHAS DE LECTURA (biblioteca personal; ficha → «📖 Fichas de lectura», SOLO ADMIN) ──────────
-    Convierte el catálogo en una biblioteca PERSONAL: el administrador lleva un registro de sus lecturas con
-    texto RICO (formato, títulos, imágenes) y campos típicos de una ficha de lectura. Son PRIVADAS del admin
-    (un invitado no las ve ni por API): la sección solo se pinta con ROL=admin y todos los endpoints exigen
-    admin (además del guardián global `autenticar`, que ya bloquea POST a no-admins).
+  ── FICHAS DE LECTURA (biblioteca personal; ficha → «📖 Fichas de lectura», CADA CUENTA LAS SUYAS) ──
+    Convierte el catálogo en una biblioteca PERSONAL: cada cuenta lleva un registro de sus lecturas con
+    texto RICO (formato, títulos, imágenes) y campos típicos de una ficha de lectura.
+    · DUEÑO (29-dic, petición de BiblioLud): cada ficha guarda en `creada_por` la cuenta que la creó, tomada
+      de la SESIÓN (nunca del formulario) e inmutable al editar. El ADMINISTRADOR ve y toca todas (las de otra
+      cuenta llevan «✍️ <cuenta>»); un INVITADO ve, crea, edita y borra solo las suyas (filtradas en la propia
+      consulta a Mongo; una ajena → 403). Las respuestas llevan además `mia` (¿es de quien pregunta?).
+      La puerta general de escrituras (auth.js·autenticar) deja pasar a un invitado SOLO estas rutas exactas
+      (`ESCRITURAS_INVITADO`): POST /fichas-lectura, /fichas-lectura/<id>, …/<id>/borrar, …/<id>/imagen.
+      Un invitado sin permiso NSFW no lee ni crea fichas sobre lo que no puede ver (documento, obra o
+      colección ocultos → 404) y nunca sobre una SELECCIÓN (son del admin → 403).
+      Topes del invitado (config.js): FICHAS_LECTURA_MAX_INVITADO 200 fichas por cuenta, notas de hasta
+      FICHAS_LECTURA_NOTAS_KB_INVITADO 50 KB (cualquiera: FICHAS_LECTURA_NOTAS_KB 200 KB; más → 413), imágenes
+      de FICHAS_LECTURA_IMAGEN_MB_INVITADO 2 MB (admin 8 MB; rechazada antes de escribirse en disco) y
+      FICHAS_LECTURA_IMAGENES_INVITADO 20 por ficha. Las imágenes se sirven por /recursos SIN sesión: su nombre
+      lleva una parte aleatoria (img-<hora>-<16 hex>.ext) para que no se pueda adivinar la URL de otra.
+      Las fichas anteriores (sin dueño) se asignan al admin con scripts/asignar-fichas-lectura.js (seco por
+      defecto; --ejecutar; --cuenta <nombre>, por defecto PANEL_ADMIN_USER o «Luis»).
     · MODELO: colección Mongo PROPIA `fichas_lectura` (NO en `biblioteca` — son datos del propietario, no del
       pipeline, así no ensucian el $jsonSchema). Cada ficha ENLAZA a una entidad por (`ambito`, `ref`):
       ambito ∈ {documento, obra, coleccion}, ref = _id en su colección (biblioteca/obras/colecciones). Una

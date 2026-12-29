@@ -13,12 +13,15 @@ import { empezarSubida, catalogando, unidadHecha, terminarSubida } from './utils
 import fs from 'fs/promises';
 import { readFileSync } from 'node:fs';
 import fsSync from 'node:fs';
+import crypto from 'node:crypto';
 import { execSync } from 'node:child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { ingestarRecurso } from './servicio-ingesta.js';
 import { agrupar } from './utils/agrupador.js';
-import { enviarACuarentena, enviarAReintentos } from './gestor-fallos.js';
+import { enviarACuarentena, enviarAReintentos, enviarAIlegibles, enviarADrm, categoriaCuarentena } from './gestor-fallos.js';
+import { tomarTurno } from './utils/turno-pesado.js';
+import { validarISBN } from './utils/identificadores.js';
 import { esFalloDeConexionMongo } from './database.js';
 import { reciclar } from './utils/papelera.js';
 import { iniciarPreproceso } from './preproceso.js';
@@ -69,8 +72,11 @@ const nombreSubida = (original) => {
     const base = colapsarExtDup(String(original || 'archivo').replace(/^.*[\\/]/, '')); // sin ruta
     const ext = (base.match(/\.[a-z0-9]{2,6}$/i) || [''])[0];
     const cuerpo = base.slice(0, base.length - ext.length);
-    // Basura numérica larga (nombres de cámara) o nombre desmesurado → recorte breve; si no, se respeta.
-    const limpio = (/^\d{9,}$/.test(cuerpo) ? '' : cuerpo).slice(0, 80) || 'archivo';
+    // Basura numérica larga (nombres de cámara, marcas de tiempo) o nombre desmesurado → recorte breve; si no, se
+    // respeta. Pero un nombre de solo cifras que ES un ISBN válido («9788437604947.pdf») se conserva: es el mejor
+    // identificador que trae el fichero, y antes se cambiaba por «archivo.pdf» (informe de BiblioLud, 29-dic).
+    const soloCifras = /^\d{9,}$/.test(cuerpo) && !validarISBN(cuerpo);
+    const limpio = (soloCifras ? '' : cuerpo).slice(0, 80) || 'archivo';
     return `${limpio}${ext}`;
 };
 // Cada subida va a SU PROPIA subcarpeta temporal y el fichero conserva SU NOMBRE. Antes se le anteponía la hora en
@@ -78,6 +84,9 @@ const nombreSubida = (original) => {
 // catálogo: al nombre del fichero, a algún título y, peor, al ISBN — sus 10 primeras cifras («1791441939») pasaban el
 // dígito de control de un ISBN-10 y dos libros subidos en el mismo segundo recibían el mismo «ISBN» (8-oct).
 const upload = multer({
+    // El navegador manda el nombre del fichero en UTF-8 y multer lo lee como Latin-1 si no se le dice: «Galdós»
+    // llegaba como «GaldÃ³s» al nombre del fichero, al título deducido de él y a la carpeta (29-dic).
+    defParamCharset: 'utf8',
     storage: multer.diskStorage({
         destination: (req, file, cb) => {
             if (!req._dirSubida) {
@@ -231,18 +240,43 @@ function ubicacionDe(body) {
     return undefined;
 }
 
-// Cota de tiempo por recurso ingerido (env > config). Si el pipeline se atasca con un fichero enorme,
-// la carrera la gana el timeout → el `catch` lo manda a Cuarentena con aviso (nunca un cuelgue silencioso).
-// El pipeline subyacente (poppler) tiene sus propios timeouts, así que la promesa perdedora termina sola;
-// le colgamos un `.catch` para que no genere un rechazo sin gestionar.
+// Cota de tiempo de ESPERA por recurso ingerido (env > config). Pasado ese tiempo la petición deja de esperar a esa
+// unidad y responde que sigue en curso, pero la catalogación NO se corta ni se da por fallida: antes se mandaba el
+// fichero a Cuarentena mientras la ingesta seguía en segundo plano, y podía acabar catalogado Y en Cuarentena
+// (informe de BiblioLud, 29-dic). Ahora acaba en un solo sitio: el catálogo, o —si falla— Cuarentena/Reintentos,
+// decidido cuando termina de verdad. (Una ingesta que no termina nunca retiene el turno, igual que en el Vigilante;
+// el pipeline tiene sus propios límites: poppler, qpdf, HTTP.)
 const INGESTA_TIMEOUT_MS = Number(process.env.INGESTA_TIMEOUT_MS) || 1200000;
-function conTimeoutIngesta(promesa, mensaje) {
+const SIGUE_EN_CURSO = Symbol('sigue en curso');
+function esperarConLimite(promesa) {
     let t;
-    const limite = new Promise((_, rej) => {
-        t = setTimeout(() => { const e = new Error(mensaje); e.tipo = 'timeout'; rej(e); }, INGESTA_TIMEOUT_MS);
-    });
-    promesa.catch(() => {});   // la promesa que pierde la carrera no debe provocar un unhandledRejection
+    const limite = new Promise((resolve) => { t = setTimeout(() => resolve(SIGUE_EN_CURSO), INGESTA_TIMEOUT_MS); });
     return Promise.race([promesa, limite]).finally(() => clearTimeout(t));
+}
+
+/**
+ * Aparta una unidad cuya ingesta FALLÓ, igual que el Vigilante (vigilante.js · procesarUnidad): infraestructura →
+ * Reintentos (reversible), DRM → Cuarentena/drm, dañado → Cuarentena/ilegibles, lo demás → Cuarentena. Devuelve el
+ * elemento de `resultados` para esa unidad (`categoria` es un campo añadido; `destino` sigue siendo el de siempre).
+ */
+async function apartarUnidadFallida(rutas, e) {
+    const titulo = path.basename(rutas[0] || '');
+    if (e.tipo === 'infraestructura' || esFalloDeConexionMongo(e)) {
+        // Un error crudo del driver de Mongo no trae `.tipo` y acababa en Cuarentena como «sin identificar».
+        await enviarAReintentos(rutas, { error: { tipo: e.tipo, mensaje: e.message }, documento: e.documentoParcial || null });
+        return { ok: false, destino: 'reintentos', error: e.message };
+    }
+    if (e.tipo === 'drm') {
+        await enviarADrm(rutas, { titulo, mensaje: e.message });
+        return { ok: false, destino: 'cuarentena', categoria: 'drm', error: e.message };
+    }
+    if (e.tipo === 'ilegible') {
+        await enviarAIlegibles(rutas, { titulo, mensaje: e.message });
+        return { ok: false, destino: 'cuarentena', categoria: 'ilegibles', error: e.message };
+    }
+    const estado = { error: { tipo: e.tipo || 'desconocido', mensaje: e.message } };
+    await enviarACuarentena(rutas, estado);
+    return { ok: false, destino: 'cuarentena', categoria: categoriaCuarentena({ motivo: 'identificacion', ...estado }), error: e.message };
 }
 
 app.post('/api/ingestar', upload.array('files'), async (req, res) => {
@@ -281,48 +315,81 @@ app.post('/api/ingestar', upload.array('files'), async (req, res) => {
 
     const unidades = agrupar(archivos);
     const resultados = [];
+    // Temporales de las unidades que siguen catalogándose al responder: los recicla su propia ingesta al acabar.
+    const enCurso = new Set();
     // El panel ve el avance (GET /api/estado → subidas): antes una subida grande se catalogaba sin ninguna señal.
     const subidaId = empezarSubida(unidades.length);
 
     try {
     for (const unidad of unidades) {
-        catalogando(subidaId, path.basename(unidad.rutas[0]) + (unidad.rutas.length > 1 ? ` (+${unidad.rutas.length - 1})` : ''));
+        const etiqueta = path.basename(unidad.rutas[0]) + (unidad.rutas.length > 1 ? ` (+${unidad.rutas.length - 1})` : '');
+        catalogando(subidaId, etiqueta);
         const ctx = { ...baseCtx };
         // El ISBN del formulario solo aplica a UN libro (un grupo de imágenes, o una única unidad subida).
         if (isbnForm && (unidad.esImagenes || unidades.length === 1)) { ctx.isbn = isbnForm; if (isbnOrigen) ctx.isbn_origen = isbnOrigen; }
+
+        // El TURNO de trabajo pesado (utils/turno-pesado.js), como cada unidad del Vigilante: una subida y el
+        // Vigilante catalogaban a la vez y el contenedor tiene 700 MB. Se suelta cuando la ingesta TERMINA, no
+        // cuando la petición deja de esperarla.
+        const soltarTurno = await tomarTurno('Subida del panel');
+        const ingesta = ingestarRecurso({ rutas: unidad.rutas, contexto: ctx });
+        ingesta.then(soltarTurno, soltarTurno);
+
+        let r;
         try {
-            const r = await conTimeoutIngesta(
-                ingestarRecurso({ rutas: unidad.rutas, contexto: ctx }),
-                `La ingesta tardó más de ${Math.round(INGESTA_TIMEOUT_MS / 1000)} s y se detuvo (fichero demasiado grande o pesado). Enviado a Cuarentena para revisión manual.`,
-            );
-            resultados.push({
-                ok: true, operacion: r.operacion, estado: r.estado,
-                id: String(r._id), isbn: r.isbn, issn: r.issn,
-                // Aviso «ya ingresado» (doc preexistente): fecha de alta y ubicación reales del existente.
-                ya_existia: !!r.ya_existia || r.operacion === 'duplicado' || r.operacion === 'duplicado_exacto' || r.operacion === 'posible_duplicado' || r.operacion === 'version_anterior',
-                fecha_ingreso: r.fecha_ingreso || null,
-                ubicacion_existente: r.ubicacion || null,
-                titulo: r.documento.titulo, ruta: r.rutaWeb,
-                // Pistas del proceso para el Inbox (qué se hizo y dónde): tipo, soporte, nº de páginas/
-                // imágenes extraídas y la última nota del agente (p. ej. "sin visión IA" / "libro físico").
-                tipo_recurso: r.documento.tipo_recurso || null,
-                formatos: r.documento.formatos || [],
-                nImagenes: (r.documento.imagenes || []).length,
-                nota: (r.documento.alertas_agente || []).slice(-1)[0] || null,
-            });
-            unidadHecha(subidaId);
+            r = await esperarConLimite(ingesta);
         } catch (e) {
             unidadHecha(subidaId, { ok: false });
-            // Igual que en el Vigilante: un error crudo del driver de Mongo no trae `.tipo` y acababa en
-            // Cuarentena como «sin identificar». Es infraestructura → Reintentos, que es reversible.
-            if (e.tipo === 'infraestructura' || esFalloDeConexionMongo(e)) {
-                await enviarAReintentos(unidad.rutas, { error: { tipo: e.tipo, mensaje: e.message }, documento: e.documentoParcial || null });
-                resultados.push({ ok: false, destino: 'reintentos', error: e.message });
-            } else {
-                await enviarACuarentena(unidad.rutas, { error: { tipo: e.tipo || 'desconocido', mensaje: e.message } });
-                resultados.push({ ok: false, destino: 'cuarentena', error: e.message });
-            }
+            resultados.push(await apartarUnidadFallida(unidad.rutas, e));
+            continue;
         }
+
+        if (r === SIGUE_EN_CURSO) {
+            // Sigue catalogando: NO se aparta a Cuarentena (acabaría en dos sitios). Lo decide su final.
+            for (const a of unidad.rutas) enCurso.add(a);
+            unidadHecha(subidaId, { ok: false });
+            const minutos = Math.round(INGESTA_TIMEOUT_MS / 60000);
+            console.warn(`  ⏳ Subida: «${etiqueta}» lleva más de ${minutos} min catalogándose; se responde y sigue en segundo plano.`);
+            ingesta.then(
+                (fin) => console.log(`  ✅ Subida (en segundo plano): «${etiqueta}» → ${fin.operacion} · ${fin.rutaWeb || ''}`),
+                async (e) => {
+                    const ap = await apartarUnidadFallida(unidad.rutas, e).catch(() => null);
+                    console.error(`  🚫 Subida (en segundo plano): «${etiqueta}» → ${ap?.destino || 'sin apartar'} (${e.message})`);
+                },
+            ).finally(() => reciclar(unidad.rutas, 'subida-api').catch(() => {}));
+            resultados.push({
+                ok: false, destino: 'en_curso',
+                error: `Lleva más de ${minutos} min catalogándose y sigue en segundo plano: acabará en el catálogo o, si falla, en la Cuarentena (nunca en los dos).`,
+            });
+            continue;
+        }
+
+        const elemento = {
+            ok: true, operacion: r.operacion, estado: r.estado,
+            id: String(r._id), isbn: r.isbn, issn: r.issn,
+            // Aviso «ya ingresado» (doc preexistente): fecha de alta y ubicación reales del existente.
+            ya_existia: !!r.ya_existia || r.operacion === 'duplicado' || r.operacion === 'duplicado_exacto' || r.operacion === 'posible_duplicado' || r.operacion === 'version_anterior',
+            fecha_ingreso: r.fecha_ingreso || null,
+            ubicacion_existente: r.ubicacion || null,
+            titulo: r.documento.titulo, ruta: r.rutaWeb,
+            // Pistas del proceso para el Inbox (qué se hizo y dónde): tipo, soporte, nº de páginas/
+            // imágenes extraídas y la última nota del agente (p. ej. "sin visión IA" / "libro físico").
+            tipo_recurso: r.documento.tipo_recurso || null,
+            formatos: r.documento.formatos || [],
+            nImagenes: (r.documento.imagenes || []).length,
+            nota: (r.documento.alertas_agente || []).slice(-1)[0] || null,
+        };
+        if (r.operacion === 'duplicado') {
+            // Mismo identificador que una ficha existente y OTRO contenido: el fichero NO se catalogó, quedó en
+            // Cuarentena/duplicados para revisarlo a mano. Antes llegaba con `ok: true` y parecía un alta. Se
+            // conservan todos los campos (id = la ficha existente) y se añaden los de un fallo.
+            elemento.ok = false;
+            elemento.destino = 'cuarentena';
+            elemento.categoria = 'duplicados';
+            elemento.error = 'Mismo identificador que una ficha existente y contenido distinto: no se catalogó; está en Cuarentena/duplicados para revisarlo.';
+        }
+        unidadHecha(subidaId, { ok: elemento.ok });
+        resultados.push(elemento);
     }
 
     } finally {
@@ -330,8 +397,9 @@ app.post('/api/ingestar', upload.array('files'), async (req, res) => {
     }
 
     // Política "nunca borrar": los temporales de subida (ya copiados al catálogo) se MUEVEN a la
-    // Papelera de Reciclaje en vez de eliminarse, por si hiciera falta recuperarlos.
-    await reciclar(archivos, 'subida-api');
+    // Papelera de Reciclaje en vez de eliminarse, por si hiciera falta recuperarlos. Los de una unidad que sigue
+    // catalogándose los recicla ella al terminar.
+    await reciclar(archivos.filter((a) => !enCurso.has(a)), 'subida-api');
 
     const huboError = resultados.some(r => !r.ok);
     res.status(huboError ? 207 : 200).json({ status: huboError ? 'partial' : 'success', resultados });
@@ -441,8 +509,10 @@ app.post('/api/documentos/:id/fichero/reemplazar', upload.single('file'), async 
 
 // SUBIR una imagen para el texto rico de una FICHA DE LECTURA. Se guarda bajo el árbol servido
 // (DIR_CDU/_fichas-lectura/<id>/) y NUNCA en base64 (evitamos inflar Mongo). Devuelve su URL /recursos/…,
-// que es la única forma de `src` que el saneador de notas (utils/sanear-html.js) admite. Solo admin: la
-// puerta global `autenticar` ya bloquea POST a no-admins; además comprobamos que la ficha existe.
+// que es la única forma de `src` que el saneador de notas (utils/sanear-html.js) admite. El administrador sube a
+// cualquier ficha; un invitado (la puerta `autenticar` le deja pasar SOLO esta ruta y las de su CRUD) solo a una
+// ficha SUYA, con topes propios de tamaño y de nº de imágenes por ficha. Como /recursos se sirve sin sesión, el
+// nombre lleva una parte ALEATORIA: no se puede adivinar la URL de la imagen de otra ficha.
 const FIRMAS_IMG = [
     { ext: '.jpg', bytes: [0xff, 0xd8, 0xff] },
     { ext: '.png', bytes: [0x89, 0x50, 0x4e, 0x47] },
@@ -450,15 +520,31 @@ const FIRMAS_IMG = [
     { ext: '.webp', off: 8, bytes: [0x57, 0x45, 0x42, 0x50] }, // "WEBP" en offset 8 (tras «RIFF»+tamaño)
 ];
 const extImagen = (buf) => (FIRMAS_IMG.find((f) => f.bytes.every((b, i) => buf[(f.off || 0) + i] === b)) || {}).ext || null;
-app.post('/api/fichas-lectura/:id/imagen', upload.single('imagen'), async (req, res) => {
+// Tope de una imagen de ficha, en bytes: 8 MB el administrador, FICHAS_LECTURA_IMAGEN_MB_INVITADO un invitado.
+const topeImagenFicha = (req) => (req.usuario?.rol === 'admin' ? 8 : Number(process.env.FICHAS_LECTURA_IMAGEN_MB_INVITADO) || 2) * 1024 * 1024;
+// Antes de que multer escriba nada en disco: un cuerpo declarado mayor que el tope (más margen del multipart) se
+// rechaza ya, para que un invitado no pueda llenar el temporal con una subida enorme.
+const cuerpoImagenFichaCabe = (req, res, next) => {
+    const declarado = Number(req.headers['content-length']) || 0;
+    if (declarado > topeImagenFicha(req) + 64 * 1024)
+        return res.status(413).json({ ok: false, motivo: `imagen demasiado grande (máx ${Math.round(topeImagenFicha(req) / 1048576)} MB)` });
+    next();
+};
+app.post('/api/fichas-lectura/:id/imagen', cuerpoImagenFichaCabe, upload.single('imagen'), async (req, res) => {
     const sub = req.file;
     if (!sub) return res.status(400).json({ ok: false, motivo: 'no se recibió imagen' });
     try {
         if (!ObjectId.isValid(req.params.id)) throw new Error('id inválido');
-        if (sub.size > 8 * 1024 * 1024) { await reciclar([sub.path], 'ficha-imagen-grande').catch(() => {}); return res.status(400).json({ ok: false, motivo: 'imagen demasiado grande (máx 8 MB)' }); }
+        const tope = topeImagenFicha(req);
+        if (sub.size > tope) { await reciclar([sub.path], 'ficha-imagen-grande').catch(() => {}); return res.status(400).json({ ok: false, motivo: `imagen demasiado grande (máx ${Math.round(tope / 1048576)} MB)` }); }
         const db = await conectarDB();
-        const ficha = await db.collection('fichas_lectura').findOne({ _id: new ObjectId(req.params.id) }, { projection: { _id: 1 } });
+        const ficha = await db.collection('fichas_lectura').findOne({ _id: new ObjectId(req.params.id) }, { projection: { _id: 1, creada_por: 1 } });
         if (!ficha) { await reciclar([sub.path], 'ficha-imagen-sin-ficha').catch(() => {}); return res.status(404).json({ ok: false, motivo: 'ficha no encontrada' }); }
+        const esAdmin = req.usuario?.rol === 'admin';
+        if (!esAdmin && ficha.creada_por !== req.usuario?.usuario) {
+            await reciclar([sub.path], 'ficha-imagen-ajena').catch(() => {});
+            return res.status(403).json({ ok: false, motivo: 'esa ficha de lectura no es tuya' });
+        }
         // Validar que ES una imagen por sus BYTES (no por la extensión/mimetype, falsificables).
         const cab = (await fs.readFile(sub.path)).subarray(0, 16);
         const ext = extImagen(cab);
@@ -467,8 +553,16 @@ app.post('/api/fichas-lectura/:id/imagen', upload.single('imagen'), async (req, 
         // cambio Integridad la ignora por completo (utils…/integridad `ignorar()` salta lo que empieza por «.»),
         // igual que «.portadas»/«.transmedia». Así no se confunde con una carpeta de catálogo.
         const carpeta = path.join(DIR_CDU, '.fichas-lectura', String(req.params.id));
+        if (!esAdmin) {
+            const maxImgs = Number(process.env.FICHAS_LECTURA_IMAGENES_INVITADO) || 20;
+            const yaHay = (await fs.readdir(carpeta).catch(() => [])).filter((n) => n.startsWith('img-')).length;
+            if (yaHay >= maxImgs) {
+                await reciclar([sub.path], 'ficha-imagen-tope').catch(() => {});
+                return res.status(409).json({ ok: false, motivo: `esta ficha ya tiene el máximo de imágenes (${maxImgs})` });
+            }
+        }
         await fs.mkdir(carpeta, { recursive: true });
-        const nombre = `img-${Date.now()}${ext}`;
+        const nombre = `img-${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`;
         const destino = path.join(carpeta, nombre);
         await fs.rename(sub.path, destino).catch(async () => { // EXDEV (tmp en otro volumen) → copiar+reciclar
             await fs.copyFile(sub.path, destino);
@@ -522,7 +616,10 @@ app.post('/api/mantenimiento/modo', (req, res) => {
 app.get('/api/estadisticas', async (req, res) => {
     try {
         const detalle = req.query.detalle !== '0' && req.query.detalle !== 'false';
-        res.json(await obtenerEstadisticas({ detalle }));
+        // Un invitado: sin lo marcado para adultos (salvo permiso) y sin los defectos, que son de mantenimiento.
+        const admin = req.usuario?.rol === 'admin';
+        const ocultarNsfw = !admin && !(await usuarioPuedeNsfw(req.usuario?.usuario).catch(() => false));
+        res.json(await obtenerEstadisticas({ detalle, ocultarNsfw, conDefectos: admin }));
     } catch (e) {
         res.status(500).json({ status: 'error', message: e.message });
     }

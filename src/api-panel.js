@@ -39,6 +39,7 @@ import { utilidadInbox, OPERACIONES, OPERACIONES_PELIGROSAS } from './utils/util
 import { sanearCatalogo, lanzarSaneador, estadoSaneador } from './sanear-catalogo.js';
 import { purgarObra } from './utils/purga.js';
 import { reprocesarDocumento, eliminarDocumento } from './utils/reproceso.js';
+import { tomarTurnoConEspera } from './utils/turno-pesado.js';
 import { cotejarContenido, paginasIniciales, pistasDelContenido } from './utils/contenido-ficha.js';   // «🧹 Reidentificar desde el contenido»
 import { ficheroDelDoc } from './utils/hash-doc.js';
 import { reordenarImagenes, eliminarImagen, anadirImagen, reemplazarImagen, anadirPortadaLote } from './utils/imagenes-doc.js';
@@ -77,7 +78,8 @@ import { resolverObraPorIsbn } from './utils/obra-autoridad.js';
 import { reconstruirInventarioObra } from './utils/obras.js';
 import { ultimasLineas, infoLog, purgarLog } from './utils/registro-logs.js';
 import { CATEGORIAS_SCRIPTS, catalogoParaPanel, scriptPorId, construirArgv } from './utils/catalogo-scripts.js';
-import { listarFichas, crearFicha, actualizarFicha, borrarFicha, entidadExiste, COL_POR_AMBITO } from './utils/fichas-lectura.js';
+import { listarFichas, crearFicha, actualizarFicha, borrarFicha, entidadExiste, COL_POR_AMBITO, conMia, obtenerFicha, contarFichasDe } from './utils/fichas-lectura.js';
+import { sanearHtml } from './utils/sanear-html.js';
 import { listarSelecciones, crearSeleccion, editarSeleccion, borrarSeleccion, borrarSelecciones, fusionarSelecciones, seleccionesDeDocs, anadirDocs, quitarDocs, reemplazarDocs,
          fichaSeleccion, docsDeSeleccion, seleccionesDeDoc } from './utils/selecciones.js';
 import { lanzarScript, estadoEjecutor, detenerScript } from './utils/ejecutor-scripts.js';
@@ -95,6 +97,7 @@ import { buscarUnISBN, iniciarLoteISBN, estadoLoteISBN } from './utils/lote-isbn
 import { confirmarEditorial } from './utils/confirmar-editorial.js';
 import { serieCompletaDeColeccion } from './utils/serie-completa.js';
 import { condicionesNsfw, conCondiciones, cuantosOcultos, docOcultoPorNsfw } from './utils/filtro-nsfw.js';
+import { ocultosPorEntidad } from './utils/recuentos-ocultos.js';
 
 // Proyección mínima de un documento para mostrarlo como "tomo" en la vista de obra.
 const PROY_VOL = { titulo: 1, volumen_titulo: 1, volumen_numero: 1, formatos: 1, isbn: 1, portada: 1, paginas: 1, tipo_recurso: 1, nsfw: 1, locked: 1, nfc: 1 };
@@ -117,6 +120,33 @@ async function raizExplorable(baseDir) {
         cur = up;
     }
     return baseDir;
+}
+
+/**
+ * Lo que un invitado no debe ver bajo `raiz` (la carpeta de una colección con varios miembros): las carpetas y los
+ * ficheros de las fichas ocultas por el filtro NSFW. Una sola consulta por el índice de `ruta_base` (prefijo
+ * anclado). `oculta(abs)` = esa ruta es la carpeta o el fichero de una ficha oculta; `dentroDeOculta(abs)` = está
+ * dentro de la carpeta de una (para no dejar entrar con `?sub=`). La raíz misma nunca se oculta entera: ahí solo
+ * se quitan los ficheros de las ocultas.
+ */
+async function rutasOcultasBajo(db, raiz, condiciones) {
+    const web = '/recursos/' + path.relative(DIR_CDU, raiz).split(path.sep).join('/');
+    const prefijo = new RegExp('^' + web.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(/|$)');
+    const docs = await db.collection('biblioteca').find(
+        { $and: [{ ruta_base: prefijo }, { $nor: [{ $and: condiciones }] }] },
+        { projection: { ruta_base: 1, nombre_archivo: 1, 'versiones.nombre_archivo': 1 } }).limit(5000).toArray();
+    const abs = (rutaWeb) => path.resolve(DIR_CDU, ...String(rutaWeb).replace(/^\/recursos\/?/, '').split('/'));
+    const carpetas = new Set(), ficheros = new Set();
+    const raizAbs = path.resolve(raiz);
+    for (const d of docs) {
+        const c = abs(d.ruta_base);
+        if (c !== raizAbs) carpetas.add(c);
+        for (const n of [d.nombre_archivo, ...(d.versiones || []).map((v) => v?.nombre_archivo)].filter(Boolean)) ficheros.add(path.join(c, n));
+    }
+    return {
+        oculta: (a) => carpetas.has(path.resolve(a)) || ficheros.has(path.resolve(a)),
+        dentroDeOculta: (a) => { const r = path.resolve(a); return [...carpetas].some((c) => r === c || r.startsWith(c + path.sep)); },
+    };
 }
 
 // Ruta (en /recursos) del fichero original de un documento, SIN codificar: el front la %-codifica por
@@ -353,6 +383,18 @@ async function condicionNsfwDocs(db, sess) {
     return condicionesNsfw(db);
 }
 
+// Lo que un invitado no ve de una ficha: las marcas personales del admin (`leido`, `like`) y el UID de la etiqueta
+// NFC (copiarlo basta para falsificar la etiqueta). `nfc` se queda con su fecha: el libro tiene etiqueta.
+function ocultarMarcasPersonales(ficha) {
+    delete ficha.leido;
+    delete ficha.like;
+    if (ficha.nfc && typeof ficha.nfc === 'object') {
+        const { uid: _uid, ...resto } = ficha.nfc;
+        ficha.nfc = resto;
+    }
+    return ficha;
+}
+
 // ¿Está OCULTO este doc para un invitado? (nsfw propio o de su obra/colección.)
 const docOcultoParaGuest = (db, doc) => docOcultoPorNsfw(db, doc);
 
@@ -398,12 +440,31 @@ const LECTURAS_SOLO_ADMIN = new Set([
     '/documentos/completar-sinopsis/estado', '/documentos/eliminar-lote/estado', '/isbn/lote/estado',
     '/sanear/estado', '/busqueda/reindexar/estado', '/campanas',
 ]);
-const PREFIJOS_SOLO_ADMIN = ['/logs', '/inbox', '/cuarentena', '/papelera', '/saneamiento', '/isbn/'];
+// `/selecciones` (29-dic, informe de BiblioLud): son agrupaciones PERSONALES del admin —y muchas, listas de trabajo de
+// mantenimiento («Autores por revisar»…)—; la ficha ya solo se las enseñaba a él.
+const PREFIJOS_SOLO_ADMIN = ['/logs', '/inbox', '/cuarentena', '/papelera', '/saneamiento', '/isbn/', '/selecciones'];
+// Rutas con un id en medio.
+const PATRONES_SOLO_ADMIN = [/^\/documentos\/[^/]+\/selecciones$/];
 
 /** ¿Es esta lectura (GET) solo para el administrador? Pura: la usa el middleware y se puede probar sola. */
 export function lecturaSoloAdmin(ruta) {
     if (LECTURAS_SOLO_ADMIN.has(ruta)) return true;
+    if (PATRONES_SOLO_ADMIN.some((re) => re.test(ruta))) return true;
     return PREFIJOS_SOLO_ADMIN.some((p) => (p.endsWith('/') ? ruta.startsWith(p) : ruta === p || ruta.startsWith(p + '/')));
+}
+
+/**
+ * ¿Por qué esta ficha ya no es solo «el alta que acabo de subir»? Texto del motivo, o null si se puede descartar.
+ * Más de un fichero (versiones unidas a ella, varios textos) u otras fichas fundidas en ella (redirecciones que
+ * apuntan aquí: fusionar versiones, unir capítulos, adjuntar el audio de un número).
+ */
+async function motivoParaNoDescartar(db, doc) {
+    const versiones = (doc.versiones || []).filter((v) => v?.nombre_archivo).length;
+    if (versiones) return `la ficha tiene ${versiones + 1} ficheros (se le ${versiones === 1 ? 'añadió una versión' : `añadieron ${versiones} versiones`})`;
+    if ((doc.textos || []).length > 1) return `la ficha reúne ${doc.textos.length} ficheros`;
+    const absorbidas = await db.collection('redirecciones').countDocuments({ a: doc._id }, { limit: 1 });
+    if (absorbidas) return 'otra ficha se unió a esta';
+    return null;
 }
 
 export function rutasPanel() {
@@ -460,7 +521,11 @@ export function rutasPanel() {
 
     // Ingesta por día (gráfica). ?dias=30
     r.get('/ingesta', async (req, res) => {
-        try { res.json(await ingestaPorDia(Math.min(365, Math.max(1, Number(req.query.dias) || 30)))); }
+        try {
+            // Un invitado no cuenta lo que no puede ver (material para adultos).
+            const condiciones = await condicionNsfwDocs(await conectarDB(), req.usuario);
+            res.json(await ingestaPorDia(Math.min(365, Math.max(1, Number(req.query.dias) || 30)), { condiciones }));
+        }
         catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
 
@@ -1058,12 +1123,14 @@ export function rutasPanel() {
             // Filtro por FECHA DE INGRESO (rango, AAAA-MM-DD). Para localizar y SELECCIONAR una tanda por su
             // fecha de catalogación (p. ej. la de una ingesta con portadas mal, y re-extraerlas después). `hasta`
             // cubre el día entero. Si no hay `fecha_ingreso` (docs muy antiguos), simplemente no casan.
+            // Días UTC, los dos (29-dic, informe de BiblioLud): `desde` ya empezaba a medianoche UTC, pero `hasta`
+            // acababa a medianoche del servidor (España) y lo que entraba en la última hora UTC del día se perdía.
             const fDesde = String(req.query.desde || '').trim();
             const fHasta = String(req.query.hasta || '').trim();
             if (fDesde || fHasta) {
                 const rango = {};
                 if (fDesde) { const d = new Date(fDesde); if (!isNaN(d.getTime())) rango.$gte = d; }
-                if (fHasta) { const h = new Date(fHasta); if (!isNaN(h.getTime())) { h.setHours(23, 59, 59, 999); rango.$lte = h; } }
+                if (fHasta) { const h = new Date(fHasta); if (!isNaN(h.getTime())) { h.setUTCHours(23, 59, 59, 999); rango.$lte = h; } }
                 if (Object.keys(rango).length) match.fecha_ingreso = rango;
             }
             // Búsqueda de texto: si el ÍNDICE FTS local está disponible lo usa (rápido, ranqueado e
@@ -1183,11 +1250,14 @@ export function rutasPanel() {
             extras.push(...camposExtras); // filtros por campo (titulo:/autor:/editorial:…), AND con el resto
             const dia = String(req.query.dia || '').trim();
             if (/^\d{4}-\d{2}-\d{2}$/.test(dia)) {
-                const d0 = new Date(dia + 'T00:00:00');
-                const d1 = new Date(d0); d1.setDate(d1.getDate() + 1);
+                // Día UTC, como las barras de `/ingesta` de las que sale (29-dic: iba en hora local y no cuadraba).
+                const d0 = new Date(dia + 'T00:00:00Z');
+                const d1 = new Date(d0.getTime() + 86400000);
                 extras.push({ fecha_ingreso: { $gte: d0, $lt: d1 } });
             }
-            const fe = await filtroEspecial(db, String(req.query.filtro || '').trim());
+            // Los atajos de DEFECTOS (sin_isbn, edicion_por_elegir…) son de mantenimiento: solo para el admin; a un
+            // invitado se le ignoran, como `leido` y `like` (29-dic, informe de BiblioLud).
+            const fe = req.usuario?.rol === 'admin' ? await filtroEspecial(db, String(req.query.filtro || '').trim()) : null;
             if (fe) extras.push(fe);
             // Filtro por VALORACIÓN (estrellas): CSV de valores 0..5 (multi-selección, p. ej. "0,1,2").
             // 0 = sin valorar (valoracion ausente/null/0). Si están los 6, no filtra (equivale a "todas").
@@ -1261,7 +1331,8 @@ export function rutasPanel() {
             if (obrasCsv.length) extras.push({ obra: { $in: obrasCsv } });
             // SELECCIÓN PERSONAL: la pertenencia vive en la selección, así que se traduce a un `_id $in` —
             // el mismo mecanismo que ya usan el filtro por ids y los aciertos del índice de búsqueda.
-            if (req.query.seleccion) {
+            // El filtro por selección, solo para el admin (las selecciones son suyas): a un invitado se le ignora.
+            if (req.query.seleccion && req.usuario?.rol === 'admin') {
                 const idsSel = await docsDeSeleccion(db, String(req.query.seleccion));
                 extras.push({ _id: { $in: idsSel.length ? idsSel : [new ObjectId()] } });
             }
@@ -1444,7 +1515,12 @@ export function rutasPanel() {
             const PROY_TARJETA = {
                 titulo: 1, subtitulo: 1, portada: 1, formatos: 1, cdu: 1, isbn: 1, issn: 1, paginas: 1,
                 tipo_recurso: 1, 'año_edicion': 1, volumen_numero: 1, obra_titulo: 1, nsfw: 1, locked: 1,
-                valoracion: 1, leido: 1, like: 1, naturaleza: 1, nfc: 1, orden_estanteria: 1, autores: '$_au.nombre',
+                valoracion: 1, naturaleza: 1, orden_estanteria: 1, autores: '$_au.nombre',
+                // Marcas personales y UID de la etiqueta NFC: solo para el admin (29-dic). Al invitado, `nfc` le llega
+                // con su fecha de vinculación (sigue sabiendo que el libro tiene etiqueta) y sin `uid`.
+                ...(req.usuario?.rol === 'admin' ? { leido: 1, like: 1, nfc: 1 } : { 'nfc.fecha_vinculacion': 1 }),
+                // Estantería física del libro: la rejilla la necesita y no venía (29-dic).
+                ubicacion: 1,
                 editorial_nombre: { $arrayElemAt: ['$_ed.nombre', 0] },   // se enseña al ordenar por editorial
                 editorial_confirmada: 1,
                 coleccion: 1, coleccion_nombre: 1,   // para el distintivo «pertenece a una colección»
@@ -1483,6 +1559,17 @@ export function rutasPanel() {
                         { $count: 'n' },
                     ], opciones).toArray())[0]?.n || 0)
                 : await db.collection('biblioteca').countDocuments(consulta);
+            // SOLO EL TOTAL (`soloTotal=1`, 29-dic, informe de BiblioLud): quien solo quiere el recuento pedía
+            // `porPagina=1` y pagaba además la consulta de la página con su orden. Misma forma de respuesta, con
+            // `docs` vacío.
+            if (String(req.query.soloTotal || '') === '1') {
+                return res.json({
+                    ok: true, total, page, porPagina, paginas: Math.max(1, Math.ceil(total / porPagina)),
+                    agrupado: agrupar, cabeceras,
+                    ...(seleccionTruncada ? { seleccionTruncada, seleccionTope: MAX_IDS_SELECCION } : {}),
+                    docs: [],
+                });
+            }
             // 1) _ids de la PÁGINA, ya ordenados (el $sort trabaja sobre documentos diminutos → sin tope de 32 MB).
             //    Con colapso, cada fila es un GRUPO: `_id` = el tomo REPRESENTANTE y `n` = cuántos tomos tiene.
             const filasPagina = await db.collection('biblioteca').aggregate([
@@ -1659,7 +1746,9 @@ export function rutasPanel() {
                 ? await db.collection('biblioteca').find(conCondiciones(filtroTomos, condiciones), { projection: PROY_VOL }).toArray()
                 : [];
             const ocultos = todos.length ? await cuantosOcultos(db, filtroTomos, condiciones) : 0;
-            const mapa = new Map(docs.map(d => [String(d._id), { ...d, _id: String(d._id) }]));
+            // El UID de la etiqueta NFC de cada tomo solo para el admin (ocultarMarcasPersonales).
+            const esAdmin = req.usuario?.rol === 'admin';
+            const mapa = new Map(docs.map(d => [String(d._id), esAdmin ? { ...d, _id: String(d._id) } : ocultarMarcasPersonales({ ...d, _id: String(d._id) })]));
             const visible = (v) => !!v._id && (!condiciones || mapa.has(String(v._id)));
 
             const volumenes = (obra.volumenes || []).map(v => ({
@@ -1730,6 +1819,9 @@ export function rutasPanel() {
             const db = await conectarDB();
             const tipo = req.query.tipo;
             const filtro = await ocultarNsfw(req.usuario) ? { nsfw: { $ne: true } } : {};
+            // Un invitado sin permiso: miembros, portadas y números solo de lo que puede ver (29-dic).
+            const condiciones = await condicionNsfwDocs(db, req.usuario);
+            const ocultosCol = (await ocultosPorEntidad(db, condiciones)).colecciones;
             if (tipo === 'revista') filtro.tipo = 'revista';
             else if (tipo === 'libro') filtro.tipo = { $ne: 'revista' }; // libro o legado (sin tipo)
             // La página de Colecciones filtra en el CLIENTE sobre lo que recibe, así que hay que devolverlas
@@ -1745,18 +1837,22 @@ export function rutasPanel() {
             // gratuito (sin allowDiskUse). Se usa `$firstN` (n=6, luego se filtran nulos y se cortan a 3): memoria
             // ACOTADA, sin necesitar disco.
             const agg = cols.length ? await db.collection('biblioteca').aggregate([
-                { $match: { coleccion: { $in: cols.map(c => c._id) } } },
+                { $match: conCondiciones({ coleccion: { $in: cols.map(c => c._id) } }, condiciones) },
                 { $group: { _id: '$coleccion', n: { $sum: 1 }, portadas: { $firstN: { input: '$portada', n: 6 } }, ultimaInsercion: { $max: '$fecha_ingreso' } } },
             ]).toArray() : [];
             const mapa = new Map(agg.map(x => [String(x._id), x]));
-            const items = cols.map(c => {
+            // …y fuera las que solo tienen miembros ocultos (una colección vacía de verdad sí se enseña).
+            const visibles = condiciones ? cols.filter((c) => !(ocultosCol.get(String(c._id)) && !mapa.has(String(c._id)))) : cols;
+            const items = visibles.map(c => {
                 const a = mapa.get(String(c._id));
                 const ps = (a?.portadas || []).filter(Boolean).slice(0, 3);
                 // `fecha_creacion` no existía en las colecciones más antiguas: el _id de Mongo lleva su propio
                 // timestamp de creación embebido (primeros 4 bytes) → fallback gratuito, siempre disponible.
                 const fechaCreacion = c.fecha_creacion || c._id.getTimestamp();
+                const oculto = ocultosCol.get(String(c._id)) || 0;
                 return {
                     ...c, _id: String(c._id), tipo: c.tipo || 'libro', miembros: a?.n || 0,
+                    ...(oculto && c.numeros_presentes ? { numeros_presentes: Math.max(0, c.numeros_presentes - oculto) } : {}),
                     portada: ps[0] || null, portadas: ps,
                     fecha_creacion: fechaCreacion, fecha_ultima_insercion: a?.ultimaInsercion || null,
                 };
@@ -1816,7 +1912,11 @@ export function rutasPanel() {
     // ── Gestión de ubicaciones (estanterías como colecciones): árbol + crear(lote)/renombrar/mover/
     //    fusionar/explotar/eliminar/asignar/nfc. Las mutaciones (POST) ya las restringe `autenticar` a admin.
     r.get('/ubicaciones/gestion', async (req, res) => {
-        try { res.json({ ok: true, ambitos: await listarUbicacionesGestion(await conectarDB()) }); }
+        try {
+            const db = await conectarDB();
+            const condiciones = await condicionNsfwDocs(db, req.usuario);
+            res.json({ ok: true, ambitos: await listarUbicacionesGestion(db, { condiciones, sinNfc: req.usuario?.rol !== 'admin' }) });
+        }
         catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     // Libros de una estantería en su orden físico (para el modal «Ordenar estantería» y la lista de la balda).
@@ -1930,7 +2030,8 @@ export function rutasPanel() {
                     revision_requerida: !!col.revision_requerida,
                     valoracion: col.valoracion || 0, nsfw: !!col.nsfw,
                 },
-                miembros: miembros.map(d => ({ ...d, _id: String(d._id) })),
+                // Sin el UID de la etiqueta NFC de cada miembro para un invitado (ocultarMarcasPersonales).
+                miembros: miembros.map(d => (req.usuario?.rol === 'admin' ? { ...d, _id: String(d._id) } : ocultarMarcasPersonales({ ...d, _id: String(d._id) }))),
             });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
@@ -2119,6 +2220,9 @@ export function rutasPanel() {
             const limpio = { ...doc, _id: String(doc._id) };
             for (const k of ['autores', 'editorial', 'coleccion', 'coleccion_nombre', 'obra', 'contribuciones',
                 '_portadas_remotas', 'mantenimiento', 'mantenimiento_firma']) delete limpio[k];
+            // Marcas PERSONALES del administrador (cuánto leyó, si le gustó) y el UID de la etiqueta NFC del libro: no
+            // son para un invitado (29-dic, informe de BiblioLud). Le llegan sin ellas, como a un libro sin marcar.
+            if (req.usuario?.rol !== 'admin') ocultarMarcasPersonales(limpio);
             // Adjuntos marcados «solo admin»: un INVITADO no los ve (ni en la lista ni en el badge). El admin sí.
             if (Array.isArray(limpio.adjuntos) && req.usuario?.rol !== 'admin') {
                 limpio.adjuntos = limpio.adjuntos.filter((a) => !a.soloAdmin);
@@ -2307,52 +2411,104 @@ export function rutasPanel() {
     });
 
     // ─────────────────────────────────────────────────────────────────────────────────────────────────────
-    // FICHAS DE LECTURA (todas admin): registros de lectura privados enlazados a un documento/obra/colección.
-    // La imagen del texto rico se sube por multipart en app.js (POST /documentos/../fichas-lectura/:id/imagen);
-    // aquí vive el CRUD sobre Mongo. Carpeta de imágenes de una ficha: DIR_CDU/_fichas-lectura/<fichaId>/.
+    // FICHAS DE LECTURA: registros de lectura personales enlazados a un documento/obra/colección (o el comentario
+    // de una selección). Cada ficha es de la cuenta que la creó (`creada_por`, de la SESIÓN): el administrador ve
+    // y toca todas; un invitado solo las suyas, y solo sobre lo que puede ver (NSFW). La puerta general de
+    // escrituras (`auth.js·autenticar`) deja pasar a los invitados SOLO estas rutas (`ESCRITURAS_INVITADO`); el
+    // dueño se comprueba aquí. La imagen del texto rico se sube por multipart en app.js
+    // (POST /fichas-lectura/:id/imagen). Carpeta de imágenes de una ficha: DIR_CDU/.fichas-lectura/<fichaId>/.
     // ─────────────────────────────────────────────────────────────────────────────────────────────────────
-    const soloAdminFicha = (req, res) => {
-        if (req.usuario?.rol !== 'admin') { res.status(403).json({ ok: false, motivo: 'solo administradores' }); return false; }
-        return true;
+    const esAdminFicha = (req) => req.usuario?.rol === 'admin';
+    // Cuenta por la que se filtran las fichas: null (todas) para el administrador; la suya para un invitado.
+    const duenoFiltro = (req) => (esAdminFicha(req) ? null : req.usuario?.usuario || '\u0000sin-usuario');
+    const kb = (v) => Buffer.byteLength(String(v || ''), 'utf8') / 1024;
+    // Tope del texto rico YA saneado (lo que se guardaría). null = cabe; si no, el motivo.
+    const textoDemasiadoGrande = (req, body) => {
+        if (!body || !('notas_html' in body)) return null;
+        const tope = Number(esAdminFicha(req) ? process.env.FICHAS_LECTURA_NOTAS_KB : process.env.FICHAS_LECTURA_NOTAS_KB_INVITADO) || 200;
+        return kb(sanearHtml(String(body.notas_html || ''))) > tope ? `las notas superan el tamaño máximo (${tope} KB)` : null;
+    };
+    // ¿Puede esta sesión ver la entidad enlazada? Una `seleccion` es solo del administrador; un documento, obra o
+    // colección oculta por NSFW no existe para un invitado sin permiso (mismo 404 que su ficha).
+    //   → null si puede, o {status, motivo}.
+    const accesoEntidadFicha = async (db, req, ambito, ref) => {
+        if (esAdminFicha(req)) return null;
+        if (ambito === 'seleccion') return { status: 403, motivo: 'solo administradores' };
+        if (!(await ocultarNsfw(req.usuario))) return null;
+        const id = new ObjectId(ref);
+        if (ambito === 'documento') {
+            const doc = await db.collection('biblioteca').findOne({ _id: id }, { projection: { nsfw: 1, obra: 1, coleccion: 1 } });
+            if (doc && (await docOcultoPorNsfw(db, doc))) return { status: 404, motivo: 'la entidad enlazada no existe' };
+        } else {
+            const ent = await db.collection(COL_POR_AMBITO[ambito]).findOne({ _id: id }, { projection: { nsfw: 1 } });
+            if (ent?.nsfw) return { status: 404, motivo: 'la entidad enlazada no existe' };
+        }
+        return null;
     };
     // LISTAR las fichas de una entidad: GET /fichas-lectura?ambito=documento&ref=<id>
     r.get('/fichas-lectura', async (req, res) => {
         try {
-            if (!soloAdminFicha(req, res)) return;
             const { ambito, ref } = req.query;
             if (!COL_POR_AMBITO[ambito] || !ObjectId.isValid(ref)) return res.status(400).json({ ok: false, motivo: 'ámbito/ref inválidos' });
-            const fichas = await listarFichas(await conectarDB(), ambito, ref);
-            res.json({ ok: true, fichas });
+            const db = await conectarDB();
+            const veto = await accesoEntidadFicha(db, req, ambito, ref);
+            if (veto) return res.status(veto.status).json({ ok: false, motivo: veto.motivo });
+            const fichas = await listarFichas(db, ambito, ref, { creadaPor: duenoFiltro(req) });
+            res.json({ ok: true, fichas: fichas.map((f) => conMia(f, req.usuario?.usuario)) });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     // CREAR una ficha (borrador) enlazada a una entidad: POST /fichas-lectura { ambito, ref, ...campos }
     r.post('/fichas-lectura', async (req, res) => {
         try {
-            if (!soloAdminFicha(req, res)) return;
             const { ambito, ref } = req.body || {};
             if (!COL_POR_AMBITO[ambito] || !ObjectId.isValid(ref)) return res.status(400).json({ ok: false, motivo: 'ámbito/ref inválidos' });
             const db = await conectarDB();
+            const veto = await accesoEntidadFicha(db, req, ambito, ref);
+            if (veto) return res.status(veto.status).json({ ok: false, motivo: veto.motivo });
             if (!(await entidadExiste(db, ambito, ref))) return res.status(404).json({ ok: false, motivo: 'la entidad enlazada no existe' });
-            const ficha = await crearFicha(db, req.body || {});
-            res.json({ ok: true, ficha });
+            const grande = textoDemasiadoGrande(req, req.body);
+            if (grande) return res.status(413).json({ ok: false, motivo: grande });
+            if (!esAdminFicha(req)) {
+                const tope = Number(process.env.FICHAS_LECTURA_MAX_INVITADO) || 200;
+                if ((await contarFichasDe(db, req.usuario.usuario)) >= tope)
+                    return res.status(409).json({ ok: false, motivo: `has llegado al máximo de fichas de lectura (${tope})` });
+            }
+            const ficha = await crearFicha(db, req.body || {}, { creadaPor: req.usuario?.usuario || null });
+            res.json({ ok: true, ficha: conMia(ficha, req.usuario?.usuario) });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
+    // Ficha existente que esta sesión puede MODIFICAR: el administrador, cualquiera; un invitado, solo una suya
+    // (ajena → 403) y solo si aún puede ver aquello a lo que está enlazada. → {ficha} o {status, motivo}.
+    const fichaModificable = async (db, req, id) => {
+        const ficha = await obtenerFicha(db, id);
+        if (!ficha) return { status: 404, motivo: 'ficha no encontrada' };
+        if (esAdminFicha(req)) return { ficha };
+        if (ficha.creada_por !== req.usuario?.usuario) return { status: 403, motivo: 'esa ficha de lectura no es tuya' };
+        const veto = await accesoEntidadFicha(db, req, ficha.ambito, String(ficha.ref));
+        return veto || { ficha };
+    };
     // ACTUALIZAR los campos presentes de una ficha: POST /fichas-lectura/:id { ...campos }
     r.post('/fichas-lectura/:id', async (req, res) => {
         try {
-            if (!soloAdminFicha(req, res)) return;
             if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ ok: false, motivo: 'id inválido' });
-            const ficha = await actualizarFicha(await conectarDB(), req.params.id, req.body || {});
+            const db = await conectarDB();
+            const acc = await fichaModificable(db, req, req.params.id);
+            if (!acc.ficha) return res.status(acc.status).json({ ok: false, motivo: acc.motivo });
+            const grande = textoDemasiadoGrande(req, req.body);
+            if (grande) return res.status(413).json({ ok: false, motivo: grande });
+            const ficha = await actualizarFicha(db, req.params.id, req.body || {}, { creadaPor: duenoFiltro(req) });
             if (!ficha) return res.status(404).json({ ok: false, motivo: 'ficha no encontrada' });
-            res.json({ ok: true, ficha });
+            res.json({ ok: true, ficha: conMia(ficha, req.usuario?.usuario) });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     // BORRAR una ficha (y reciclar su carpeta de imágenes a la Papelera, nunca borrado duro).
     r.post('/fichas-lectura/:id/borrar', async (req, res) => {
         try {
-            if (!soloAdminFicha(req, res)) return;
             if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ ok: false, motivo: 'id inválido' });
-            const ficha = await borrarFicha(await conectarDB(), req.params.id);
+            const db = await conectarDB();
+            const acc = await fichaModificable(db, req, req.params.id);
+            if (!acc.ficha) return res.status(acc.status).json({ ok: false, motivo: acc.motivo });
+            const ficha = await borrarFicha(db, req.params.id, { creadaPor: duenoFiltro(req) });
             if (!ficha) return res.status(404).json({ ok: false, motivo: 'ficha no encontrada' });
             const carpetaImgs = path.join(DIR_CDU, '.fichas-lectura', String(ficha._id));
             const existe = await stat(carpetaImgs).then((s) => s.isDirectory(), () => false);
@@ -2623,18 +2779,29 @@ export function rutasPanel() {
     // DESCARTAR un alta RECIÉN creada (botón «Cancelar» en la revisión supervisada): borra SIN contraseña
     // pero SOLO si el documento es muy reciente (recién catalogado en este flujo de alta). Recicla a la
     // Papelera (recuperable). Para borrar documentos ya asentados se usa /eliminar (con contraseña).
+    //
+    // Y solo si la ficha sigue siendo EL ALTA y nada más (29-dic, informe de BiblioLud): una ficha reciente a la
+    // que la ingesta añadió otro fichero («versión») o en la que se fundió otra ficha ya no es «lo que acabo de
+    // subir», y borrarla se llevaba todo. Comprobación y borrado se hacen CON EL TURNO de trabajo pesado tomado:
+    // la ingesta (vigilante y subidas) lo toma por unidad, así que nadie puede añadir un fichero entre medias.
     r.post('/documentos/:id/descartar', async (req, res) => {
+        let soltar = null;
         try {
             if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ ok: false, motivo: 'id inválido' });
             const db = await conectarDB();
+            soltar = await tomarTurnoConEspera('Cancelar un alta', 120000);
+            if (!soltar) return res.status(409).json({ ok: false, motivo: 'el servidor está catalogando: vuelve a intentarlo en un momento' });
             const doc = await db.collection('biblioteca').findOne({ _id: new ObjectId(req.params.id) });
             if (!doc) return res.status(404).json({ ok: false, motivo: 'documento no encontrado' });
             const t = doc.fecha_ingreso ? new Date(doc.fecha_ingreso).getTime() : 0;
             if (!t || (Date.now() - t) > 30 * 60 * 1000)
                 return res.status(403).json({ ok: false, motivo: 'solo se descarta un alta reciente; para borrarlo usa Eliminar (con contraseña)' });
+            const motivo = await motivoParaNoDescartar(db, doc);
+            if (motivo) return res.status(409).json({ ok: false, motivo: `${motivo}: ya no es solo el alta; para borrarlo usa Eliminar (con contraseña)` });
             const r2 = await eliminarDocumento(db, doc);
             res.json(r2);
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+        finally { if (soltar) soltar(); }
     });
 
     // Borrado MASIVO desde la Búsqueda (solo admin, contraseña). Recicla la carpeta de cada doc a la Papelera
@@ -2741,9 +2908,14 @@ export function rutasPanel() {
             if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ ok: false, motivo: 'id inválido' });
             const db = await conectarDB();
             const doc = await db.collection('biblioteca').findOne(
-                { _id: new ObjectId(req.params.id) }, { projection: { ruta_base: 1, titulo: 1, adjuntos: 1 } });
+                { _id: new ObjectId(req.params.id) }, { projection: { ruta_base: 1, titulo: 1, adjuntos: 1, nsfw: 1, obra: 1, coleccion: 1 } });
             if (!doc || !doc.ruta_base) return res.status(404).json({ ok: false, motivo: 'documento sin carpeta' });
+            // Un invitado sin permiso no lista la carpeta de una ficha que no puede ver (como la ficha: 404), ni,
+            // dentro de una colección, las carpetas y ficheros de los miembros ocultos (29-dic, informe de BiblioLud).
+            const condiciones = await condicionNsfwDocs(db, req.usuario);
+            if (condiciones && await docOcultoParaGuest(db, doc)) return res.status(404).json({ ok: false, motivo: 'documento sin carpeta' });
             const raiz = await raizExplorable(carpetaDeDoc(doc));
+            const ocultos = condiciones ? await rutasOcultasBajo(db, raiz, condiciones) : null;
             const sub = String(req.query.sub || '').replace(/^[\\/]+/, '');
             const objetivo = path.resolve(path.join(raiz, sub));
             if (objetivo !== path.resolve(raiz) && !objetivo.startsWith(path.resolve(raiz) + path.sep))
@@ -2753,13 +2925,18 @@ export function rutasPanel() {
             const adjSoloAdmin = new Set((doc.adjuntos || []).filter((a) => a.soloAdmin).map((a) => a.nombre));
             if (!esAdmin && sub && adjSoloAdmin.has(sub.split(/[\\/]/)[0]))
                 return res.status(403).json({ ok: false, motivo: 'material solo para administradores' });
+            if (ocultos && ocultos.dentroDeOculta(objetivo)) return res.status(404).json({ ok: false, motivo: 'carpeta no encontrada' });
             let ents; try { ents = await readdir(objetivo, { withFileTypes: true }); }
             catch { return res.status(404).json({ ok: false, motivo: 'carpeta no encontrada' }); }
             const entradas = [];
             for (const e of ents) {
                 if (e.name === '.ruta_fija' || e.name === '.transmedia') continue; // marcadores internos
                 if (!esAdmin && !sub && adjSoloAdmin.has(e.name)) continue; // adjunto solo-admin: oculto a invitados
+                // Los sidecars son una copia de la ficha (progreso de lectura, ubicación, adjuntos «solo admin»):
+                // tampoco los descarga `/descargar` sin testigo de administrador.
+                if (!esAdmin && /^registro\.(json|marc\.xml)$/i.test(e.name)) continue;
                 const abs = path.join(objetivo, e.name);
+                if (ocultos && ocultos.oculta(abs)) continue;   // carpeta o fichero de una ficha oculta
                 let bytes = 0; if (e.isFile()) { try { bytes = (await stat(abs)).size; } catch { /* */ } }
                 entradas.push({ nombre: e.name, dir: e.isDirectory(), bytes, web: '/recursos/' + path.relative(DIR_CDU, abs).split(path.sep).join('/') });
             }
@@ -3378,7 +3555,10 @@ export function rutasPanel() {
             const minLibros = Number(req.query.minLibros) || 0; // ≥ N obras
             const sinLibros = req.query.sinLibros === '1' || req.query.sinLibros === 'true'; // solo autores con 0 libros
             const soloIds = req.query.soloIds === '1';   // «☑ Todos»: todos los del filtro, en ligero
-            const r = await listarAutores(await conectarDB(), { q, limite, pagina, foto, bio, orden, rol, minLibros, sinLibros, soloIds });
+            const db = await conectarDB();
+            // Un invitado sin permiso NSFW no cuenta lo que no puede ver (utils/recuentos-ocultos.js).
+            const ocultos = (await ocultosPorEntidad(db, await condicionNsfwDocs(db, req.usuario))).personas;
+            const r = await listarAutores(db, { q, limite, pagina, foto, bio, orden, rol, minLibros, sinLibros, soloIds, ocultos });
             res.json({ ok: true, ...r }); // { autores, total, pagina, porPagina, capado }
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
@@ -3465,7 +3645,9 @@ export function rutasPanel() {
             const limite = Number(req.query.limite) || 60; // editoriales por página
             const pagina = Number(req.query.pagina) || 1;
             const orden = String(req.query.orden || 'libros'); // 'libros' | 'nombre'
-            const r2 = await listarEditoriales(await conectarDB(), { q, limite, pagina, orden });
+            const db = await conectarDB();
+            const ocultos = (await ocultosPorEntidad(db, await condicionNsfwDocs(db, req.usuario))).editoriales;
+            const r2 = await listarEditoriales(db, { q, limite, pagina, orden, ocultos });
             res.json({ ok: true, ...r2 }); // { editoriales, total, pagina, porPagina, capado }
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
@@ -3603,14 +3785,11 @@ export function rutasPanel() {
             const DIACRITICOS = new RegExp('[\\u0300-\\u036f]', 'g');
             const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(DIACRITICOS, '');
             const nq = norm(q);
-            const db = await conectarDB();
-            const descs = await db.collection('cdu_descripciones')
-                .find({ titulo_es: { $ne: null } }, { projection: { codigo: 1, titulo_es: 1 } }).toArray();
             const esCodigo = /^[\d.\-:'()/+ ]+$/.test(q);
-            // CDUs que TIENEN al menos un libro (distinct es barato) → solo se ofrecen materias con las que se
-            // puede filtrar de verdad. Una materia con libros bajo una SUB-CDU también cuenta (prefijo).
-            const presentes = (await db.collection('biblioteca').distinct('cdu')).filter(Boolean).map(String);
-            const tieneLibros = (cod) => presentes.some((c) => c === cod || c.startsWith(cod + '.') || c.startsWith(cod));
+            // Solo se ofrecen materias con las que se puede filtrar de verdad: las que tienen algún libro, también
+            // bajo una SUB-CDU (prefijo). Descripciones y prefijos salen de una caché (`materiasConLibros`).
+            const { descs, prefijos } = await materiasConLibros(await conectarDB());
+            const tieneLibros = (cod) => prefijos.has(cod);
             const cand = descs
                 .filter((d) => norm(d.titulo_es).includes(nq) || (esCodigo && String(d.codigo).startsWith(q)))
                 .filter((d) => tieneLibros(String(d.codigo)))
@@ -3939,10 +4118,60 @@ export function rutasPanel() {
     return r;
 }
 
+/**
+ * Lo que necesita el buscador de materias (`GET /cdu/descripciones`), en caché `MATERIAS_CACHE_MIN` (10 min): las
+ * descripciones con título y el conjunto de TODOS los prefijos de las CDU que tienen algún libro. Antes se leía todo
+ * en cada pulsación y cada candidata se comparaba con cada CDU presente en un bucle síncrono: con dos letras, miles
+ * por miles, y el servidor dejaba de atender (29-dic, informe de BiblioLud). Con el conjunto, «¿tiene libros esta
+ * materia?» es una consulta directa, con el mismo resultado que el `startsWith` de antes.
+ */
+let _materias = null;
+async function materiasConLibros(db) {
+    const MAX_MS = (Number(process.env.MATERIAS_CACHE_MIN) || 10) * 60000;
+    if (_materias && Date.now() - _materias.t < MAX_MS) return _materias.promesa;
+    const promesa = (async () => {
+        const [descs, presentes] = await Promise.all([
+            db.collection('cdu_descripciones').find({ titulo_es: { $ne: null } }, { projection: { codigo: 1, titulo_es: 1 } }).toArray(),
+            db.collection('biblioteca').distinct('cdu'),
+        ]);
+        const prefijos = new Set();
+        for (const c of presentes.filter(Boolean).map(String)) for (let i = 1; i <= c.length; i++) prefijos.add(c.slice(0, i));
+        return { descs, prefijos };
+    })();
+    _materias = { t: Date.now(), promesa };
+    promesa.catch(() => { _materias = null; });
+    return promesa;
+}
+
+/**
+ * ¿Puede quien pide `/descargar` llevarse un documento OCULTO por el filtro NSFW? Sí con una sesión que lo vea (admin,
+ * o invitado con permiso NSFW) o con el testigo `s` de un enlace compartido que permite descargar y cubre este
+ * documento (es él, o es de la obra/colección/selección compartida). El testigo de la sesión viaja en `token`.
+ */
+async function puedeDescargarOculto(db, req, doc) {
+    const sess = validar(tokenDe(req));
+    if (sess?.rol === 'admin') return true;
+    if (sess && await usuarioPuedeNsfw(sess.usuario)) return true;
+    const enlace = validarCompartir(String(req.query.s || ''));
+    if (!enlace || !enlace.descarga) return false;
+    const id = String(doc._id);
+    if (enlace.tipo === 'doc') return enlace.docId === id;
+    if (enlace.tipo === 'obra') return String(doc.obra || '') === enlace.docId;
+    if (enlace.tipo === 'coleccion') return String(doc.coleccion || '') === enlace.docId;
+    if (enlace.tipo === 'seleccion' && ObjectId.isValid(enlace.docId)) {
+        return !!(await db.collection('selecciones').findOne({ _id: new ObjectId(enlace.docId), docs: doc._id }, { projection: { _id: 1 } }));
+    }
+    return false;
+}
+
+// Las `descarga_url` de una vista compartida llevan su testigo (`&s=`): así `/descargar` deja bajar lo que ese
+// enlace comparte aunque sea material para adultos, y nada más.
+const conTestigo = (url, token) => (url && token && url.startsWith('/api/descargar/') ? `${url}&s=${encodeURIComponent(token)}` : url);
+
 // Datos PÚBLICOS de una ficha (vista compartida por QR): solo lo bibliográfico + portada. SIN ubicación
 // física, sin campos internos ni acceso al resto del catálogo. La descarga solo si el token la autoriza
 // y el medio es digital (un libro en papel no tiene fichero que bajar).
-async function fichaCompartida(docId, permiteDescarga, incluirAdjuntos = false) {
+async function fichaCompartida(docId, permiteDescarga, incluirAdjuntos = false, token = null) {
     if (!ObjectId.isValid(docId)) return null;
     const db = await conectarDB();
     const doc = await db.collection('biblioteca').findOne({ _id: new ObjectId(docId) });
@@ -3972,7 +4201,7 @@ async function fichaCompartida(docId, permiteDescarga, incluirAdjuntos = false) 
         valoracion: doc.valoracion || 0, sinopsis: doc.sinopsis || null,
         portada: doc.portada || null,
         descarga_url: !descargable ? null
-            : (enZip ? '/api/descargar/' + String(doc._id) + '?que=todo' : '/api/descargar/' + String(doc._id) + '?que=archivo'),
+            : conTestigo(enZip ? '/api/descargar/' + String(doc._id) + '?que=todo' : '/api/descargar/' + String(doc._id) + '?que=archivo', token),
         nombre_archivo: descargable ? (doc.nombre_archivo || null) : null,
         descarga_bytes,
         descarga_zip: descargable && enZip,
@@ -3981,7 +4210,7 @@ async function fichaCompartida(docId, permiteDescarga, incluirAdjuntos = false) 
 
 // Datos PÚBLICOS de un GRUPO compartido (colección u obra): su nombre + la lista de MIEMBROS (título, portada,
 // año, volumen) con la URL de descarga de cada uno. SIN ubicación física ni acceso al resto del catálogo.
-async function grupoCompartido(tipo, id, incluirAdjuntos = false) {
+async function grupoCompartido(tipo, id, incluirAdjuntos = false, token = null) {
     if (!ObjectId.isValid(id)) return null;
     const db = await conectarDB();
     const PROY = { titulo: 1, portada: 1, formatos: 1, 'año_edicion': 1, volumen_numero: 1, coleccion_numero: 1, ruta_base: 1, nombre_archivo: 1 };
@@ -4033,8 +4262,8 @@ async function grupoCompartido(tipo, id, incluirAdjuntos = false) {
             // más remedio que la carpeta en ZIP, pero el endpoint ya excluye para no-admins los adjuntos
             // «solo admin» y los sidecars con datos personales.
             descarga_url: !esDigital ? null
-                : (zipCarpeta ? '/api/descargar/' + String(m._id) + '?que=todo'
-                    : directo || (m.ruta_base ? '/api/descargar/' + String(m._id) + '?que=principal' : null)),
+                : conTestigo(zipCarpeta ? '/api/descargar/' + String(m._id) + '?que=todo'
+                    : directo || (m.ruta_base ? '/api/descargar/' + String(m._id) + '?que=principal' : null), token),
             descarga_bytes: bytes,
             // El fichero directo es exacto; una descarga en ZIP (carpeta con adjuntos, o escaneo multi-imagen) es aproximada.
             descarga_zip: !!(zipCarpeta || (esDigital && !directo && m.ruta_base)),
@@ -4065,8 +4294,13 @@ export function rutasPublicas() {
             if (!ObjectId.isValid(req.params.id)) return res.status(400).send('id inválido');
             const db = await conectarDB();
             const doc = await db.collection('biblioteca').findOne(
-                { _id: new ObjectId(req.params.id) }, { projection: { titulo: 1, ruta_base: 1, audios: 1, nombre_archivo: 1, adjuntos: 1 } });
+                { _id: new ObjectId(req.params.id) }, { projection: { titulo: 1, ruta_base: 1, audios: 1, nombre_archivo: 1, adjuntos: 1, nsfw: 1, obra: 1, coleccion: 1 } });
             if (!doc || !doc.ruta_base) return res.status(404).send('documento sin carpeta descargable');
+            // Material para adultos (29-dic, informe de BiblioLud): la ruta es pública (un <a download> no manda
+            // cabeceras), pero lo oculto solo se descarga con una sesión que pueda verlo o con el testigo `s` del
+            // enlace compartido que lo incluye (las vistas compartidas lo ponen en su `descarga_url`). Como la ficha: 404.
+            if (await docOcultoPorNsfw(db, doc) && !(await puedeDescargarOculto(db, req, doc)))
+                return res.status(404).send('documento sin carpeta descargable');
             const baseDir = carpetaDeDoc(doc);
             // Seguridad: la carpeta SIEMPRE debe caer dentro del árbol CDU (ruta_base la pone el servidor, no
             // el usuario; se valida igualmente para evitar cualquier fuga de ruta).
@@ -4210,8 +4444,8 @@ export function rutasPublicas() {
             const info = validarCompartir(req.params.token);
             if (!info) return res.status(404).json({ ok: false, motivo: 'enlace no válido' });
             const ficha = info.tipo === 'doc'
-                ? await fichaCompartida(info.docId, info.descarga, info.adjuntos)
-                : await grupoCompartido(info.tipo, info.docId, info.adjuntos);
+                ? await fichaCompartida(info.docId, info.descarga, info.adjuntos, req.params.token)
+                : await grupoCompartido(info.tipo, info.docId, info.adjuntos, req.params.token);
             if (!ficha) return res.status(404).json({ ok: false, motivo: 'no encontrado' });
             res.json({ ok: true, ficha });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }

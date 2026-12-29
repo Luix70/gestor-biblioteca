@@ -41,6 +41,35 @@ export async function tomarTurno(quien) {
     };
 }
 
+/**
+ * Como `tomarTurno`, pero sin esperar más de `ms`: la función que lo suelta, o null si no llegó a tiempo (y entonces
+ * sale de la cola, así que no se queda con un turno que nadie soltaría). Para una petición del panel que no puede
+ * colgarse detrás de una ingesta de veinte minutos: «Cancelar un alta» la usa para que ninguna ingesta añada un
+ * fichero a la ficha entre la comprobación y el borrado.
+ */
+export async function tomarTurnoConEspera(quien, ms) {
+    if (!dueno) return tomarTurno(quien);
+    let entrar;
+    const turno = new Promise((r) => { entrar = r; });
+    const plaza = { quien, entrar };
+    cola.push(plaza);
+    let temporizador;
+    const caduca = new Promise((r) => { temporizador = setTimeout(() => r(false), ms); });
+    const llego = await Promise.race([turno.then(() => true), caduca]);
+    clearTimeout(temporizador);
+    if (!llego) {
+        const i = cola.indexOf(plaza);
+        if (i >= 0) { cola.splice(i, 1); return null; }
+        // Entró justo al caducar: ya es suyo.
+    }
+    let suelto = false;
+    return () => {
+        if (suelto) return;
+        suelto = true;
+        siguiente();
+    };
+}
+
 /** Ejecuta `fn` con el turno y lo suelta pase lo que pase. */
 export async function conTurno(quien, fn) {
     const soltar = await tomarTurno(quien);

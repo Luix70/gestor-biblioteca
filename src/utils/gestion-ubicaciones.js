@@ -30,10 +30,14 @@ const setOrden = (o) => (Number.isFinite(o) ? { orden: o } : {});
 const claveEst = (e) => { const v = norm(e); return (v && v !== SIN) ? v : null; };
 
 // Árbol para la página de gestión: ámbito → estanterías, con conteos (de los docs) + NFC (del registro).
-export async function listarUbicacionesGestion(db) {
+// Para un invitado (29-dic, informe de BiblioLud): `condiciones` (utils/filtro-nsfw.js) deja fuera de los conteos lo
+// que no puede ver, y `sinNfc` quita el UID de las etiquetas (llega `nfc: null`, como una estantería sin etiqueta):
+// el UID es lo que hay que copiar para falsificar una etiqueta.
+export async function listarUbicacionesGestion(db, { condiciones = null, sinNfc = false } = {}) {
     const bib = db.collection('biblioteca'), reg = db.collection('ubicaciones');
     const [agg, registro] = await Promise.all([
         bib.aggregate([
+            ...(condiciones ? [{ $match: conCondiciones({}, condiciones) }] : []),
             { $group: { _id: { a: '$ubicacion.ambito', e: '$ubicacion.estanteria' }, n: { $sum: 1 } } },
         ]).toArray(),
         reg.find({}).toArray(),
@@ -50,8 +54,9 @@ export async function listarUbicacionesGestion(db) {
     for (const r of registro) {                  // mezclar registro: estanterías vacías pre-creadas + NFC
         const a = norm(r.ambito); if (!a) continue;
         const A = getAmb(a); const e = claveEst(r.estanteria);
-        if (e == null) { if (r.nfc_uid) A.nfc = r.nfc_uid; }
-        else { const E = getEst(A, e); if (r.nfc_uid) E.nfc = r.nfc_uid; if (Number.isFinite(r.orden)) E.orden = r.orden; }
+        const uid = sinNfc ? null : r.nfc_uid;
+        if (e == null) { if (uid) A.nfc = uid; }
+        else { const E = getEst(A, e); if (uid) E.nfc = uid; if (Number.isFinite(r.orden)) E.orden = r.orden; }
     }
     return [...mapa.values()]
         .map((A) => ({ ambito: A.ambito, n: A.n, nfc: A.nfc, estanterias: [...A.ests.values()].sort(ordEst) }))
