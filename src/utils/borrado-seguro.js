@@ -71,7 +71,10 @@ export async function retirarCarpeta(dir, etiqueta = 'retirada') {
     // Contenido real (incluidos comprimidos) o > umbral → SIEMPRE a la Papelera, nunca fs.rm.
     if (conContenido || bytes > UMBRAL_PAPELERA) {
         try {
-            await reciclarCarpeta(dir, etiqueta);
+            // reciclarCarpeta NO lanza: devuelve null cuando la Papelera no acepta la carpeta (y la
+            // conserva). Antes se contestaba «reciclada» igualmente y el llamante la daba por retirada.
+            const destino = await reciclarCarpeta(dir, etiqueta);
+            if (!destino) return 'conservada';
             return 'reciclada';
         } catch (e) {
             console.warn(`  ⚠ No se pudo reciclar «${path.basename(dir)}» (${e.message}): se CONSERVA (no se borra).`);

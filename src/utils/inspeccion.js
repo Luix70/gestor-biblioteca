@@ -226,13 +226,40 @@ export function rutaFicheroPapelera(sub, ruta) {
 
 /** Vacía la Papelera entera o una subcarpeta. Es la PAPELERA (último destino): borrar aquí es la
  *  acción explícita de "vaciar la basura" del usuario — fs.rm es correcto. */
-export async function vaciarPapelera(sub = null) {
-    if (sub) {
-        await fs.rm(path.join(DIR_RECICLAJE, path.basename(String(sub))), { recursive: true, force: true }).catch(() => {});
-        return { ok: true, vaciado: path.basename(String(sub)) };
+/**
+ * VACIAR la Papelera: BORRA DE VERDAD (lo único irreversible del panel). La contraseña la exige la ruta.
+ *   · `sub` = el nombre de UNA de sus subcarpetas, tal como la lista el panel. Tiene que ser exactamente eso: un
+ *     nombre sin separadores que exista DENTRO de la Papelera. Antes se hacía `path.basename(sub)`, que deja pasar
+ *     «..» (→ `rm -rf` de la carpeta que CONTIENE la Papelera) y «.» (la Papelera entera).
+ *   · Toda la Papelera solo con `todo: true` explícito: un `sub` vacío o ausente ya no significa «todo».
+ * Devuelve ok:false si algo no se pudo borrar (antes contestaba ok aunque fallara).
+ */
+export async function vaciarPapelera(sub = null, { todo = false } = {}) {
+    if (sub !== null && sub !== undefined && sub !== '') {
+        const nombre = String(sub);
+        if (nombre === '.' || nombre === '..' || /[\\/]/.test(nombre) || nombre !== path.basename(nombre)) {
+            return { ok: false, motivo: 'subcarpeta de la Papelera no válida' };
+        }
+        const ruta = path.join(DIR_RECICLAJE, nombre);
+        if (path.dirname(ruta) !== path.resolve(DIR_RECICLAJE) && path.dirname(ruta) !== DIR_RECICLAJE) {
+            return { ok: false, motivo: 'subcarpeta de la Papelera no válida' };
+        }
+        const existe = await fs.lstat(ruta).then(() => true, () => false);
+        if (!existe) return { ok: false, motivo: 'esa subcarpeta no está en la Papelera' };
+        try {
+            await fs.rm(ruta, { recursive: true, force: true });
+        } catch (e) {
+            return { ok: false, motivo: `no se pudo vaciar «${nombre}»: ${e.message}` };
+        }
+        return { ok: true, vaciado: nombre };
     }
+    if (todo !== true) return { ok: false, motivo: 'indica la subcarpeta, o «todo» para vaciar la Papelera entera' };
     let ents; try { ents = await fs.readdir(DIR_RECICLAJE, { withFileTypes: true }); } catch { ents = []; }
-    for (const e of ents) await fs.rm(path.join(DIR_RECICLAJE, e.name), { recursive: true, force: true }).catch(() => {});
+    const fallos = [];
+    for (const e of ents) {
+        await fs.rm(path.join(DIR_RECICLAJE, e.name), { recursive: true, force: true }).catch((err) => fallos.push(`${e.name}: ${err.message}`));
+    }
+    if (fallos.length) return { ok: false, vaciado: 'parcial', motivo: `no se pudieron borrar ${fallos.length}: ${fallos.slice(0, 3).join(' · ')}`, fallos };
     return { ok: true, vaciado: 'todo' };
 }
 
@@ -334,21 +361,46 @@ export async function reingestarCuarentena(idRel, { aSuSitio = false, pistas = n
     let movidos = 0;
     for (const a of archivos) {
         try {
+            const origen = path.join(depDir, a.name);
             const dirDestino = (aSuSitio && carpetaOriginalEnInbox(estado, a.name)) || DIR_INBOX;
             await fs.mkdir(dirDestino, { recursive: true });
             const destino = await destinoLibre(path.join(dirDestino, a.name));
             // El override va ANTES que el documento: el vigilante no debe ver el fichero sin sus pistas.
             let previo = null;
-            try { previo = JSON.parse(await fs.readFile(path.join(depDir, a.name + '.meta.json'), 'utf8')); } catch { /* no hay */ }
+            try { previo = JSON.parse(await fs.readFile(origen + '.meta.json', 'utf8')); } catch { /* no hay */ }
             if (conPistas || previo) {
                 await fs.writeFile(destino + '.meta.json', JSON.stringify({ ...(previo || {}), ...override }, null, 2));
             }
-            await fs.copyFile(path.join(depDir, a.name), destino);
+            await fs.copyFile(origen, destino);
+            // Solo cuando la copia del Inbox está entera se retira el original del depósito
+            // (con su .meta.json, que ya viaja fusionado junto a la copia).
+            const [tamOrigen, tamDestino] = await Promise.all([fs.stat(origen), fs.stat(destino)]);
+            if (tamOrigen.size === tamDestino.size) {
+                await fs.rm(origen, { force: true });
+                await fs.rm(origen + '.meta.json', { force: true });
+            }
             movidos++;
         } catch { /* sigue */ }
     }
-    if (movidos === archivos.length) await fs.rm(depDir, { recursive: true, force: true }).catch(() => {});
+    if (movidos === archivos.length) await retirarRestoDeDeposito(depDir, partes[0]);
     return { ok: movidos > 0, movidos, total: archivos.length };
+}
+
+/** Lo que QUEDA de un depósito ya reingestado: subcarpetas, la copia preparada (`.reemplazo/`),
+ *  ficheros vacíos, el `estado.json`… Antes se borraba todo con `fs.rm` sin pasar por la Papelera
+ *  (informe de BiblioLud, C4). Ahora: si no queda más que el `estado.json` (la bitácora del propio
+ *  depósito, que ya no describe nada), se borra; si queda cualquier otra cosa, la carpeta ENTERA va
+ *  a la Papelera bajo su categoría; y si la Papelera no la acepta, el depósito se queda donde está. */
+async function retirarRestoDeDeposito(depDir, categoria) {
+    let resto;
+    try { resto = await fs.readdir(depDir, { withFileTypes: true }); } catch { return; }
+    const soloBitacora = resto.every((e) => e.isFile() && e.name === 'estado.json');
+    if (soloBitacora) {
+        await fs.rm(depDir, { recursive: true, force: true }).catch(() => {});
+        return;
+    }
+    const dest = await reciclarCarpeta(depDir, 'cuarentena-reingestada', categoria);
+    if (!dest) console.warn(`⚠️ Reingestar: el resto del depósito ${depDir} no entró en la Papelera; se deja en la Cuarentena.`);
 }
 
 /** DESCARTA un depósito: mueve su CARPETA ENTERA (intacta, con `.reemplazo/` y sidecar) a la Papelera,

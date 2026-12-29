@@ -81,7 +81,7 @@ import { CATEGORIAS_SCRIPTS, catalogoParaPanel, scriptPorId, construirArgv } fro
 import { listarFichas, crearFicha, actualizarFicha, borrarFicha, entidadExiste, COL_POR_AMBITO, conMia, obtenerFicha, contarFichasDe } from './utils/fichas-lectura.js';
 import { sanearHtml } from './utils/sanear-html.js';
 import { listarSelecciones, crearSeleccion, editarSeleccion, borrarSeleccion, borrarSelecciones, fusionarSelecciones, seleccionesDeDocs, anadirDocs, quitarDocs, reemplazarDocs,
-         fichaSeleccion, docsDeSeleccion, seleccionesDeDoc } from './utils/selecciones.js';
+         fichaSeleccion, docsDeSeleccion, seleccionesDeDoc, conDueno, duenoDeSeleccion, contarSeleccionesDe } from './utils/selecciones.js';
 import { lanzarScript, estadoEjecutor, detenerScript } from './utils/ejecutor-scripts.js';
 import { setVerboso, getVerboso } from './utils/consola-timestamp.js';
 import { estadoVision, configurarProveedor, probarProveedor } from './utils/vision.js';
@@ -440,11 +440,10 @@ const LECTURAS_SOLO_ADMIN = new Set([
     '/documentos/completar-sinopsis/estado', '/documentos/eliminar-lote/estado', '/isbn/lote/estado',
     '/sanear/estado', '/busqueda/reindexar/estado', '/campanas',
 ]);
-// `/selecciones` (29-dic, informe de BiblioLud): son agrupaciones PERSONALES del admin —y muchas, listas de trabajo de
-// mantenimiento («Autores por revisar»…)—; la ficha ya solo se las enseñaba a él.
-const PREFIJOS_SOLO_ADMIN = ['/logs', '/inbox', '/cuarentena', '/papelera', '/saneamiento', '/isbn/', '/selecciones'];
-// Rutas con un id en medio.
-const PATRONES_SOLO_ADMIN = [/^\/documentos\/[^/]+\/selecciones$/];
+// (Las SELECCIONES no van aquí: cada cuenta lee las suyas y el admin todas — se filtran en sus propias rutas.)
+const PREFIJOS_SOLO_ADMIN = ['/logs', '/inbox', '/cuarentena', '/papelera', '/saneamiento', '/isbn/'];
+// Rutas con un id en medio (ninguna por ahora: el mecanismo se queda para la próxima).
+const PATRONES_SOLO_ADMIN = [];
 
 /** ¿Es esta lectura (GET) solo para el administrador? Pura: la usa el middleware y se puede probar sola. */
 export function lecturaSoloAdmin(ruta) {
@@ -555,8 +554,15 @@ export function rutasPanel() {
             res.download(abs, path.basename(abs));
         } catch (e) { if (!res.headersSent) res.status(500).send(e.message); }
     });
+    // VACIAR (borrado DEFINITIVO): solo admin y con su contraseña, sea una subcarpeta o toda la Papelera (esta,
+    // solo con `todo: true` explícito). Si algo no se pudo borrar, ok:false con el motivo (29-dic, informe §C).
     r.post('/papelera/vaciar', async (req, res) => {
-        try { res.json(await vaciarPapelera(req.body?.sub || null)); } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+        try {
+            if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
+            if (!(await verificarPasswordAdmin(req.body?.password))) return res.status(403).json({ ok: false, motivo: 'contraseña de administrador incorrecta' });
+            const r2 = await vaciarPapelera(req.body?.sub ?? null, { todo: req.body?.todo === true });
+            res.status(r2.ok ? 200 : 400).json(r2);
+        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     // Restaurar una subcarpeta a su ubicación original (usa el manifiesto). Solo admin.
     r.post('/papelera/restaurar', async (req, res) => {
@@ -1331,9 +1337,12 @@ export function rutasPanel() {
             if (obrasCsv.length) extras.push({ obra: { $in: obrasCsv } });
             // SELECCIÓN PERSONAL: la pertenencia vive en la selección, así que se traduce a un `_id $in` —
             // el mismo mecanismo que ya usan el filtro por ids y los aciertos del índice de búsqueda.
-            // El filtro por selección, solo para el admin (las selecciones son suyas): a un invitado se le ignora.
-            if (req.query.seleccion && req.usuario?.rol === 'admin') {
-                const idsSel = await docsDeSeleccion(db, String(req.query.seleccion));
+            // La selección vale para el admin y para su DUEÑO; para cualquier otro es como si no existiera: resultado
+            // VACÍO (nunca el catálogo entero sin filtrar, que es lo que daba ignorarla).
+            if (req.query.seleccion) {
+                const dueno = req.usuario?.rol === 'admin' ? null : await duenoDeSeleccion(db, String(req.query.seleccion));
+                const permitida = req.usuario?.rol === 'admin' || (dueno && dueno.creada_por === req.usuario?.usuario);
+                const idsSel = permitida ? await docsDeSeleccion(db, String(req.query.seleccion)) : [];
                 extras.push({ _id: { $in: idsSel.length ? idsSel : [new ObjectId()] } });
             }
             // NSFW: los invitados no ven material marcado (ni el que cuelga de una obra/colección nsfw).
@@ -2433,7 +2442,12 @@ export function rutasPanel() {
     //   → null si puede, o {status, motivo}.
     const accesoEntidadFicha = async (db, req, ambito, ref) => {
         if (esAdminFicha(req)) return null;
-        if (ambito === 'seleccion') return { status: 403, motivo: 'solo administradores' };
+        // La nota de una SELECCIÓN: solo sobre una selección suya (las selecciones son de cada cuenta, §G).
+        if (ambito === 'seleccion') {
+            const d = await duenoDeSeleccion(db, ref);
+            if (!d || d.efimera) return { status: 404, motivo: 'la entidad enlazada no existe' };
+            return d.creada_por === req.usuario?.usuario ? null : { status: 403, motivo: 'esa selección no es tuya' };
+        }
         if (!(await ocultarNsfw(req.usuario))) return null;
         const id = new ObjectId(ref);
         if (ambito === 'documento') {
@@ -3930,32 +3944,100 @@ export function rutasPanel() {
     // ── SELECCIONES PERSONALES: agrupaciones arbitrarias y curadas (un libro puede estar en VARIAS). La
     //    pertenencia vive en la propia selección (`docs[]`), no en el libro → el pipeline ni se entera.
     //    El «comentario» de una selección son sus FICHAS DE LECTURA con ambito:'seleccion'. ──
+    //    DUEÑO (29-dic, informe de BiblioLud §G): el administrador ve y toca todas; un invitado, solo las suyas
+    //    (`creada_por` = la cuenta de la sesión; sin dueño = del admin). La puerta de escrituras (auth.js·
+    //    ESCRITURAS_INVITADO) deja pasar a un invitado SOLO crear, editar, borrar, añadir/quitar/reemplazar y la
+    //    consulta «de-documentos»; el dueño se comprueba aquí. Fusionar, borrar en lote y compartir: solo admin.
+    //    A un invitado sin permiso NSFW no se le dejan meter ni ver (ni contar) documentos ocultos.
+    const esAdminSel = (req) => req.usuario?.rol === 'admin';
+    const duenoSel = (req) => (esAdminSel(req) ? null : req.usuario?.usuario || '\u0000sin-usuario');
+    // De `ids`, los que esta sesión puede ver (todos para el admin o un invitado con permiso NSFW). Cadenas.
+    const idsVisiblesSel = async (db, req, ids) => {
+        const lista = (Array.isArray(ids) ? ids : String(ids || '').split(',')).map((x) => String(x).trim()).filter((x) => ObjectId.isValid(x));
+        const cond = await condicionNsfwDocs(db, req.usuario);
+        if (!cond || !lista.length) return lista;
+        const vis = await db.collection('biblioteca')
+            .find(conCondiciones({ _id: { $in: lista.map((x) => new ObjectId(x)) } }, cond), { projection: { _id: 1 } }).toArray();
+        const ok = new Set(vis.map((d) => String(d._id)));
+        return lista.filter((x) => ok.has(x));
+    };
+    // Cuántos de estos miembros ve la sesión (para el `n` de un invitado sin permiso NSFW).
+    const contarVisiblesSel = async (db, cond, docs) => {
+        if (!cond || !docs?.length) return (docs || []).length;
+        return db.collection('biblioteca').countDocuments(conCondiciones({ _id: { $in: docs } }, cond));
+    };
+    // ¿Puede esta sesión MODIFICAR la selección? → null si sí, o {status, motivo}. Ajena → 403; inexistente o
+    // efímera (respaldo de un enlace compartido: no se toca desde aquí) para un invitado → 404.
+    const vetoSeleccion = async (db, req, id) => {
+        if (!ObjectId.isValid(String(id))) return { status: 400, motivo: 'id inválido' };
+        if (esAdminSel(req)) return null;
+        const d = await duenoDeSeleccion(db, id);
+        if (!d || d.efimera) return { status: 404, motivo: 'selección no encontrada' };
+        if (d.creada_por !== req.usuario?.usuario) return { status: 403, motivo: 'esa selección no es tuya' };
+        return null;
+    };
+    const topeDocsInvitado = () => Number(process.env.SELECCIONES_DOCS_MAX_INVITADO) || 2000;
     r.get('/selecciones', async (req, res) => {
-        try { res.json({ ok: true, selecciones: await listarSelecciones(await conectarDB()) }); }
-        catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+        try {
+            const db = await conectarDB();
+            const cond = esAdminSel(req) ? null : await condicionNsfwDocs(db, req.usuario);
+            const filas = await listarSelecciones(db, { creadaPor: duenoSel(req), conDocs: !!cond });
+            const selecciones = [];
+            for (const f of filas) {
+                const { docs, ...resto } = f;
+                if (cond) resto.n = await contarVisiblesSel(db, cond, docs);
+                selecciones.push(conDueno(resto, req.usuario?.usuario));
+            }
+            res.json({ ok: true, selecciones });
+        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     r.get('/selecciones/:id', async (req, res) => {
         try {
-            const sel = await fichaSeleccion(await conectarDB(), req.params.id);
-            if (!sel) return res.status(404).json({ ok: false, motivo: 'selección no encontrada' });
-            res.json({ ok: true, seleccion: sel });
+            const db = await conectarDB();
+            const sel = await fichaSeleccion(db, req.params.id);
+            // A un invitado, la ajena (o el respaldo efímero de un enlace) es como si no existiera.
+            const ajena = sel && !esAdminSel(req) && (sel.efimera || (sel.creada_por || '') !== req.usuario?.usuario);
+            if (!sel || ajena) return res.status(404).json({ ok: false, motivo: 'selección no encontrada' });
+            if (!esAdminSel(req)) {
+                const visibles = new Set(await idsVisiblesSel(db, req, (sel.docs || []).map(String)));
+                sel.docs = (sel.docs || []).filter((d) => visibles.has(String(d)));
+                sel.n = sel.docs.length;
+            }
+            res.json({ ok: true, seleccion: conDueno(sel, req.usuario?.usuario) });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
-    // CREAR: admite `docs` para que nazca YA poblada desde la selección múltiple del catálogo.
+    // CREAR: admite `docs` para que nazca YA poblada desde la selección múltiple del catálogo. El dueño, de la sesión.
     r.post('/selecciones', async (req, res) => {
-        try { res.json(await crearSeleccion(await conectarDB(), req.body || {})); }
-        catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+        try {
+            const db = await conectarDB();
+            const body = req.body || {};
+            if (esAdminSel(req)) return res.json(await crearSeleccion(db, { ...body, creadaPor: req.usuario?.usuario }));
+            // Invitado: solo nombre, descripción y documentos que puede ver (nada de efímeras), con sus topes.
+            const tope = Number(process.env.SELECCIONES_MAX_INVITADO) || 100;
+            if ((await contarSeleccionesDe(db, req.usuario.usuario)) >= tope)
+                return res.status(409).json({ ok: false, motivo: `has llegado al máximo de selecciones (${tope})` });
+            const docs = await idsVisiblesSel(db, req, body.docs);
+            if (docs.length > topeDocsInvitado())
+                return res.status(413).json({ ok: false, motivo: `una selección admite como mucho ${topeDocsInvitado()} documentos` });
+            res.json(await crearSeleccion(db, { nombre: body.nombre, descripcion: body.descripcion, docs, creadaPor: req.usuario.usuario }));
+        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     r.post('/selecciones/:id/editar', async (req, res) => {
-        try { res.json(await editarSeleccion(await conectarDB(), req.params.id, req.body || {})); }
-        catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+        try {
+            const db = await conectarDB();
+            const veto = await vetoSeleccion(db, req, req.params.id);
+            if (veto) return res.status(veto.status).json({ ok: false, motivo: veto.motivo });
+            res.json(await editarSeleccion(db, req.params.id, req.body || {}, { creadaPor: duenoSel(req) }));
+        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     // En LOTE (página Selecciones: marcar varias). Borrar NO toca los documentos; fusionar une sus documentos en la
     // primera marcada y borra las demás.
-    // Selecciones que contienen alguno de los documentos dados (POST: pueden ser muchos ids).
+    // Selecciones que contienen alguno de los documentos dados (POST: pueden ser muchos ids). Las de la sesión.
     r.post('/selecciones/de-documentos', async (req, res) => {
-        try { res.json({ ok: true, selecciones: await seleccionesDeDocs(await conectarDB(), req.body?.ids) }); }
-        catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+        try {
+            const sels = await seleccionesDeDocs(await conectarDB(), req.body?.ids, { creadaPor: duenoSel(req) });
+            res.json({ ok: true, selecciones: sels.map((x) => conDueno(x, req.usuario?.usuario)) });
+        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     r.post('/selecciones/borrar-lote', async (req, res) => {
         if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
@@ -3968,26 +4050,56 @@ export function rutasPanel() {
         catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     r.post('/selecciones/:id/borrar', async (req, res) => {
-        try { res.json(await borrarSeleccion(await conectarDB(), req.params.id)); }
-        catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+        try {
+            const db = await conectarDB();
+            const veto = await vetoSeleccion(db, req, req.params.id);
+            if (veto) return res.status(veto.status).json({ ok: false, motivo: veto.motivo });
+            res.json(await borrarSeleccion(db, req.params.id, { creadaPor: duenoSel(req) }));
+        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     // AÑADIR / QUITAR miembros ($addToSet / $pull: añadir dos veces es inofensivo; los libros no se tocan).
+    // Un invitado solo añade lo que puede ver y hasta su tope de documentos por selección.
+    const cabenEnSeleccion = async (db, id, nuevos) => {
+        const sel = await db.collection('selecciones').findOne({ _id: new ObjectId(String(id)) }, { projection: { docs: 1 } });
+        const ya = new Set((sel?.docs || []).map(String));
+        return ya.size + nuevos.filter((x) => !ya.has(String(x))).length <= topeDocsInvitado();
+    };
     r.post('/selecciones/:id/anadir', async (req, res) => {
-        try { res.json(await anadirDocs(await conectarDB(), req.params.id, req.body?.ids)); }
-        catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+        try {
+            const db = await conectarDB();
+            const veto = await vetoSeleccion(db, req, req.params.id);
+            if (veto) return res.status(veto.status).json({ ok: false, motivo: veto.motivo });
+            const ids = esAdminSel(req) ? req.body?.ids : await idsVisiblesSel(db, req, req.body?.ids);
+            if (!esAdminSel(req) && !(await cabenEnSeleccion(db, req.params.id, ids)))
+                return res.status(413).json({ ok: false, motivo: `una selección admite como mucho ${topeDocsInvitado()} documentos` });
+            res.json(await anadirDocs(db, req.params.id, ids, { creadaPor: duenoSel(req) }));
+        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     r.post('/selecciones/:id/reemplazar', async (req, res) => {
-        try { res.json(await reemplazarDocs(await conectarDB(), req.params.id, req.body?.ids)); }
-        catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+        try {
+            const db = await conectarDB();
+            const veto = await vetoSeleccion(db, req, req.params.id);
+            if (veto) return res.status(veto.status).json({ ok: false, motivo: veto.motivo });
+            const ids = esAdminSel(req) ? req.body?.ids : await idsVisiblesSel(db, req, req.body?.ids);
+            if (!esAdminSel(req) && ids.length > topeDocsInvitado())
+                return res.status(413).json({ ok: false, motivo: `una selección admite como mucho ${topeDocsInvitado()} documentos` });
+            res.json(await reemplazarDocs(db, req.params.id, ids, { creadaPor: duenoSel(req) }));
+        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     r.post('/selecciones/:id/quitar', async (req, res) => {
-        try { res.json(await quitarDocs(await conectarDB(), req.params.id, req.body?.ids)); }
-        catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+        try {
+            const db = await conectarDB();
+            const veto = await vetoSeleccion(db, req, req.params.id);
+            if (veto) return res.status(veto.status).json({ ok: false, motivo: veto.motivo });
+            res.json(await quitarDocs(db, req.params.id, req.body?.ids, { creadaPor: duenoSel(req) }));
+        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
-    // ¿En qué selecciones está este documento? (consulta inversa por el índice sobre `docs`).
+    // ¿En qué selecciones está este documento? (consulta inversa por el índice sobre `docs`). Las de la sesión.
     r.get('/documentos/:id/selecciones', async (req, res) => {
-        try { res.json({ ok: true, selecciones: await seleccionesDeDoc(await conectarDB(), req.params.id) }); }
-        catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+        try {
+            const sels = await seleccionesDeDoc(await conectarDB(), req.params.id, { creadaPor: duenoSel(req) });
+            res.json({ ok: true, selecciones: sels.map((x) => conDueno(x, req.usuario?.usuario)) });
+        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     // COMPARTIR una selección: enlace/QR de SOLO LECTURA (previsualizar y descargar; nunca modificar), con
     // caducidad opcional. Si la selección es EFÍMERA (respaldo de un enlace ad-hoc), su TTL sigue al del enlace.

@@ -15,7 +15,9 @@
  *   · los lectores y buscadores que traen texto con HTML (EPUB/OPF, Google Books, sinopsis por ISBN);
  *   · los nombres de personas, editoriales y colecciones antes de resolverlos;
  *   · `scripts/decodificar-entidades.js` — lo que ya estaba en la base.
+ * Desde el 29-dic deshace también el MOJIBAKE (`utils/mojibake.js`: «GaldÃ³s» → «Galdós») por las mismas puertas.
  */
+import { repararMojibake } from './mojibake.js';
 
 // Entidades con nombre que aparecen de verdad en textos bibliográficos (Latin-1, tipografía, griego). Una
 // entidad desconocida se deja TAL CUAL: mejor un «&foo;» visible que inventar un carácter.
@@ -156,7 +158,9 @@ export function quitarMarcasNoAlfabetizar(texto) {
  */
 export function limpiarTextoHtml(texto, { multilinea = false } = {}) {
     if (typeof texto !== 'string') return texto;
-    let s = decodificarEntidades(texto);
+    // Primero el MOJIBAKE (UTF-8 leído como Latin-1: «GaldÃ³s» → «Galdós»; utils/mojibake.js, 29-dic): esta es la
+    // puerta de texto común de la ingesta y de los nombres de autores/editoriales/colecciones.
+    let s = decodificarEntidades(repararMojibake(texto));
     // Tras decodificar pueden aparecer etiquetas que venían escapadas («&lt;em&gt;» → «<em>»).
     s = quitarEtiquetas(s).normalize('NFC');   // NFC: «Schro&#776;dinger» = o + diéresis combinante → «ö»
     s = s.replace(RE_INVISIBLES, '').replace(RE_ESPACIOS_RAROS, ' ').replace(/[\u2028\u2029]/g, '\n').replace(/\r\n?/g, '\n');
@@ -175,7 +179,7 @@ export function limpiarTextoHtml(texto, { multilinea = false } = {}) {
  */
 export function tieneHtml(texto, { multilinea = false } = {}) {
     if (typeof texto !== 'string') return false;
-    let s = quitarEtiquetas(decodificarEntidades(texto));
+    let s = quitarEtiquetas(decodificarEntidades(repararMojibake(texto)));
     if (!multilinea) s = quitarMarcasNoAlfabetizar(s);
     return s !== texto;
 }

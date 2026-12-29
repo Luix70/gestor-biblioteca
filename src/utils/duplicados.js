@@ -23,7 +23,9 @@ import { ObjectId } from 'mongodb';
 import { conectarDB } from '../database.js';
 import { carpetaDeDoc, archivoOriginal, numeroPaginasPdf } from '../mantenimiento/util-mantenimiento.js';
 import { calcularHashArchivo } from './hash-archivo.js';
-import { reciclar } from './papelera.js';
+import { constants as fsConst } from 'fs';
+import { reciclar, reciclarCarpeta } from './papelera.js';
+import { destinoLibre } from './mover-arbol.js';
 import { resolverNombres, aRegistroLegible, escribirSidecars } from './registro.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -181,8 +183,9 @@ export async function resolverDuplicado(idRel, quedarse) {
         let movidos = 0;
         for (const f of ficherosEntrante) {
             try {
-                const destino = path.join(DIR_INBOX, path.basename(f));
-                await fs.copyFile(f, destino);
+                // Nombre LIBRE en el Inbox: un fichero que ya estuviera ahí con ese nombre no se pisa (29-dic).
+                const destino = await destinoLibre(path.join(DIR_INBOX, path.basename(f)));
+                await fs.copyFile(f, destino, fsConst.COPYFILE_EXCL);
                 const [o, d] = await Promise.all([fs.stat(f), fs.stat(destino)]);
                 if (o.size === d.size) {
                     await fs.writeFile(destino + '.meta.json', JSON.stringify({ forzar_nuevo: true }, null, 2), 'utf8');
@@ -212,15 +215,22 @@ export async function resolverDuplicado(idRel, quedarse) {
         return { ok: false, motivo: 'el catalogado es un TOMO de obra multivolumen: resuélvelo desde Obras para no romper la obra' };
 
     if (doc) {
-        // 1) Reciclar la carpeta del catalogado. Si NO queda vacía (algo no se recicló) → abortar:
-        //    no borramos el doc ni movemos nada (nunca perder datos, nunca dejar a medias).
+        // 1) Reciclar la carpeta del catalogado ENTERA (con sus subcarpetas: material, audio, capítulos…) con
+        //    papelera·reciclarCarpeta — copia el árbol, verifica nº de ficheros y bytes, y solo entonces borra el
+        //    origen. Si no se pudo, el origen sigue intacto y de verdad no ha cambiado nada. (Antes se reciclaban
+        //    solo los ficheros del primer nivel: con subcarpetas ya estaban en la Papelera cuando contestaba
+        //    «acción cancelada (sin cambios)». 29-dic, informe de BiblioLud §C.)
         const carpeta = carpetaDeDoc(doc);
-        const entradas = await fs.readdir(carpeta, { withFileTypes: true }).catch(() => []);
-        const ficheros = entradas.filter(e => e.isFile()).map(e => path.join(carpeta, e.name));
-        if (ficheros.length) await reciclar(ficheros, `reemplazado-${doc.isbn || doc.titulo || String(doc._id)}`);
-        const sigue = (await fs.readdir(carpeta).catch(() => [])).length;
-        if (sigue) return { ok: false, motivo: 'no se pudo reciclar por completo la carpeta del catalogado: acción cancelada (sin cambios)' };
-        await fs.rm(carpeta, { recursive: true, force: true }).catch(() => {});
+        // Una carpeta que es también de OTRA ficha no se recicla: se llevaría sus ficheros.
+        const otro = doc.ruta_base
+            ? await db.collection('biblioteca').findOne({ _id: { $ne: doc._id }, ruta_base: doc.ruta_base }, { projection: { _id: 1 } })
+            : null;
+        if (otro) return { ok: false, motivo: `la carpeta del catalogado es también de la ficha ${otro._id}: resuélvelo a mano (sin cambios)` };
+        const hayCarpeta = await fs.stat(carpeta).then((st) => st.isDirectory(), () => false);
+        if (hayCarpeta) {
+            const reciclada = await reciclarCarpeta(carpeta, `reemplazado-${doc.isbn || doc.titulo || String(doc._id)}`);
+            if (!reciclada) return { ok: false, motivo: 'no se pudo reciclar la carpeta del catalogado: acción cancelada (sin cambios)' };
+        }
         // 2) Borrar el documento catalogado (el entrante lo reemplazará al recatalogarse).
         await db.collection('biblioteca').deleteOne({ _id: doc._id }).catch(() => {});
     }
@@ -230,8 +240,8 @@ export async function resolverDuplicado(idRel, quedarse) {
     let movidos = 0;
     for (const f of ficherosEntrante) {
         try {
-            const destino = path.join(DIR_INBOX, path.basename(f));
-            await fs.copyFile(f, destino);
+            const destino = await destinoLibre(path.join(DIR_INBOX, path.basename(f)));   // nunca pisar el Inbox
+            await fs.copyFile(f, destino, fsConst.COPYFILE_EXCL);
             const [o, d] = await Promise.all([fs.stat(f), fs.stat(destino)]);
             if (o.size === d.size) movidos++;
         } catch { /* sigue con el resto */ }

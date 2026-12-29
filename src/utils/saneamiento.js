@@ -18,6 +18,8 @@ const RAIZ = path.resolve(__dirname, '..', '..');
 const resolver = (p, def) => { const v = p || def; return path.isAbsolute(v) ? v : path.resolve(RAIZ, v); };
 const DIR_CUARENTENA = resolver(process.env.PATH_CUARENTENA, 'Cuarentena');
 const SUBDIR_REEMPLAZO = '.reemplazo';
+// Donde qpdf escribe una reparación ANTES de que sustituya a `.reemplazo/` (solo si sale bien).
+const SUBDIR_REPARACION_TMP = '.reparacion-tmp';
 
 const DEFECTO_FUENTES = [
     { nombre: "Anna's Archive", url: 'https://annas-archive.gl/search?q={q}' },
@@ -41,6 +43,13 @@ function depDirDe(idDeposito) {
     if (partes.length < 2) return { error: 'identificador de depósito inválido' };
     if (partes[0] === 'duplicados') return { error: 'los duplicados se resuelven desde su comparador' };
     return { id: partes.join('/'), dir: path.join(DIR_CUARENTENA, ...partes) };
+}
+
+/** Aparta a la Papelera la copia preparada (`.reemplazo/`) que se va a sustituir. true si ya no está
+ *  (no había, o la Papelera la aceptó); false si la Papelera la rechazó y por tanto se conserva. */
+async function apartarCandidatoAnterior(repDir, depDir) {
+    const r = await retirarCarpeta(repDir, `candidato-sustituido-${path.basename(depDir)}`);
+    return r !== 'conservada';
 }
 
 /** Primeros n bytes de un fichero (para comprobar la firma). */
@@ -83,9 +92,13 @@ export async function prepararReemplazo(idDeposito, rutaSubida, { nombreOriginal
         return { ok: false, motivo: `el fichero no parece un ${ext.toUpperCase() || 'documento'} válido (¿una página de error?)` };
     }
 
-    // Dejar la copia LISTA en `.reemplazo/` (sustituye una anterior si la hubiera).
+    // Dejar la copia LISTA en `.reemplazo/`. Una copia anterior va a la Papelera (antes: fs.rm sin
+    // Papelera, informe de BiblioLud C5); si la Papelera no la acepta, no se sustituye.
     const repDir = path.join(depDir, SUBDIR_REEMPLAZO);
-    await fs.rm(repDir, { recursive: true, force: true }).catch(() => {});
+    if (!(await apartarCandidatoAnterior(repDir, depDir))) {
+        await reciclar([rutaSubida], 'subida-saneamiento').catch(() => {});
+        return { ok: false, motivo: 'no se pudo apartar a la Papelera la copia preparada anterior; no se ha sustituido' };
+    }
     await fs.mkdir(repDir, { recursive: true });
     await fs.copyFile(rutaSubida, path.join(repDir, nombre));
     await reciclar([rutaSubida], 'subida-saneamiento').catch(() => {}); // temporal de multer
@@ -126,17 +139,27 @@ export async function repararDeposito(idDeposito) {
         && path.extname(e.name).toLowerCase() === '.pdf');
     if (!roto) return { ok: false, motivo: 'en este depósito no hay un PDF que reparar (solo se pueden reparar PDF)' };
 
+    // Se repara en una carpeta TEMPORAL y solo si sale bien sustituye a `.reemplazo/`. Antes se
+    // borraba primero la copia preparada (sin Papelera) y, si la reparación fallaba, el depósito se
+    // quedaba marcado «listo» sin copia (informe de BiblioLud C5).
     const origen = path.join(depDir, roto.name);
     const repDir = path.join(depDir, SUBDIR_REEMPLAZO);
-    await fs.rm(repDir, { recursive: true, force: true }).catch(() => {});
-    await fs.mkdir(repDir, { recursive: true });
-    const destino = path.join(repDir, roto.name);
+    const tmpDir = path.join(depDir, SUBDIR_REPARACION_TMP);
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {}); // restos de un intento anterior (derivados)
+    await fs.mkdir(tmpDir, { recursive: true });
+    const destinoTmp = path.join(tmpDir, roto.name);
 
-    const inf = await repararPdf(origen, destino);
+    const inf = await repararPdf(origen, destinoTmp);
     if (!inf.ok) {
-        await fs.rm(repDir, { recursive: true, force: true }).catch(() => {});
+        // Lo que haya escrito qpdf es un derivado a medias del original, que sigue intacto.
+        await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
         return { ok: false, sinQpdf: !!inf.sinQpdf, motivo: inf.sinQpdf ? 'qpdf no está instalado en el contenedor' : inf.motivo };
     }
+    if (!(await apartarCandidatoAnterior(repDir, depDir))) {
+        await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+        return { ok: false, motivo: 'no se pudo apartar a la Papelera la copia preparada anterior; no se ha sustituido' };
+    }
+    await fs.rename(tmpDir, repDir);
 
     const estadoPath = path.join(depDir, 'estado.json');
     let estado = {}; try { estado = JSON.parse(await fs.readFile(estadoPath, 'utf8')); } catch { /* sin estado previo */ }
@@ -218,11 +241,19 @@ async function catalogarPreparado(idDeposito) {
         console.error(`🩹 Saneamiento FALLÓ (${idDeposito}): ${e.message}`);
         return { ok: false, motivo: e.message };
     }
-    // Éxito → retirar el depósito (original roto + sidecar + .reemplazo) a la Papelera.
-    let archivos = [];
-    try { archivos = (await fs.readdir(depDir)).filter(n => n !== SUBDIR_REEMPLAZO).map(n => path.join(depDir, n)); } catch { /* */ }
-    await reciclar(archivos, 'saneado-ilegible');
-    await fs.rm(depDir, { recursive: true, force: true }).catch(() => {});
+    // Éxito → el depósito ENTERO (original roto, sidecar, subcarpetas y lo que quede en `.reemplazo/`)
+    // va a la Papelera. Antes se reciclaban solo los ficheros del primer nivel y luego se borraba la
+    // carpeta aunque la Papelera no los hubiera aceptado (informe de BiblioLud C6). Si la Papelera no
+    // la acepta, el depósito se queda en la Cuarentena SIN «listo» (ya está catalogado: no debe volver
+    // a entrar en el «Procesar» por lotes) y con la nota de dónde quedó.
+    const enPapelera = await reciclarCarpeta(depDir, 'saneado-ilegible', path.basename(path.dirname(depDir)));
+    if (!enPapelera) {
+        for (const k of ['listo', 'error_proceso']) delete estado[k];
+        estado.catalogado_como = String(resultado._id);
+        estado.aviso = 'catalogado, pero la Papelera no aceptó el depósito: se conserva aquí; descártalo cuando quieras';
+        await fs.writeFile(estadoPath, JSON.stringify(estado, null, 2), 'utf8').catch(() => {});
+        console.warn(`🩹 Saneamiento (${idDeposito}): catalogado, pero el depósito no entró en la Papelera → se conserva.`);
+    }
     console.log(`🩹 Saneamiento OK (${idDeposito}): «${resultado.documento?.titulo || '—'}» (${resultado.operacion}).`);
     return { ok: true, id: String(resultado._id), titulo: resultado.documento?.titulo || null, operacion: resultado.operacion };
 }

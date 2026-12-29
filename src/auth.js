@@ -164,13 +164,18 @@ function tokenDe(req) {
 const POST_LECTURA = new Set(['/catalogo']);
 
 // ESCRITURAS PERMITIDAS A UN INVITADO (29-dic): solo sus FICHAS DE LECTURA — crear, editar, borrar y subir una
-// imagen al texto. Excepción ACOTADA a la puerta de mutaciones: estos patrones exactos y nada más (ni otra ruta
-// bajo /fichas-lectura). Que la ficha sea SUYA, y que pueda ver aquello a lo que la enlaza, lo comprueba cada
-// ruta (api-panel «FICHAS DE LECTURA», app.js «/fichas-lectura/:id/imagen»): aquí solo se deja pasar.
+// imagen al texto — y sus SELECCIONES — crear, renombrar, borrar, añadir/quitar/reemplazar documentos y la consulta
+// POST «de-documentos» (no escribe). Excepción ACOTADA a la puerta de mutaciones: estos patrones exactos y nada
+// más (ni fusionar, ni borrar en lote, ni compartir, ni otra ruta). Que la ficha o la selección sea SUYA, y que
+// pueda ver lo que enlaza o añade, lo comprueba cada ruta (api-panel «FICHAS DE LECTURA» y «SELECCIONES», app.js
+// «/fichas-lectura/:id/imagen»): aquí solo se deja pasar.
 const ESCRITURAS_INVITADO = [
     /^\/fichas-lectura$/,
     /^\/fichas-lectura\/[0-9a-f]{24}$/,
     /^\/fichas-lectura\/[0-9a-f]{24}\/(borrar|imagen)$/,
+    /^\/selecciones$/,
+    /^\/selecciones\/de-documentos$/,
+    /^\/selecciones\/[0-9a-f]{24}\/(editar|borrar|anadir|quitar|reemplazar)$/,
 ];
 const escrituraDeInvitado = (req) => req.method === 'POST' && ESCRITURAS_INVITADO.some((re) => re.test(req.path));
 

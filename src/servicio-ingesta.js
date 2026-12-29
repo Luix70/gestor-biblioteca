@@ -38,6 +38,7 @@ import { decidirLote, esCduGruesa } from './utils/refinar-cdu.js';
 import { conOrigenIA } from './utils/uso-ia.js';
 import { imagenesAPdf } from './utils/escaneo-a-pdf.js';
 import { tituloPorObraDelAutor } from './utils/titulo-autor.js';
+import { repararMojibake } from './utils/mojibake.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ = path.resolve(__dirname, '..');
@@ -79,6 +80,11 @@ async function carpetaOcupadaPorOtroDoc(carpeta, webRuta, miId) {
 }
 
 /** Copia los archivos del recurso y materializa las imágenes en la carpeta CDU destino. */
+// Nombre con el que un fichero entra en el árbol CDU: el suyo, con el MOJIBAKE deshecho («SeÃ±or.epub» →
+// «Señor.epub», utils/mojibake.js; 29-dic). La copia, `nombre_archivo` y la huella del hash usan TODOS este mismo
+// nombre, o la ficha apuntaría a un fichero que no está.
+const nombreEnCatalogo = (ruta) => repararMojibake(path.basename(ruta));
+
 async function copiarArchivos(carpetaFs, rutaWeb, rutasOriginales, activos) {
     await fs.mkdir(carpetaFs, { recursive: true });
 
@@ -91,8 +97,8 @@ async function copiarArchivos(carpetaFs, rutaWeb, rutasOriginales, activos) {
     //    sobre el destino + rm en fallo borraba el original ya catalogado).
     const originalesOk = [];
     for (const r of rutasOriginales) {
-        const destino = path.join(carpetaFs, path.basename(r));
-        const tmp = path.join(carpetaFs, `.tmp-${process.pid}-${Date.now()}-${path.basename(r)}`);
+        const destino = path.join(carpetaFs, nombreEnCatalogo(r));
+        const tmp = path.join(carpetaFs, `.tmp-${process.pid}-${Date.now()}-${nombreEnCatalogo(r)}`);
         try {
             await fs.copyFile(r, tmp);
             const [src, dst] = await Promise.all([fs.stat(r), fs.stat(tmp)]);
@@ -193,17 +199,6 @@ async function rellenarHuecosPorContexto(doc, ruta, contexto = {}) {
     return rellenos;
 }
 
-/**
- * Un duplicado EXACTO (mismo hash que una ficha cuya copia está en el árbol) a la Papelera. Antes se borraba con
- * fs.rm: era el único borrado de un fichero que se permitía. Si la Papelera no lo acepta (inaccesible), se borra
- * como antes —es idéntico a uno archivado— para no dejarlo en el Inbox, donde se volvería a procesar sin fin.
- */
-async function apartarDuplicadoExacto(rutas, idExistente) {
-    const reciclada = await reciclar(rutas, `duplicado-exacto-${idExistente}`).catch(() => null);
-    if (reciclada) return;
-    for (const r of rutas) { await fs.chmod(r, 0o666).catch(() => {}); await fs.rm(r, { force: true }).catch(() => {}); }
-}
-
 async function atajoPorHash(rutas, contexto = {}) {
     if (!rutas || rutas.length !== 1) return null;
     try { const ov = await leerOverride(rutas[0]); if (ov?.forzar_nuevo) return null; } catch { /* sin override */ }
@@ -239,12 +234,12 @@ async function atajoPorHash(rutas, contexto = {}) {
     const carpeta = carpetaDeDoc(doc);
     const original = carpeta ? await archivoOriginal(carpeta) : null;
     if (original) {
-        // Duplicado EXACTO ya archivado y referenciado → el entrante a la Papelera SIN reprocesar (ahorra API/IA).
-        // Papelera y no borrado (29-dic, informe de BiblioLud): es idéntico, pero así un error de detección no
-        // cuesta un fichero.
-        await apartarDuplicadoExacto(rutas, doc._id);
-        console.log(`  ♻️  [Atajo hash] «${path.basename(rutas[0])}» ya archivado como ${doc._id} → a la Papelera sin reprocesar${sufijo}.`);
-        return { ...comun, operacion: 'duplicado_exacto', accion: 'reciclado' };
+        // Duplicado EXACTO ya archivado y referenciado → borrar el entrante SIN reprocesar (ahorra API/IA). Se BORRA,
+        // no va a la Papelera (decisión del usuario, 29-dic, informe de BiblioLud §H): es idéntico byte a byte a uno
+        // catalogado, no se pierde nada. (El original de `hashes_anteriores`, arriba, sí se recicla.)
+        for (const r of rutas) { await fs.chmod(r, 0o666).catch(() => {}); await fs.rm(r, { force: true }).catch(() => {}); }
+        console.log(`  🗑️  [Atajo hash] «${path.basename(rutas[0])}» ya archivado como ${doc._id} → borrado sin reprocesar${sufijo}.`);
+        return { ...comun, operacion: 'duplicado_exacto', accion: 'borrado' };
     }
     // El doc existe pero su FICHERO falta → restaurar con el entrante (mismo contenido) en su carpeta.
     if (carpeta && doc.nombre_archivo) {
@@ -621,7 +616,7 @@ async function ingestarRecursoInterno({ rutas, contexto = {} }) {
     // el hash_contenido detecta copias exactas aunque el nombre difiera (ej. "X (1).epub").
     // Solo para recursos de un solo archivo (el hash de un grupo de imágenes no tiene sentido).
     if (rutas.length === 1) {
-        documento.nombre_archivo = path.basename(rutas[0]);
+        documento.nombre_archivo = nombreEnCatalogo(rutas[0]);
         try {
             documento.hash_contenido = await calcularHashArchivo(rutas[0]);
         } catch (e) {
@@ -675,14 +670,14 @@ async function ingestarRecursoInterno({ rutas, contexto = {} }) {
             documento: { ...resultado },
         };
         if (identico) {
-            // REGLA DE SEGURIDAD (usuario): un duplicado por hash solo se aparta si su copia ARCHIVADA está
-            // PRESENTE FÍSICAMENTE en la ruta. `hashExistente` pudo salir de la BD aunque el fichero falte, así que
-            // se comprueba el disco AQUÍ. Y se aparta a la Papelera, no se borra (29-dic).
+            // REGLA DE SEGURIDAD (usuario): el ÚNICO fs.rm de un fichero permitido es un duplicado por hash con
+            // su copia ARCHIVADA PRESENTE FÍSICAMENTE en la ruta. `hashExistente` pudo salir de la BD aunque el
+            // fichero falte, así que se comprueba el disco AQUÍ, antes de borrar el único ejemplar.
             const original = await archivoOriginal(carpetaDeDoc(resultado), resultado.nombre_archivo).catch(() => null);
             if (original) {
-                await apartarDuplicadoExacto(rutas, idExist);
-                console.log(`  ♻️  Duplicado EXACTO (hash) de ${idExist}, copia archivada PRESENTE: «${path.basename(rutas[0])}» → a la Papelera.`);
-                return { ...comun, operacion: 'duplicado_exacto', accion: 'reciclado' };
+                for (const r of rutas) { await fs.chmod(r, 0o666).catch(() => {}); await fs.rm(r, { force: true }).catch(() => {}); }
+                console.log(`  🗑️  Duplicado EXACTO (hash) de ${idExist}, copia archivada PRESENTE: «${path.basename(rutas[0])}» → borrado.`);
+                return { ...comun, operacion: 'duplicado_exacto', accion: 'borrado' };
             }
             // La copia archivada FALTA → el entrante (mismo contenido) la RESTAURA en la carpeta del doc; NUNCA
             // se borra a ciegas dejando cero ejemplares.
@@ -759,15 +754,15 @@ async function ingestarRecursoInterno({ rutas, contexto = {} }) {
     // 4. Enlazar rutas en el documento (best-effort; el doc ya está catalogado). Se guarda el
     //    nombre real del archivo original (para recuperarlo/descargarlo; el título normalizado
     //    no basta). Para grupos de imágenes, la lista completa de nombres.
-    const campos = { ruta_base: rc.web, nombre_archivo: path.basename(rutas[0]) };
-    if (rutas.length > 1) campos.archivos_originales = rutas.map(r => path.basename(r));
+    const campos = { ruta_base: rc.web, nombre_archivo: nombreEnCatalogo(rutas[0]) };
+    if (rutas.length > 1) campos.archivos_originales = rutas.map(r => nombreEnCatalogo(r));
     if (imagenes.length) campos.imagenes = imagenes;
     if (portada) campos.portada = portada;
     // HUELLA DEL HASH: tamaño y fecha de modificación del fichero YA COPIADO al árbol CDU. Si alguien lo modifica
     // después (quitar una página, anotarlo…), dejarán de coincidir y se detectará que el hash quedó viejo
     // (utils/hash-doc.js). Solo con un único fichero y el hash de ESTE contenido.
     if (copiaIntegra && rutas.length === 1 && documento.hash_contenido) {
-        const st = await fs.stat(path.join(carpetaFs, path.basename(rutas[0]))).catch(() => null);
+        const st = await fs.stat(path.join(carpetaFs, nombreEnCatalogo(rutas[0]))).catch(() => null);
         if (st) Object.assign(campos, { hash_fecha: new Date(), hash_mtime: st.mtimeMs, hash_tamano: st.size });
     }
     try {

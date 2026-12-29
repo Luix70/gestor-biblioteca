@@ -283,8 +283,8 @@ let logTimer = null; // intervalo de refresco de los logs en vivo (solo activo e
 // Páginas de administración: sus lecturas devuelven 403 a un invitado (api-panel·LECTURAS_SOLO_ADMIN), así que
 // no se le enseñan (su botón del menú es `admin-only`) y un enlace o el historial que lleve a ellas lo deja en el
 // Catálogo en vez de en una página rota.
-// 'sel' (29-dic): las selecciones son del admin; el servidor ya no se las da a un invitado.
-const PAGINAS_SOLO_ADMIN = new Set(['ubic', 'inbox', 'usuarios', 'cuar', 'pap', 'sel']);
+// (Selecciones NO: cada cuenta ve y gestiona las suyas; el servidor filtra por dueño — 29-dic, §G.)
+const PAGINAS_SOLO_ADMIN = new Set(['ubic', 'inbox', 'usuarios', 'cuar', 'pap']);
 
 function go(pagina) {
   if (ROL !== 'admin' && PAGINAS_SOLO_ADMIN.has(pagina)) pagina = 'search';
@@ -1632,9 +1632,13 @@ function pintarPap() {
   $$('#papBody [data-del]').forEach(
     (b) =>
       (b.onclick = async () => {
-        if (!confirm('¿Vaciar ' + b.dataset.del + '? (irreversible)')) return;
+        const pwd = await modalPassword({
+          titulo: `🗑 Vaciar «${esc(b.dataset.del)}»`,
+          aviso: 'Se BORRA DEFINITIVAMENTE esta carpeta de la Papelera (no se puede deshacer). Confirma con tu contraseña de administrador.',
+        });
+        if (pwd == null) return;
         try {
-          await api('/papelera/vaciar', { method: 'POST', body: JSON.stringify({ sub: b.dataset.del }) });
+          await api('/papelera/vaciar', { method: 'POST', body: JSON.stringify({ sub: b.dataset.del, password: pwd }) });
           toast('Subcarpeta vaciada', 'warn');
           loadPap();
         } catch (e) {
@@ -1645,9 +1649,13 @@ function pintarPap() {
   $$('#papBody [data-ver]').forEach((b) => (b.onclick = () => explorarPap(b.dataset.ver, '')));
 }
 $('#papVaciarAll').onclick = async () => {
-  if (!confirm('¿Vaciar TODA la papelera? (irreversible)')) return;
+  const pwd = await modalPassword({
+    titulo: '🗑 Vaciar TODA la Papelera',
+    aviso: 'Se BORRA DEFINITIVAMENTE todo lo que hay en la Papelera (no se puede deshacer). Confirma con tu contraseña de administrador.',
+  });
+  if (pwd == null) return;
   try {
-    await api('/papelera/vaciar', { method: 'POST', body: JSON.stringify({}) });
+    await api('/papelera/vaciar', { method: 'POST', body: JSON.stringify({ todo: true, password: pwd }) });
     toast('Papelera vaciada', 'warn');
     loadPap();
   } catch (e) {
@@ -9182,13 +9190,13 @@ function toggleSel(id, on) {
 // Refleja el modo selección en la rejilla (cursor/realce) — CSS .selmode — y en el indicador de modo.
 function aplicarModoSelUI() {
   const r = $('#searchResults');
-  if (r) r.classList.toggle('selmode', modoSeleccion && ROL === 'admin');
-  setModoVisual(modoSeleccion && ROL === 'admin');
+  if (r) r.classList.toggle('selmode', modoSeleccion && !!ROL);
+  setModoVisual(modoSeleccion && !!ROL);
 }
 // Conmuta el modo selección del Catálogo (sin perder la selección). Lo llaman el botón «Modo selección»
 // y el gesto doble-clic/pulsación-larga sobre una tarjeta.
 function alternarModoSel() {
-  if (ROL !== 'admin') return;
+  if (!ROL) return; // cualquier sesión: un invitado selecciona para llenar SUS selecciones
   modoSeleccion = !modoSeleccion;
   aplicarModoSelUI();
   renderBulk();
@@ -9197,7 +9205,7 @@ function alternarModoSel() {
 // Reutilizable desde cualquier origen (ficha de autor, colección, editorial, obra…).
 function mostrarEnCatalogo(ids, etiqueta, orden) {
   selDocs = new Set(ids);
-  modoSeleccion = ROL === 'admin';
+  modoSeleccion = !!ROL;
   estadoBusqueda.extra = { ids: ids.join(','), etiqueta };
   estadoBusqueda.page = 1;
   go('search');
@@ -9219,10 +9227,18 @@ function accPanelAbierto() {
   const sav = localStorage.getItem('sq_acciones');
   return sav === null ? matchMedia('(min-width:860px)').matches : sav === '1';
 }
+// Acciones de la barra del Catálogo para un INVITADO: solo las de SUS selecciones (crear una con lo marcado, añadir,
+// quitar, reemplazar). El servidor deja a un invitado esas rutas y solo sobre selecciones suyas (§G, 29-dic).
+function accionesSeleccionInvitado() {
+  return `<button class="btn pri" id="bkSelNueva" title="Crear una SELECCIÓN PERSONAL nueva con los documentos seleccionados. Es la forma más rápida de empezar una: «Libros para leer este verano»…">📌 Guardar como selección</button>
+    <button class="btn pri" id="bkSelAdd" title="Añadir los documentos seleccionados a una selección personal YA EXISTENTE (no duplica los que ya estén)">➕ Añadir a selección</button>
+    <button class="btn" id="bkSelQuitar" title="Quitar los documentos seleccionados de una selección personal (p. ej. un libro ya leído sale de «Para leer este verano»). Los libros NO se borran.">➖ Quitar de selección</button>
+    <button class="btn" id="bkSelRepl" title="Sustituir TODO el contenido de una selección por los documentos marcados ahora. Los libros no se borran, solo salen de la lista.">🔁 Reemplazar selección</button>`;
+}
 function renderBulk() {
   const el = $('#searchBulk');
   if (!el) return;
-  if (!paginaIds.length || ROL !== 'admin') {
+  if (!paginaIds.length || !ROL) {
     el.innerHTML = '';
     return;
   }
@@ -9254,7 +9270,10 @@ function renderBulk() {
     : '';
   // Acciones sobre la selección (aparecen cuando hay algo seleccionado). Los botones se PLIEGAN en un panel
   // colapsable (como «🔎 Buscar y filtrar») para no saturar la barra: la CUENTA queda siempre visible.
-  const accBtns = selDocs.size
+  // Un INVITADO solo puede hacer, con lo que marca, cosas con SUS selecciones (lo demás cambia el catálogo).
+  const accBtns = selDocs.size && ROL !== 'admin'
+    ? accionesSeleccionInvitado()
+    : selDocs.size
     ? `<button class="btn pri" id="bkCol">📚 Colección</button>
     <button class="btn pri" id="bkObra">📖 Obra</button>
     <button class="btn pri" id="bkUbic">📍 Estantería</button>
@@ -9339,9 +9358,9 @@ function renderBulk() {
     };
   if ($('#bkAllRes')) $('#bkAllRes').onclick = selTodosResultados;
   if (selDocs.size) {
-    $('#bkCol').onclick = () => pickerGrupo('coleccion');
-    $('#bkObra').onclick = () => pickerGrupo('obra');
-    $('#bkUbic').onclick = () => pickerUbic();
+    if ($('#bkCol')) $('#bkCol').onclick = () => pickerGrupo('coleccion');
+    if ($('#bkObra')) $('#bkObra').onclick = () => pickerGrupo('obra');
+    if ($('#bkUbic')) $('#bkUbic').onclick = () => pickerUbic();
     if ($('#bkQuitUbic')) $('#bkQuitUbic').onclick = quitarSeleccionDeUbic;
     if ($('#bkNfc')) $('#bkNfc').onclick = () => iniciarEtiquetadoLote([...selDocs], false);
     if ($('#bkConformar')) $('#bkConformar').onclick = () => accionLoteFicha('conformar', { verbo: 'Conformar' });
@@ -9369,7 +9388,7 @@ function renderBulk() {
     if ($('#bkReisbn')) $('#bkReisbn').onclick = () => reidentificarLote([...selDocs]);
     if ($('#bkSinopsis')) $('#bkSinopsis').onclick = () => sinopsisLote([...selDocs]);
     if ($('#bkReproc')) $('#bkReproc').onclick = () => accionLoteFicha('reprocesar', { verbo: 'Reprocesar', password: true });
-    $('#bkDel').onclick = eliminarSeleccionados;
+    if ($('#bkDel')) $('#bkDel').onclick = eliminarSeleccionados;
   }
   // GESTIÓN de la selección (aislar / vaciar): viven en la BARRA, no en el panel de acciones → se cablean
   // FUERA del bloque de arriba, que solo corre si el panel está montado.
@@ -11565,7 +11584,7 @@ function pintarBusqueda(r) {
     attachGesto(
       el,
       () => {
-        if (modoSeleccion && ROL === 'admin') toggleSel(el.dataset.doc);
+        if (modoSeleccion && ROL) toggleSel(el.dataset.doc);
         else verDoc(el.dataset.doc, { volver: 'search', etiqueta: 'Catálogo', catalogo: true });
       },
       () => {
@@ -16862,17 +16881,17 @@ async function loadSelecciones() {
         ${esAdmin ? `<input type="checkbox" class="selMarca" data-id="${esc(s._id)}" style="margin-top:4px;transform:scale(1.3)" title="Marcar para fusionar o borrar">` : ''}
         <div style="flex:1;min-width:0">
           <b style="font-size:16px;cursor:pointer" data-selver="${esc(s._id)}">📌 ${esc(s.nombre)}</b>
-          <div class="muted" style="font-size:12px;margin-top:3px">${s.n} documento(s) · creada ${_fechaCorta(s.fecha_creacion)}
+          <div class="muted" style="font-size:12px;margin-top:3px">${s.n} documento(s) · creada ${_fechaCorta(s.fecha_creacion)}${esAdmin && s.creada_por && !s.mia ? ' · ✍️ ' + esc(s.creada_por) : ''}
             ${s.fecha_actualizacion ? '· actualizada ' + _fechaCorta(s.fecha_actualizacion) : ''}</div>
           ${s.descripcion ? `<div class="muted" style="font-size:13px;margin-top:6px">${esc(s.descripcion)}</div>` : ''}
         </div>
       </div>
       <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
         <button class="btn pri" data-selver="${esc(s._id)}">👁 Ver documentos</button>
-        <button class="btn admin-only" data-selcom="${esc(s._id)}" title="Comentario de la selección: usa las mismas fichas de lectura (texto rico, imágenes, fechas). Privado del administrador.">💬 Comentario</button>
-        <button class="btn" data-selshare="${esc(s._id)}" data-nom="${esc(s.nombre)}" title="Enlace/QR de solo lectura para enviar a alguien">🔗 Compartir</button>
-        <button class="btn admin-only" data-seledit="${esc(s._id)}" data-nom="${esc(s.nombre)}" data-desc="${esc(s.descripcion || '')}">✏️ Editar</button>
-        <button class="btn bad admin-only" data-seldel="${esc(s._id)}" data-nom="${esc(s.nombre)}">🗑 Borrar</button>
+        <button class="btn" data-selcom="${esc(s._id)}" title="Comentario de la selección: usa las mismas fichas de lectura (texto rico, imágenes, fechas).">💬 Comentario</button>
+        ${esAdmin ? `<button class="btn" data-selshare="${esc(s._id)}" data-nom="${esc(s.nombre)}" title="Enlace/QR de solo lectura para enviar a alguien">🔗 Compartir</button>` : ''}
+        <button class="btn" data-seledit="${esc(s._id)}" data-nom="${esc(s.nombre)}" data-desc="${esc(s.descripcion || '')}">✏️ Editar</button>
+        <button class="btn bad" data-seldel="${esc(s._id)}" data-nom="${esc(s.nombre)}">🗑 Borrar</button>
       </div></div>`).join('');
     cont.querySelectorAll('[data-selver]').forEach((b) => (b.onclick = () => verSeleccion(b.dataset.selver)));
     // 💬 Comentario: monta la sección de FICHAS DE LECTURA (ambito 'seleccion') dentro de esa tarjeta. Los ids
@@ -16950,10 +16969,10 @@ function cablearMarcasSelecciones(cont) {
 /**
  * «📌 En mis selecciones» en la ficha del documento: consulta INVERSA (el índice sobre `docs` la resuelve).
  * Se pinta al final de la cabecera de la ficha solo si el libro pertenece a alguna; cada una es clicable y
- * lleva al Catálogo filtrado por esa selección. Solo admin (son agrupaciones personales).
+ * lleva al Catálogo filtrado por esa selección. Cada cuenta, las suyas (el admin, todas).
  */
 async function pintarSeleccionesDeDoc(id) {
-  if (ROL !== 'admin') return;
+  if (!ROL) return; // cada cuenta ve las SUYAS (el servidor filtra por dueño)
   let lista = [];
   try { lista = (await api('/documentos/' + encodeURIComponent(id) + '/selecciones')).selecciones || []; } catch { return; }
   if (!lista.length) return;
@@ -16962,7 +16981,7 @@ async function pintarSeleccionesDeDoc(id) {
   const caja = $('#selDocBox');
   if (!caja) return;
   const chips = lista.map((s) => `<a class="tag" data-selir="${esc(s._id)}" style="cursor:pointer">📌 ${esc(s.nombre)}</a>`).join(' ');
-  caja.className = 'card admin-only';
+  caja.className = 'card';
   caja.style.cssText = 'margin-top:14px;padding:10px 14px';
   caja.innerHTML = `<span class="muted" style="font-size:12px">En mis selecciones:</span> ${chips}`;
   caja.querySelectorAll('[data-selir]').forEach((a) => (a.onclick = () => verSeleccion(a.dataset.selir)));

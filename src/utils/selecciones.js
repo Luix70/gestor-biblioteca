@@ -16,8 +16,48 @@
  *
  * El COMENTARIO de una selección NO vive aquí: reutiliza las FICHAS DE LECTURA con `ambito:'seleccion'`
  * (texto rico, saneado, con imágenes) — es «una ficha de lectura de la colección», como pidió el usuario.
+ *
+ * DUEÑO (29-dic, informe de BiblioLud §G; igual que las fichas de lectura): cada selección guarda en `creada_por` la
+ * cuenta que la creó, tomada de la SESIÓN e inmutable. El administrador ve y toca todas; un invitado, solo las suyas.
+ * Una selección SIN `creada_por` es del ADMINISTRADOR: así nacen las de los scripts de mantenimiento («… por
+ * revisar», «Portada sospechosa…») — `crearSeleccion` les pone la cuenta del admin, y las que se insertan a mano
+ * en la colección, sin dueño, tampoco las ve un invitado (su filtro es `creada_por: <él>`). Las antiguas se
+ * asignan con scripts/asignar-creada-por.js. Las respuestas añaden `creada_por` y `mia` (`conDueno`).
  */
 import { ObjectId } from 'mongodb';
+
+/**
+ * Cuenta del administrador «de la casa»: la de arranque del panel (como auth.js: PANEL_ADMIN_USER, o «Luis»). Dueña
+ * de las selecciones que crean los scripts y de las que no tienen dueño.
+ */
+export function cuentaAdministrador() {
+    return process.env.PANEL_ADMIN_USER || 'Luis';
+}
+
+// Filtro de DUEÑO: sin `creadaPor` (administrador) no restringe; con él, solo las de esa cuenta.
+const filtroDueno = (creadaPor) => (creadaPor ? { creada_por: creadaPor } : {});
+
+/** Añade `creada_por` (el efectivo: sin dueño = el administrador) y `mia` sin quitar nada de la respuesta. */
+export function conDueno(sel, usuario) {
+    if (!sel) return sel;
+    const creadaPor = sel.creada_por || cuentaAdministrador();
+    return { ...sel, creada_por: creadaPor, mia: !!usuario && creadaPor === usuario };
+}
+
+/** Dueño efectivo de una selección (o null si no existe). */
+export async function duenoDeSeleccion(db, id) {
+    const _id = oidSel(id);
+    if (!_id) return null;
+    const sel = await db.collection('selecciones').findOne({ _id }, { projection: { creada_por: 1, efimera: 1 } });
+    if (!sel) return null;
+    return { creada_por: sel.creada_por || cuentaAdministrador(), efimera: !!sel.efimera };
+}
+
+/** Cuántas selecciones (no efímeras) tiene una cuenta: para el tope de los invitados. */
+export async function contarSeleccionesDe(db, creadaPor) {
+    return db.collection('selecciones').countDocuments({ creada_por: creadaPor, efimera: { $ne: true } });
+}
+const oidSel = (v) => (ObjectId.isValid(String(v)) ? new ObjectId(String(v)) : null);
 
 const oid = (v) => (ObjectId.isValid(String(v)) ? new ObjectId(String(v)) : null);
 /** Normaliza una lista de ids (CSV o array) a ObjectId únicos. */
@@ -36,10 +76,11 @@ const limpiar = (s, max) => String(s || '').replace(/\s+/g, ' ').trim().slice(0,
 
 /** Todas las selecciones con su nº de documentos (para la página «Selecciones»). Las EFÍMERAS (respaldo de un
  *  enlace compartido de una búsqueda/selección ad-hoc) NO se listan: no son colecciones curadas del usuario. */
-export async function listarSelecciones(db) {
+export async function listarSelecciones(db, { creadaPor = null, conDocs = false } = {}) {
     const filas = await db.collection('selecciones').aggregate([
-        { $match: { efimera: { $ne: true } } },
-        { $project: { nombre: 1, descripcion: 1, fecha_creacion: 1, fecha_actualizacion: 1, portada: 1, n: { $size: { $ifNull: ['$docs', []] } } } },
+        { $match: { efimera: { $ne: true }, ...filtroDueno(creadaPor) } },
+        // `conDocs`: también la lista de miembros (para descontar a un invitado los que no puede ver; no sale en la respuesta).
+        { $project: { nombre: 1, descripcion: 1, fecha_creacion: 1, fecha_actualizacion: 1, portada: 1, creada_por: 1, n: { $size: { $ifNull: ['$docs', []] } }, ...(conDocs ? { docs: 1 } : {}) } },
         { $sort: { fecha_actualizacion: -1 } },
     ]).toArray();
     return filas;
@@ -50,7 +91,7 @@ export async function listarSelecciones(db) {
  * `efimera:true` la marca como RESPALDO de un enlace compartido (no se muestra en la página «Selecciones»); con
  * `ttlMs` se le pone `exp` (fecha) para que un índice TTL la auto-purgue al caducar el enlace.
  */
-export async function crearSeleccion(db, { nombre, descripcion, docs, efimera = false, ttlMs = 0 } = {}) {
+export async function crearSeleccion(db, { nombre, descripcion, docs, efimera = false, ttlMs = 0, creadaPor = null } = {}) {
     const nom = limpiar(nombre, 120);
     if (!nom) return { ok: false, motivo: 'la selección necesita un nombre' };
     const ahora = new Date();
@@ -58,17 +99,20 @@ export async function crearSeleccion(db, { nombre, descripcion, docs, efimera = 
         nombre: nom,
         descripcion: limpiar(descripcion, 2000),
         docs: idsValidos(docs),
+        // Dueño: la cuenta de la SESIÓN que la pide (api-panel la pasa); sin ella —un script, la ingesta— es del
+        // administrador. Nunca sale del cuerpo de la petición.
+        creada_por: creadaPor || cuentaAdministrador(),
         fecha_creacion: ahora,
         fecha_actualizacion: ahora,
     };
     if (efimera) sel.efimera = true;
     if (efimera && Number.isFinite(ttlMs) && ttlMs > 0) sel.exp = new Date(Date.now() + ttlMs); // TTL: auto-purga
     const r = await db.collection('selecciones').insertOne(sel);
-    return { ok: true, _id: String(r.insertedId), nombre: sel.nombre, n: sel.docs.length };
+    return { ok: true, _id: String(r.insertedId), nombre: sel.nombre, n: sel.docs.length, creada_por: sel.creada_por };
 }
 
 /** Renombra / re-describe una selección (los miembros se tocan con anadirDocs/quitarDocs). */
-export async function editarSeleccion(db, id, { nombre, descripcion } = {}) {
+export async function editarSeleccion(db, id, { nombre, descripcion } = {}, { creadaPor = null } = {}) {
     const _id = oid(id);
     if (!_id) return { ok: false, motivo: 'id inválido' };
     const set = { fecha_actualizacion: new Date() };
@@ -78,16 +122,16 @@ export async function editarSeleccion(db, id, { nombre, descripcion } = {}) {
         set.nombre = nom;
     }
     if (descripcion !== undefined) set.descripcion = limpiar(descripcion, 2000);
-    const r = await db.collection('selecciones').updateOne({ _id }, { $set: set });
+    const r = await db.collection('selecciones').updateOne({ _id, ...filtroDueno(creadaPor) }, { $set: set });
     if (!r.matchedCount) return { ok: false, motivo: 'selección no encontrada' };
     return { ok: true };
 }
 
 /** Borra la selección. NO toca los documentos: una selección es solo una vista, nunca contiene los libros. */
-export async function borrarSeleccion(db, id) {
+export async function borrarSeleccion(db, id, { creadaPor = null } = {}) {
     const _id = oid(id);
     if (!_id) return { ok: false, motivo: 'id inválido' };
-    const r = await db.collection('selecciones').deleteOne({ _id });
+    const r = await db.collection('selecciones').deleteOne({ _id, ...filtroDueno(creadaPor) });
     if (!r.deletedCount) return { ok: false, motivo: 'selección no encontrada' };
     // Se llevan por delante también sus fichas de lectura (el «comentario» de la selección ya no aplica).
     await db.collection('fichas_lectura').deleteMany({ ambito: 'seleccion', ref: _id }).catch(() => {});
@@ -132,13 +176,13 @@ export async function fusionarSelecciones(db, ids, { nombre = null } = {}) {
 }
 
 /** AÑADE documentos ($addToSet: nunca duplica, así que «añadir otra vez» es inofensivo). */
-export async function anadirDocs(db, id, ids) {
+export async function anadirDocs(db, id, ids, { creadaPor = null } = {}) {
     const _id = oid(id);
     if (!_id) return { ok: false, motivo: 'id inválido' };
     const nuevos = idsValidos(ids);
     if (!nuevos.length) return { ok: false, motivo: 'no se recibió ningún documento' };
     const r = await db.collection('selecciones').findOneAndUpdate(
-        { _id },
+        { _id, ...filtroDueno(creadaPor) },
         { $addToSet: { docs: { $each: nuevos } }, $set: { fecha_actualizacion: new Date() } },
         { returnDocument: 'after' },
     );
@@ -148,13 +192,13 @@ export async function anadirDocs(db, id, ids) {
 }
 
 /** QUITA documentos de la selección (los libros no se tocan). */
-export async function quitarDocs(db, id, ids) {
+export async function quitarDocs(db, id, ids, { creadaPor = null } = {}) {
     const _id = oid(id);
     if (!_id) return { ok: false, motivo: 'id inválido' };
     const fuera = idsValidos(ids);
     if (!fuera.length) return { ok: false, motivo: 'no se recibió ningún documento' };
     const r = await db.collection('selecciones').findOneAndUpdate(
-        { _id }, { $pull: { docs: { $in: fuera } }, $set: { fecha_actualizacion: new Date() } }, { returnDocument: 'after' },
+        { _id, ...filtroDueno(creadaPor) }, { $pull: { docs: { $in: fuera } }, $set: { fecha_actualizacion: new Date() } }, { returnDocument: 'after' },
     );
     const sel = r?.value ?? r;
     if (!sel) return { ok: false, motivo: 'selección no encontrada' };
@@ -166,14 +210,14 @@ export async function quitarDocs(db, id, ids) {
  * el catálogo sin tener que vaciarla a mano. Devuelve también cuántos había ANTES, para poder decir con
  * claridad qué se ha sustituido (no es lo mismo reemplazar 3 que 300).
  */
-export async function reemplazarDocs(db, id, ids) {
+export async function reemplazarDocs(db, id, ids, { creadaPor = null } = {}) {
     const _id = oid(id);
     if (!_id) return { ok: false, motivo: 'id inválido' };
     const nuevos = idsValidos(ids);
     if (!nuevos.length) return { ok: false, motivo: 'no se recibió ningún documento (para vaciarla, bórrala)' };
-    const antes = await db.collection('selecciones').findOne({ _id }, { projection: { docs: 1, nombre: 1 } });
+    const antes = await db.collection('selecciones').findOne({ _id, ...filtroDueno(creadaPor) }, { projection: { docs: 1, nombre: 1 } });
     if (!antes) return { ok: false, motivo: 'selección no encontrada' };
-    await db.collection('selecciones').updateOne({ _id }, { $set: { docs: nuevos, fecha_actualizacion: new Date() } });
+    await db.collection('selecciones').updateOne({ _id, ...filtroDueno(creadaPor) }, { $set: { docs: nuevos, fecha_actualizacion: new Date() } });
     return { ok: true, nombre: antes.nombre, n: nuevos.length, nAntes: (antes.docs || []).length };
 }
 
@@ -199,21 +243,21 @@ export async function docsDeSeleccion(db, id) {
  * Selecciones que contienen ALGUNO de estos documentos, con cuántos de ellos hay en cada una (`enEsta`). Para
  * «Quitar de selección»: solo tiene sentido ofrecer las listas en las que están.
  */
-export async function seleccionesDeDocs(db, ids) {
+export async function seleccionesDeDocs(db, ids, { creadaPor = null } = {}) {
     const lista = idsValidos(ids);
     if (!lista.length) return [];
     return db.collection('selecciones').aggregate([
-        { $match: { docs: { $in: lista } } },
-        { $project: { nombre: 1, n: { $size: { $ifNull: ['$docs', []] } }, enEsta: { $size: { $setIntersection: ['$docs', lista] } } } },
+        { $match: { docs: { $in: lista }, ...filtroDueno(creadaPor) } },
+        { $project: { nombre: 1, creada_por: 1, n: { $size: { $ifNull: ['$docs', []] } }, enEsta: { $size: { $setIntersection: ['$docs', lista] } } } },
         { $sort: { nombre: 1 } },
     ]).toArray();
 }
 
-export async function seleccionesDeDoc(db, docId) {
+export async function seleccionesDeDoc(db, docId, { creadaPor = null } = {}) {
     const _id = oid(docId);
     if (!_id) return [];
     return db.collection('selecciones')
-        .find({ docs: _id }, { projection: { nombre: 1 } })
+        .find({ docs: _id, ...filtroDueno(creadaPor) }, { projection: { nombre: 1, creada_por: 1 } })
         .sort({ nombre: 1 })
         .toArray();
 }

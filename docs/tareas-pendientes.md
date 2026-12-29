@@ -123,18 +123,24 @@ el PC: 75 cambian de ISBN (33 con el anterior ausente de los créditos → a rev
   `total` es el real (no 5.000)
 - [ ] `decodificar-entidades.js --ejecutar` otra vez tras desplegar: limpia las marcas «<<Le>>» (2 fichas + 2 colecciones)
 
-### 0.4866 Informe de BiblioLud «DEFECTOS-SERVIDOR-ANTIGUO» + fichas de lectura por usuario (29-dic)
-Arreglos C (Cancelar un alta), B (subidas: tildes, nombres de cifras, duplicado exacto a la Papelera, ok:false del
-duplicado, categoría de dañado/DRM, tiempo de espera, turno pesado), A (privacidad de invitados), D (rendimiento) y F
-(fichas de lectura de cada cuenta). Detalle y lo que cambia para un cliente: instructions.txt «INFORME DE BIBLIOLUD».
-- [ ] Desplegar
-- [ ] `sudo docker exec -t gestor-biblioteca node scripts/asignar-fichas-lectura.js` (seco; desde el PC 29-dic: 1 ficha
-  sin dueño, de «Luis») → `--ejecutar` (solo pone `creada_por`; no hace falta copia, 1 ficha)
-- [ ] Comprobar con un invitado: crear/editar/borrar una ficha de lectura suya; no ve las del admin; Selecciones fuera
-  del menú; «Cancelar» de un alta ya fusionada → 409
+### 0.4866 Informe de BiblioLud «DEFECTOS-SERVIDOR-ANTIGUO» + fichas de lectura y selecciones por usuario (29-dic)
+Arreglos C (Cancelar un alta + adiciones C1-C6 de Cuarentena/Papelera), B (subidas: tildes, nombres de cifras,
+ok:false del duplicado, categoría de dañado/DRM, tiempo de espera, turno pesado), A (privacidad de invitados),
+D (rendimiento), F (fichas de lectura de cada cuenta), G (selecciones de cada cuenta) y H (el duplicado exacto se
+vuelve a BORRAR, deshecho el cambio a la Papelera). Detalle y lo que cambia para un cliente: instructions.txt
+«INFORME DE BIBLIOLUD».
+- [x] Desplegar 3e6886a (1409) y asignar las fichas de lectura (`asignar-fichas-lectura.js --ejecutar`, 29-dic 23:13)
+- [ ] Desplegar lo siguiente (G, H, C1-C6, mojibake)
+- [ ] Copia de la base (`node scripts/copia-base.js` o la del PC) antes de los dos `--ejecutar` de abajo
+- [ ] `sudo docker exec -t gestor-biblioteca node scripts/asignar-creada-por.js` (seco; desde el PC 29-dic: 0 fichas,
+  125 selecciones → «Luis») → `--ejecutar` (solo pone `creada_por`)
+- [ ] `sudo docker exec -t gestor-biblioteca node scripts/reparar-mojibake.js` (seco; desde el PC 29-dic: 222 libros,
+  2 editoriales, 14 autores + 2 fusiones, 154 nombres de fichero que solo están en el NAS) → `--ejecutar`
+- [ ] Comprobar con un invitado: crear/editar/borrar una ficha de lectura y una selección suyas; no ve las del admin;
+  `?seleccion=` de una ajena → catálogo vacío; compartir y acciones de lote no aparecen; «Cancelar» de un alta ya
+  fusionada → 409. Como admin: vaciar la Papelera pide la contraseña
 - [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt)
-- [ ] Opcional: 12 fichas con el nombre en mojibake de subidas antiguas («TeorÃ­a cuÃ¡ntica…») — script de reparación
-  por hacer si se quiere
+- [ ] Aparte (no es mojibake): muchos autores llevan el sufijo «(Author)» en el nombre — por mirar
 - [ ] Decidir (sigue abierto): `/recursos` sin sesión — afecta también a las imágenes de las fichas de lectura (nombre
   aleatorio como mitigación)
 

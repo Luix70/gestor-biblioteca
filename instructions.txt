@@ -413,13 +413,13 @@ de ficheros clasificado por CDU.
         que redirigen a ella (`motivoParaNoDescartar`).
         SUBIDAS (POST /api/ingestar) — los nombres con tildes llegan bien (multer `defParamCharset:'utf8'`: antes
         «GaldÃ³s»; 12 fichas viejas lo arrastran); un nombre de solo cifras se conserva si es un ISBN válido; el
-        duplicado EXACTO va a la Papelera (`servicio-ingesta·apartarDuplicadoExacto`, `accion:'reciclado'`; antes
-        se borraba); un duplicado responde ok:false + destino 'cuarentena' + categoria 'duplicados'; dañado/DRM
+        duplicado EXACTO (mismo hash) se sigue BORRANDO (`accion:'borrado'`; el usuario lo confirmó tras un primer
+        cambio a la Papelera, §H — el original de `hashes_anteriores` sí se recicla); un duplicado responde ok:false + destino 'cuarentena' + categoria 'duplicados'; dañado/DRM
         van a su categoría (ilegibles/drm, campo `categoria`); cada unidad toma el turno pesado (la subida ya no
         compite con el vigilante); una unidad que supera el tiempo de espera NO se manda a Cuarentena mientras
         sigue en marcha: responde destino 'en_curso' y, cuando acaba, se registra y, si falla, se aparta.
-        PRIVACIDAD (invitados) — SELECCIONES solo admin (/selecciones, /documentos/:id/selecciones, ?seleccion=
-        del catálogo ignorado; menú oculto); los atajos de defectos del catálogo (`filtro=`) solo admin; tarjetas
+        PRIVACIDAD (invitados) — SELECCIONES de cada cuenta (§G: el invitado solo las suyas, ver «SELECCIONES
+        PERSONALES»); los atajos de defectos del catálogo (`filtro=`) solo admin; tarjetas
         y fichas sin `leido`/`like`/UID NFC (`ocultarMarcasPersonales`; las tarjetas llevan ahora `ubicacion`);
         /estadisticas por público (NSFW filtrado; defectos y anomalías a cero para el invitado; caché 5 min,
         ESTADISTICAS_CACHE_S); /ingesta (por día), /ubicaciones/gestion (sin UID NFC), /autores, /editoriales y
@@ -430,14 +430,48 @@ de ficheros clasificado por CDU.
         RENDIMIENTO — /cdu/descripciones calcula «tiene libros» con un conjunto de prefijos cacheado 10 min
         (MATERIAS_CACHE_MIN); /catalogo?soloTotal=1 da solo el total (docs: []); `dia`/`desde`/`hasta` del
         catálogo son días UTC.
+        CUARENTENA Y PAPELERA (adiciones del informe, «vistos al leer el servidor») — Vaciar la Papelera
+        (POST /papelera/vaciar) exige la CONTRASEÑA de administrador; una subcarpeta concreta {sub, password}
+        (solo un nombre directo: «..», «.», separadores o una que no existe → 400) o TODO solo con
+        {todo:true, password} — un `sub` vacío ya no lo vacía todo; si algo no se pudo borrar contesta
+        ok:false (vaciado 'parcial' + fallos). Resolver un duplicado con «entrante» o «ambos» copia al Inbox
+        con nombre libre («X (2).pdf») y sin pisar nunca un fichero que ya esté allí; con «entrante» la carpeta
+        catalogada va ENTERA a la Papelera (antes solo sus ficheros sueltos, y si tenía subcarpetas se
+        contestaba «sin cambios» con los ficheros ya reciclados), y si la comparte otro documento se niega
+        (ok:false). Reingestar un depósito ya no borra sin Papelera sus subcarpetas, la copia preparada
+        (.reemplazo/) ni los ficheros vacíos: lo que queda tras copiar los documentos al Inbox va a la
+        Papelera (si solo queda el estado.json, se borra). Subir otra copia o reparar un PDF aparta la copia
+        preparada anterior a la Papelera (antes fs.rm); la reparación se hace en una carpeta temporal y solo
+        sustituye si sale bien (antes, si fallaba, el depósito quedaba «listo» sin copia). Tras catalogar una
+        copia sana, el depósito ENTERO va a la Papelera; si la Papelera no lo acepta, se conserva sin «listo»
+        y con `catalogado_como` (antes se borraba igual). `borrado-seguro·retirarCarpeta` devuelve
+        'conservada' cuando la Papelera rechaza la carpeta (decía 'reciclada').
+        NOMBRES Y TEXTOS EN MOJIBAKE («GaldÃ³s», «Ã‚Â®», «â€™»: UTF-8 leído como Latin-1/cp1252, de subidas
+        anteriores a `defParamCharset`) — `utils/mojibake.js·repararMojibake` (solo cuando hay firma de
+        mojibake y la secuencia entera es UTF-8 válido: «SÃO PAULO», «Ångström» o «Âme» no se tocan; hasta 3
+        pasadas; «â€» con el 0x9D perdido → «”»). Gemelo en la ingesta: `entidades-html·limpiarTextoHtml` (la
+        puerta de textos de motor-catalogo y de los nombres de autor/editorial/colección) y el nombre del
+        fichero al copiarlo al árbol CDU (`servicio-ingesta·nombreEnCatalogo`; las copias de colección/
+        transmedia no pasan por ahí). Lo ya catalogado: scripts/reparar-mojibake.js (seco por defecto):
+        textos de los libros, nombres de autores/editoriales/colecciones/obras (si el nombre bueno ya existe,
+        FUSIONA las dos entidades) y nombres de fichero en disco (renombra el fichero y actualiza
+        nombre_archivo/versiones/textos/archivos_originales; no toca lo que no está en el disco de esa máquina
+        o si el nombre bueno ya existe). Motor compartido con decodificar-entidades.js:
+        `utils/limpiar-textos-bd.js`. Seco del PC (29-dic): 222 libros (140 títulos, 60 palabras clave, 14
+        sinopsis, 9 subtítulos), 2 editoriales, 14 autores renombrados + 2 a fusionar, 154 nombres de fichero
+        (solo en el NAS). Lo que se perdió no se puede deducir («16thÃ¢18th» queda «16thâ18th»).
         DESCARTADO (no se confirmó o es así a propósito): espacios en las ubicaciones (0 casos); `urlArchivo`
         sin codificar (cada cliente codifica por segmento; codificarlo aquí lo haría dos veces); /recursos sin
         sesión (pendiente de decisión: cookie o URL firmada).
-        LO QUE CAMBIA PARA UN CLIENTE: duplicado ok:false (+destino/categoria/error, el resto igual); destino nuevo
-        'en_curso'; campo `categoria`; `accion:'reciclado'` en vez de 'borrado'; 409 en descartar; invitado: sin
-        leido/like/nfc.uid, `ubicacion` en tarjetas, selecciones 403, estadísticas de defectos a cero, nfc null en
-        ubicaciones, registro.* fuera de /archivos, recuentos sin lo oculto; días UTC; `&s=` en descarga_url de lo
-        compartido; parámetro soloTotal; fichas de lectura con `creada_por` y `mia`.
+        LO QUE CAMBIA PARA UN CLIENTE: duplicado ok:false (+destino/categoria/error, el resto igual; el exacto
+        sigue `accion:'borrado'`); destino nuevo 'en_curso'; campo `categoria`; 409 en descartar; invitado: sin
+        leido/like/nfc.uid, `ubicacion` en tarjetas, estadísticas de defectos a cero, nfc null en ubicaciones,
+        registro.* fuera de /archivos, recuentos sin lo oculto; días UTC; `&s=` en descarga_url de lo
+        compartido; parámetro soloTotal; fichas de lectura y SELECCIONES con `creada_por` y `mia`; selecciones
+        del invitado: solo las suyas (lista filtrada, sin 403), ajena → 403, inexistente/efímera → 404, tope
+        → 409/413, ?seleccion= ajena → catálogo VACÍO; /papelera/vaciar pide `password` y `todo:true` para
+        vaciarlo todo (400 si falta o el sub no vale; ok:false si quedó a medias); resolver duplicado
+        «entrante» con carpeta compartida → ok:false; nombres de fichero copiados al Inbox pueden llevar « (2)».
       · El acceso genérico «guest» está DESACTIVADO: cada invitado tiene
       su credencial CON NOMBRE (para atribuirle el registro). El admin del .env se
       conserva como SALVAVIDAS anti-bloqueo (login sigue: BD primero, luego .env). El
@@ -3582,7 +3616,7 @@ de ficheros clasificado por CDU.
       recicla a la Papelera tras copiar. (transmedia.js · ingestarLibroConMaterial; unidad esLibroMaterial en el
       vigilante.)
 
-  -- SELECCIONES PERSONALES (menu: Selecciones; admin para crear/editar) ----------
+  -- SELECCIONES PERSONALES (menu: Selecciones; CADA CUENTA LAS SUYAS, el admin todas) ----------
     Agrupaciones ARBITRARIAS y curadas por el usuario ("Libros para leer este verano"). Un libro puede estar
     en VARIAS a la vez. NO se toca `colecciones`: eso es una construccion de IDENTIDAD (dedup por
     (coleccion,clave_numero) + ruta en disco) y la cardinalidad 1:1 ahi es CORRECTA. "Cambridge University
@@ -3602,7 +3636,25 @@ de ficheros clasificado por CDU.
       seleccion es solo una vista) y "Compartir".
     - COMENTARIO de una seleccion = sus FICHAS DE LECTURA con ambito:'seleccion' (texto rico, imagenes,
       fechas, valoracion). Sin modelo nuevo: literalmente "una ficha de lectura de la coleccion".
-    - En la ficha del libro: "En mis selecciones: ..." (chips clicables), admin.
+    - En la ficha del libro: "En mis selecciones: ..." (chips clicables), las de quien mira (el admin, todas).
+    - DUEÑO (29-dic, peticion de BiblioLud §G; sustituye al «solo admin» del mismo dia): cada seleccion guarda
+      en `creada_por` la cuenta que la creo, tomada de la SESION e inmutable. El ADMINISTRADOR ve y toca todas
+      (las de otra cuenta llevan «✍️ <cuenta>»); un INVITADO ve, crea, renombra, comenta, anade/quita/reemplaza
+      documentos y borra SOLO las suyas (filtro en la propia consulta: GET /selecciones y
+      /documentos/:id/selecciones le devuelven solo las suyas, sin 403; tocar una ajena → 403; una que no existe
+      o efimera → 404). ?seleccion=<id> del catalogo vale para el admin y el dueno; para cualquier otro la
+      lista sale VACIA (nunca el catalogo entero sin filtrar). Una seleccion SIN dueno (las antiguas y las que
+      crean los scripts de mantenimiento) es del ADMIN. Las respuestas llevan `creada_por` y `mia`.
+      Un invitado sin permiso NSFW no puede meter un documento que no ve, y en sus vistas y recuentos lo oculto
+      no aparece. Topes del invitado (config.js): SELECCIONES_MAX_INVITADO 100 selecciones (mas → 409) y
+      SELECCIONES_DOCS_MAX_INVITADO 2.000 documentos por seleccion (mas → 413).
+      Siguen SOLO ADMIN: COMPARTIR (el enlace firmado da acceso a lo oculto que cubra), borrar o fusionar
+      selecciones en lote, las acciones de lote sobre los libros (fusionar versiones, extraer ISBN, reextraer
+      imagenes, eliminar…) y las efimeras. La puerta de escrituras deja pasar a un invitado solo estas rutas
+      exactas (`auth.js·ESCRITURAS_INVITADO`): POST /selecciones, /selecciones/de-documentos y
+      /selecciones/<id>/(editar|borrar|anadir|quitar|reemplazar).
+      Las antiguas (sin dueno) se asignan al admin con scripts/asignar-creada-por.js (seco por defecto;
+      --ejecutar; --cuenta <nombre>), el mismo que asigna las fichas de lectura.
     - COMPARTIR (solo lectura, enlace/QR): quien lo recibe VE y DESCARGA, nunca modifica. Antes de generar el
       enlace se pregunta si incluir el MATERIAL ADJUNTO; por defecto NO (solo el documento principal) y la
       decision viaja FIRMADA en el token, asi que el destinatario no puede cambiarla manipulando la URL.
@@ -3610,8 +3662,8 @@ de ficheros clasificado por CDU.
       la UBICACION fisica y el inventario `adjuntos[]` con los nombres de los "solo admin" -> iba dentro del
       ZIP de ?que=todo. Ahora NINGUN no-admin recibe los sidecars (registro.json / .marc.xml), ni a traves de
       un enlace compartido ni como invitado. Las fichas de lectura no se consultan en la ruta publica y sus
-      imagenes viven fuera de la carpeta del documento. Las SELECCIONES son solo del administrador (29-dic):
-      /selecciones, /documentos/:id/selecciones y ?seleccion= del catalogo, para un invitado, 403 / ignorado.
+      imagenes viven fuera de la carpeta del documento. Las SELECCIONES son de cada cuenta (29-dic, ver
+      «SELECCIONES PERSONALES»: un invitado solo ve y toca las suyas).
 
   ── FICHAS DE LECTURA (biblioteca personal; ficha → «📖 Fichas de lectura», CADA CUENTA LAS SUYAS) ──
     Convierte el catálogo en una biblioteca PERSONAL: cada cuenta lleva un registro de sus lecturas con
@@ -3623,14 +3675,15 @@ de ficheros clasificado por CDU.
       La puerta general de escrituras (auth.js·autenticar) deja pasar a un invitado SOLO estas rutas exactas
       (`ESCRITURAS_INVITADO`): POST /fichas-lectura, /fichas-lectura/<id>, …/<id>/borrar, …/<id>/imagen.
       Un invitado sin permiso NSFW no lee ni crea fichas sobre lo que no puede ver (documento, obra o
-      colección ocultos → 404) y nunca sobre una SELECCIÓN (son del admin → 403).
+      colección ocultos → 404) y sobre una SELECCIÓN solo si es suya (ajena → 403).
       Topes del invitado (config.js): FICHAS_LECTURA_MAX_INVITADO 200 fichas por cuenta, notas de hasta
       FICHAS_LECTURA_NOTAS_KB_INVITADO 50 KB (cualquiera: FICHAS_LECTURA_NOTAS_KB 200 KB; más → 413), imágenes
       de FICHAS_LECTURA_IMAGEN_MB_INVITADO 2 MB (admin 8 MB; rechazada antes de escribirse en disco) y
       FICHAS_LECTURA_IMAGENES_INVITADO 20 por ficha. Las imágenes se sirven por /recursos SIN sesión: su nombre
       lleva una parte aleatoria (img-<hora>-<16 hex>.ext) para que no se pueda adivinar la URL de otra.
-      Las fichas anteriores (sin dueño) se asignan al admin con scripts/asignar-fichas-lectura.js (seco por
-      defecto; --ejecutar; --cuenta <nombre>, por defecto PANEL_ADMIN_USER o «Luis»).
+      Las fichas anteriores (sin dueño) se asignan al admin con scripts/asignar-creada-por.js (antes
+      asignar-fichas-lectura.js; asigna también las selecciones; seco por defecto; --ejecutar; --cuenta
+      <nombre>, por defecto PANEL_ADMIN_USER o «Luis»).
     · MODELO: colección Mongo PROPIA `fichas_lectura` (NO en `biblioteca` — son datos del propietario, no del
       pipeline, así no ensucian el $jsonSchema). Cada ficha ENLAZA a una entidad por (`ambito`, `ref`):
       ambito ∈ {documento, obra, coleccion}, ref = _id en su colección (biblioteca/obras/colecciones). Una
@@ -4474,7 +4527,9 @@ de ficheros clasificado por CDU.
       en la Papelera y se informa como conflicto). Las entradas recicladas ANTES de esta
       función no tienen manifiesto → no ofrecen «restaurar». (POST /papelera/restaurar
       {sub}. papelera.js·restaurar.)
-    · 🗑 Vaciar (subcarpeta o toda): borrado DEFINITIVO explícito del usuario.
+    · 🗑 Vaciar (subcarpeta o toda): borrado DEFINITIVO explícito del usuario; pide la CONTRASEÑA de
+      administrador (29-dic). Vaciarla toda va aparte ({todo:true}); un nombre de subcarpeta vacío o raro
+      («..») se rechaza en vez de vaciarlo todo.
     · ↕️ ORDENAR la tabla por FECHA DE ELIMINACIÓN, TAMAÑO o Nº DE FICHEROS, ascendente o
       descendente (desplegable «Ordenar por» + botón «Sentido», el mismo patrón que el Catálogo).
       Al cambiar de criterio el sentido vuelve a descendente (lo más reciente / grande / numeroso

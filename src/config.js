@@ -200,6 +200,10 @@ export const AJUSTES = {
     FICHAS_LECTURA_NOTAS_KB_INVITADO: 50,      // …y para un invitado
     FICHAS_LECTURA_IMAGEN_MB_INVITADO: 2,      // tamaño de cada imagen que sube un invitado (admin: 8 MB)
     FICHAS_LECTURA_IMAGENES_INVITADO: 20,      // imágenes por ficha de un invitado
+
+    // --- Selecciones (cada cuenta las suyas; el administrador ve todas) — topes de los INVITADOS ---
+    SELECCIONES_MAX_INVITADO: 100,             // selecciones por cuenta de invitado
+    SELECCIONES_DOCS_MAX_INVITADO: 2000,       // documentos por selección de un invitado
 };
 
 // Siembra process.env con los valores de AJUSTES que .env NO haya definido (env > config).
