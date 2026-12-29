@@ -135,8 +135,12 @@ for (const { doc, nombres } of lista) {
         // Su ISBN da en el Fichero OTRO título: el ISBN es de otro libro (no se quita: se marca para revisarlo). Salvo que
         // el registro del ISBN tenga a su vez de título al autor («William Allan»): roto es ese registro, no el ISBN.
         // Y no cuenta como «otro libro» el mismo dicho de otra manera («Recherchers sur…», con su subtítulo, en mayúsculas).
+        // Ni el título de la autoridad escrito entero en el nombre del fichero sin contar la puntuación: el Fichero guarda
+        // «… in Egypt Ad 306335» y el nombre dice «(AD 306–335)» (aviso falso del seco del 29-dic).
+        const compacto = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const enElNombreCompacto = (t) => compacto(t).length >= 12 && compacto(doc.nombre_archivo).includes(compacto(t));
         const mismoLibro = (t) => mismoTituloLibro(t, r.titulo) || tituloCasaBusqueda(r.titulo, t) || tituloCasaBusqueda(t, r.titulo)
-            || tituloEnNombreFichero(t, doc.nombre_archivo);
+            || tituloEnNombreFichero(t, doc.nombre_archivo) || enElNombreCompacto(t);
         if (doc.isbn && autoridad?.titulo && !mismoLibro(autoridad.titulo)
             && !mismaPersonaFichero(autoridad.titulo, doc.titulo)) { a.isbnSospechoso = autoridad.titulo; st.isbnSospechoso++; }
     }
