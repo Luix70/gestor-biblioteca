@@ -124,6 +124,10 @@ export function firmarCompartir(id, opciones = {}) {
     // Caducidad OPCIONAL: `exp` = timestamp (ms) a partir del cual el enlace deja de valer. Sin `exp` = permanente
     // (comportamiento anterior). Va FIRMADO en el token → el destinatario no puede alargarlo manipulando la URL.
     if (Number.isFinite(opciones.exp) && opciones.exp > 0) datos.exp = opciones.exp;
+    // `admin` (solo con caducidad): la descarga se sirve como al administrador — adjuntos «solo admin» y
+    // sidecars incluidos — y solo de ESE documento. Lo pone firmarDescarga para la ficha de un admin, nunca un
+    // enlace de compartir (que no lleva caducidad obligatoria).
+    if (opciones.admin && datos.exp) datos.adm = 1;
     const payload = Buffer.from(JSON.stringify(datos)).toString('base64url');
     const sig = crypto.createHmac('sha256', SECRET).update(payload).digest('base64url');
     return payload + '.' + sig;
@@ -145,7 +149,20 @@ export function validarCompartir(token) {
         docId: data.d, descarga: !!data.dl, adjuntos: !!data.adj,
         tipo: ['coleccion', 'obra', 'seleccion'].includes(data.t) ? data.t : 'doc',
         exp: data.exp || null,
+        admin: !!data.adm && Number.isFinite(data.exp),
     };
+}
+
+/**
+ * Testigo de DESCARGA de vida corta para la ficha de un documento (informe de BiblioLud J, 30-dic): con él, la
+ * URL de /api/descargar sirve ese documento sin poner el testigo de SESIÓN (2 días) en la dirección. Es un
+ * enlace de compartir de un solo documento, con descarga, adjuntos y caducidad; `admin` si quien lo pide es
+ * administrador. DESCARGA_FIRMADA_MIN (config.js) fija cuánto vale; solo se comprueba al EMPEZAR la descarga.
+ */
+export function firmarDescarga(id, { admin = false } = {}) {
+    const minutos = Number(process.env.DESCARGA_FIRMADA_MIN) || 30;
+    const exp = Date.now() + minutos * 60000;
+    return { token: firmarCompartir(id, { descarga: true, tipo: 'doc', adjuntos: true, exp, admin }), exp };
 }
 
 /** Verifica una contraseña contra la de CUALQUIER admin (arranque .env o BD): re-confirma acciones destructivas. */

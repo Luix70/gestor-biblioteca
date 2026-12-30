@@ -459,6 +459,10 @@ async function refrescarEstado() {
     if ($('#inspIASwitch') && typeof estado.inspeccionIA === 'boolean') $('#inspIASwitch').checked = estado.inspeccionIA;
     const textoSubidas = subidas
       .map((s) => {
+        // Ya respondió y le quedan unidades largas catalogándose en segundo plano (`en_segundo_plano`).
+        if (s.terminada && (s.en_segundo_plano || []).length) {
+          return `subida del panel: sigue en segundo plano ${s.en_segundo_plano.length} · ${s.en_segundo_plano[0]}`;
+        }
         const min = s.restante_s != null ? ` · faltan ~${Math.max(1, Math.round(s.restante_s / 60))} min` : '';
         return `catalogando subida del panel ${s.hechas}/${s.total}${min}${s.actual ? ` · ${s.actual}` : ''}${s.errores ? ` · ${s.errores} con error` : ''}`;
       })

@@ -16,7 +16,7 @@ import { restaurar, reciclar, reciclarCarpeta } from './utils/papelera.js';
 import { normalizarDOI } from './utils/buscador-crossref.js';
 import { normalizarArxiv } from './utils/arxiv-id.js';
 import { variantesISBN, validarISSN } from './utils/identificadores.js';
-import { verificarPasswordAdmin, firmarCompartir, validarCompartir, validar, tokenDe, hayAdminBootstrap, listarUsuarios as listarUsuariosArranque } from './auth.js';
+import { verificarPasswordAdmin, firmarCompartir, firmarDescarga, validarCompartir, validar, tokenDe, hayAdminBootstrap, listarUsuarios as listarUsuariosArranque } from './auth.js';
 import { registrar, ipDe, registrarVista, registrarDescarga, debeRegistrar, listarActividad, resumenActividad, usuariosDelRegistro, ultimoAccesoPorUsuario } from './utils/registro-actividad.js';
 import { listarUsuariosBD, crearUsuario, editarUsuario, borrarUsuario, contarAdminsActivosBD, buscarUsuario } from './utils/usuarios-db.js';
 import { compararDuplicado, resolverDuplicado } from './utils/duplicados.js';
@@ -2257,6 +2257,28 @@ export function rutasPanel() {
             // reflejarlo en los enlaces. Best-effort: si la carpeta no está, `tamanos` viene null y no se muestra.
             limpio.tamanos = await tamanosDescarga(doc, req.usuario?.rol === 'admin').catch(() => null);
 
+            // Descargas FIRMADAS de vida corta (informe de BiblioLud J, 30-dic): el fichero, la carpeta entera
+            // («todo», ZIP) y cada adjunto, con un testigo `s` de este documento que caduca a los
+            // DESCARGA_FIRMADA_MIN minutos. Así un cliente que no pone el testigo de sesión en la dirección puede bajar
+            // un fichero grande, o uno oculto a invitados que esta sesión sí ve. Campos añadidos; un libro en papel
+            // no tiene nada que bajar (null).
+            const idTxt = String(doc._id);
+            const esDigitalFicha = !(doc.formatos || []).includes('papel') || !!doc.nombre_archivo;
+            const firma = esDigitalFicha && doc.ruta_base ? firmarDescarga(idTxt, { admin: req.usuario?.rol === 'admin' }) : null;
+            const firmada = (consulta) => (firma ? `/api/descargar/${idTxt}?${consulta}&s=${encodeURIComponent(firma.token)}` : null);
+            const descargas = {
+                descarga_url: doc.nombre_archivo ? firmada('que=archivo') : firmada('que=principal'),
+                descarga_todo_url: firmada('que=todo'),
+                descarga_caduca: firma ? new Date(firma.exp).toISOString() : null,
+            };
+            if (firma && Array.isArray(limpio.adjuntos)) {
+                limpio.adjuntos = limpio.adjuntos.map((a) => (a && a.nombre && !/[\\/]/.test(a.nombre)
+                    ? { ...a, descarga_url: firmada('adjunto=' + encodeURIComponent(a.nombre)) } : a));
+            }
+            // ¿Lo ve un invitado sin permiso NSFW? (la marca propia, la de su obra o la de su colección; antes solo
+            // venía la propia `nsfw`). Campo añadido.
+            const ocultoAInvitados = await docOcultoPorNsfw(db, doc);
+
             registrarVista(req, req.usuario, 'documento', doc._id, { titulo: doc.titulo }); // registro de actividad
 
             res.json({
@@ -2266,6 +2288,8 @@ export function rutasPanel() {
                 coleccion_tipo: colDoc?.tipo || null, coleccion_issn: colDoc?.issn || null,
                 cdu_desc: cdesc, clasificaciones, obra,
                 archivo_url: urlArchivo(doc), nombre_archivo: doc.nombre_archivo || null,
+                ...descargas,
+                oculto_a_invitados: ocultoAInvitados,
                 // Ruta de RED (Windows) de su carpeta y de su fichero: «📋 Copiar ruta» / «📂 Abrir carpeta». Solo admin.
                 ...(req.usuario?.rol === 'admin' ? rutaDeRed(doc) : {}),
                 // Una ficha con solo `portada` (sin imagenes[]) la enseña como su primera imagen: así el editor de
@@ -2667,8 +2691,11 @@ export function rutasPanel() {
     r.get('/documentos/:id/salud', async (req, res) => {
         try {
             if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ ok: false, motivo: 'id inválido' });
-            const doc = await (await conectarDB()).collection('biblioteca').findOne({ _id: new ObjectId(req.params.id) });
+            const db = await conectarDB();
+            const doc = await db.collection('biblioteca').findOne({ _id: new ObjectId(req.params.id) });
             if (!doc) return res.status(404).json({ ok: false, motivo: 'documento no encontrado' });
+            // Lo oculto a un invitado no existe para él, tampoco aquí (como la ficha; informe de BiblioLud J).
+            if (await ocultarNsfw(req.usuario) && await docOcultoParaGuest(db, doc)) return res.status(404).json({ ok: false, motivo: 'documento no encontrado' });
             res.json({ ok: true, salud: saludDocumento(doc) });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
@@ -3503,8 +3530,28 @@ export function rutasPanel() {
             // `arbolInbox` devuelve {hijos, truncado, nodos}; el cliente espera el ARRAY en `arbol`. (Aquí se
             // pide el árbol ENTERO —profundidad 8, sin carga diferida—: el paquete de un documento es
             // acotado, y el tope POR CARPETA ya evita que una carpeta gigante se desmadre.)
-            const t = await arbolInbox(carpetaDeDoc(doc), { profundidad: 8, maxNodos: 5000 });
-            res.json({ ok: true, arbol: t.hijos, truncado: t.truncado });
+            const raiz = carpetaDeDoc(doc);
+            const t = await arbolInbox(raiz, { profundidad: 8, maxNodos: 5000 });
+            // Las mismas reglas que el explorador /archivos (informe de BiblioLud J, 30-dic): a un invitado no se le
+            // nombran los adjuntos «solo administradores» ni los sidecars registro.* (copia de la ficha), y sin permiso
+            // NSFW tampoco las carpetas y ficheros de los miembros ocultos de una colección.
+            const esAdmin = req.usuario?.rol === 'admin';
+            const condiciones = await condicionNsfwDocs(db, req.usuario);
+            let arbol = t.hijos;
+            if (!esAdmin || condiciones) {
+                const adjSoloAdmin = new Set((doc.adjuntos || []).filter((a) => a.soloAdmin).map((a) => a.nombre));
+                const ocultos = condiciones ? await rutasOcultasBajo(db, raiz, condiciones) : null;
+                const filtrar = (nodos, nivel) => (nodos || [])
+                    .filter((n) => {
+                        if (!esAdmin && nivel === 0 && adjSoloAdmin.has(n.nombre)) return false;
+                        if (!esAdmin && n.tipo === 'file' && /^registro\.(json|marc\.xml)$/i.test(n.nombre)) return false;
+                        if (ocultos && ocultos.oculta(path.join(raiz, ...String(n.ruta || n.nombre).split('/')))) return false;
+                        return true;
+                    })
+                    .map((n) => (Array.isArray(n.hijos) ? { ...n, hijos: filtrar(n.hijos, nivel + 1) } : n));
+                arbol = filtrar(arbol, 0);
+            }
+            res.json({ ok: true, arbol, truncado: t.truncado });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
 
@@ -4422,7 +4469,11 @@ export function rutasPublicas() {
             // deriva del TOKEN del enlace (el <a download> lo lleva en &token= justo para esto). Sin token válido
             // (invitado sin sesión o enlace compartido) → NO admin → nunca se llevan los «solo admin» ni sidecars.
             const sess = validar(tokenDe(req));
-            const esAdmin = sess?.rol === 'admin';
+            // …o del testigo de descarga firmado que la ficha de un ADMIN pone en sus enlaces (auth·firmarDescarga):
+            // solo vale para ESTE documento y caduca.
+            const enlaceDescarga = validarCompartir(String(req.query.s || ''));
+            const esAdmin = sess?.rol === 'admin'
+                || (!!enlaceDescarga?.admin && enlaceDescarga.tipo === 'doc' && enlaceDescarga.docId === String(doc._id));
             const adjSoloAdmin = new Set((doc.adjuntos || []).filter((a) => a.soloAdmin).map((a) => a.nombre));
             const que = String(req.query.que || 'todo');
             const adjuntoQ = String(req.query.adjunto || '');

@@ -9,7 +9,7 @@ import axios from 'axios';
 axios.defaults.timeout = Number(process.env.HTTP_TIMEOUT_MS || 20000);
 import express from 'express';
 import multer from 'multer';
-import { empezarSubida, catalogando, unidadHecha, terminarSubida } from './utils/subidas-en-curso.js';
+import { empezarSubida, catalogando, unidadHecha, terminarSubida, pasaASegundoPlano, terminaSegundoPlano } from './utils/subidas-en-curso.js';
 import fs from 'fs/promises';
 import { readFileSync } from 'node:fs';
 import fsSync from 'node:fs';
@@ -348,6 +348,8 @@ app.post('/api/ingestar', upload.array('files'), async (req, res) => {
             // Sigue catalogando: NO se aparta a Cuarentena (acabaría en dos sitios). Lo decide su final.
             for (const a of unidad.rutas) enCurso.add(a);
             unidadHecha(subidaId, { ok: false });
+            // Sigue visible en GET /api/estado → subidas hasta que acabe (informe de BiblioLud J: antes desaparecía).
+            pasaASegundoPlano(subidaId, etiqueta);
             const minutos = Math.round(INGESTA_TIMEOUT_MS / 60000);
             console.warn(`  ⏳ Subida: «${etiqueta}» lleva más de ${minutos} min catalogándose; se responde y sigue en segundo plano.`);
             ingesta.then(
@@ -356,7 +358,10 @@ app.post('/api/ingestar', upload.array('files'), async (req, res) => {
                     const ap = await apartarUnidadFallida(unidad.rutas, e).catch(() => null);
                     console.error(`  🚫 Subida (en segundo plano): «${etiqueta}» → ${ap?.destino || 'sin apartar'} (${e.message})`);
                 },
-            ).finally(() => reciclar(unidad.rutas, 'subida-api').catch(() => {}));
+            ).finally(() => {
+                terminaSegundoPlano(subidaId, etiqueta);
+                return reciclar(unidad.rutas, 'subida-api').catch(() => {});
+            });
             resultados.push({
                 ok: false, destino: 'en_curso',
                 error: `Lleva más de ${minutos} min catalogándose y sigue en segundo plano: acabará en el catálogo o, si falla, en la Cuarentena (nunca en los dos).`,
@@ -379,6 +384,9 @@ app.post('/api/ingestar', upload.array('files'), async (req, res) => {
             nImagenes: (r.documento.imagenes || []).length,
             nota: (r.documento.alertas_agente || []).slice(-1)[0] || null,
         };
+        // Qué se hizo con el fichero subido cuando no se catalogó como alta nueva ('borrado' = copia idéntica de
+        // una ficha; 'reciclado' = el original de una ficha modificada). Campo añadido (informe de BiblioLud J).
+        if (r.accion) elemento.accion = r.accion;
         if (r.operacion === 'duplicado') {
             // Mismo identificador que una ficha existente y OTRO contenido: el fichero NO se catalogó, quedó en
             // Cuarentena/duplicados para revisarlo a mano. Antes llegaba con `ok: true` y parecía un alta. Se

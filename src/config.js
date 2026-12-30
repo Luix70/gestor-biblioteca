@@ -204,6 +204,9 @@ export const AJUSTES = {
     // --- Selecciones (cada cuenta las suyas; el administrador ve todas) — topes de los INVITADOS ---
     SELECCIONES_MAX_INVITADO: 100,             // selecciones por cuenta de invitado
     SELECCIONES_DOCS_MAX_INVITADO: 2000,       // documentos por selección de un invitado
+
+    // --- Descargas desde la ficha ---
+    DESCARGA_FIRMADA_MIN: 30,                  // minutos que vale su enlace firmado (`descarga_url`, `&s=`; auth·firmarDescarga)
 };
 
 // Siembra process.env con los valores de AJUSTES que .env NO haya definido (env > config).

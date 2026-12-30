@@ -560,8 +560,15 @@ export async function procesarCatalogo(documentoEnriquecido, opciones = {}) {
                 }
             }
 
+            // — PAPEL: un ejemplar en papel es un OBJETO FÍSICO con su ficha (estantería, NFC) y nunca se une con
+            //   otra, aunque comparta ISBN, cabecera+número o tomo (decisión del usuario, 22-dic). Solo el hash
+            //   idéntico (Nivel A: la misma foto reenviada) lo reconoce; si no, siempre es una ficha NUEVA. Antes
+            //   el segundo ejemplar con el mismo nombre de foto, o un ejemplar dado de alta por ISBN sin fichero,
+            //   ACTUALIZABA la ficha del primero (informe de BiblioLud K-1/K-3, 30-dic).
+            if ((docFinal.formatos || []).includes('papel')) {
+                filtro = null;
             // — Nivel B0: tomo de obra multivolumen → (obra, volumen_numero) lo identifica.
-            if (docFinal.obra && docFinal.volumen_numero != null) {
+            } else if (docFinal.obra && docFinal.volumen_numero != null) {
                 filtro = { obra: docFinal.obra, volumen_numero: docFinal.volumen_numero };
             } else if (docFinal.tipo_recurso === 'revista') {
                 // Identidad ROBUSTA de un número = (cabecera, clave-de-número). La cabecera es una
@@ -622,6 +629,13 @@ export async function procesarCatalogo(documentoEnriquecido, opciones = {}) {
         // nombre. Así dos números/ediciones distintos jamás colapsan en uno (caso revista mismo año).
         if (existente && existente.nombre_archivo && docFinal.nombre_archivo
             && existente.nombre_archivo !== docFinal.nombre_archivo) {
+            existente = null;
+        }
+        // …ni con el MISMO nombre y otro contenido (informe de BiblioLud K-1, 30-dic: «foto.jpg» o «libro.pdf» de
+        // otro ejemplar/edición con el mismo ISBN actualizaba la ficha y su copia pisaba el fichero del primero).
+        // Si ambos tienen hash y no coinciden, no es el mismo fichero: se inserta aparte.
+        if (existente && existente.hash_contenido && docFinal.hash_contenido
+            && existente.hash_contenido !== docFinal.hash_contenido) {
             existente = null;
         }
 

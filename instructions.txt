@@ -472,6 +472,63 @@ de ficheros clasificado por CDU.
         → 409/413, ?seleccion= ajena → catálogo VACÍO; /papelera/vaciar pide `password` y `todo:true` para
         vaciarlo todo (400 si falta o el sub no vale; ok:false si quedó a medias); resolver duplicado
         «entrante» con carpeta compartida → ok:false; nombres de fichero copiados al Inbox pueden llevar « (2)».
+      · ENCARGOS I/J/K DEL REVISOR EXTERNO (30-dic; cada punto comprobado antes de tocarlo; G y H ya estaban):
+        CUARENTENA (I) — GET /cuarentena: cada depósito trae `carpetas` (sus subcarpetas, sin .reemplazo), para
+        no confundir un depósito con carpetas con uno vacío. Resolver un duplicado (utils/duplicados.js) ya no
+        borra nada a ciegas: «entrante» comprueba ANTES de tocar (tomo de obra, ficha con versiones[] o carpeta
+        compartida con otra ficha → ok:false con `motivo`, sin cambios), PREPARA la copia del fichero entrante en
+        el Inbox con nombre oculto (el vigilante ignora los «.») y la verifica por tamaño, recicla ENTERA la
+        carpeta catalogada a la Papelera (si la Papelera se niega, deshace la copia y no toca nada), borra la
+        ficha con reproceso·eliminarDocumento (si falla, `motivo`) y solo entonces da a la copia su nombre libre
+        (mover-arbol·destinoLibre: nunca pisa otro fichero del Inbox, « (2)»). «existente» recicla el depósito
+        ENTERO; «ambos» copia igual de verificado. Lo que queda de un depósito (estado.json solo → se borra;
+        algo más → a la Papelera) lo decide utils/deposito-cuarentena.js·retirarRestoDeDeposito, compartido con
+        reingestar. Descartar/reingestar una categoría quita su carpeta solo si quedó VACÍA (rmdir). Saneamiento:
+        catalogar un candidato recicla el depósito entero y, si la Papelera se niega, lo conserva con
+        `catalogado_como` + aviso (nunca lo borra).
+        SUBIDAS (J) — /api/ingestar: cada elemento trae `accion` cuando la ingesta la da (p. ej. 'borrado' del
+        duplicado exacto, 'version_anadida'); una unidad que sigue en segundo plano (`destino:'en_curso'`) deja la
+        subida visible en /estado → subidas con `en_segundo_plano` (nombres) y `terminada:true` hasta que acaba
+        (antes desaparecía al responder). El panel lo muestra como «sigue en segundo plano N». /documentos/:id/
+        arbol: a un invitado (o con NSFW oculto) se le quitan los adjuntos de solo-admin, registro.json/.marc.xml
+        y los miembros ocultos; /documentos/:id/salud de una ficha oculta → 404 al invitado. La ficha
+        (/documentos/:id) trae `descarga_url` (fichero principal), `descarga_todo_url` (que=todo), `descarga_caduca`
+        (ISO) y `adjuntos[].descarga_url`: URLs firmadas (`&s=`) que caducan a los DESCARGA_FIRMADA_MIN (30) min,
+        para que un cliente descargue sin poner el token en la URL (auth·firmarDescarga: un token de compartir con
+        caducidad; NO vale como sesión). Y `oculto_a_invitados` (true si la ficha, su obra o su colección son
+        NSFW). Las sugerencias de /usuarios-login se quedan como están (decisión del dueño).
+        PAPEL Y DEDUPLICACIÓN (K) — Un ejemplar en papel (formatos 'papel') entra SIEMPRE como ficha nueva salvo
+        hash idéntico (motor-catalogo: sin dedup por ISBN/título/obra; nunca se fusiona papel). Un candidato con
+        el mismo nombre pero HASH distinto ya no se actualiza: es ficha aparte. Con varias fotos, `nombre_archivo`
+        se fija ANTES de deduplicar (la guarda por nombre de fichero no veía nada). Al copiar a la carpeta CDU, un
+        fichero o imagen que ya estaba con el mismo nombre va a la Papelera («sustituido-al-catalogar») en vez de
+        pisarse; si es idéntico (tamaño + hash) se conserva el que había. DESCARTADO: un campo de /ingestar para
+        «estas son las fotos de esta ficha» — ya existe POST /documentos/:id/imagenes/anadir (admin), y meterlo por
+        la ingesta reemplazaría imagenes[] de la ficha. Conocido, sin tocar: el segundo ejemplar en papel de un
+        tomo de obra ocupa el hueco del tomo en la obra (igual que con un digital).
+        LO QUE CAMBIA PARA UN CLIENTE: `carpetas` en /cuarentena; resolver duplicado con `motivo` en cada
+        ok:false (versiones, carpeta compartida, tomo, copia fallida) y «existente» recicla el depósito entero;
+        `accion` en los elementos de /ingestar; /estado → subidas con `en_segundo_plano` y `terminada`, y la
+        subida sigue listada mientras haya unidades en curso; /arbol filtrado y /salud 404 para el invitado;
+        `descarga_url`, `descarga_todo_url`, `descarga_caduca`, `adjuntos[].descarga_url`, `oculto_a_invitados` en
+        la ficha; el papel crea siempre ficha nueva (salvo hash idéntico) y el mismo nombre con otro hash también;
+        lo sustituido al catalogar aparece en la Papelera.
+      · AUTORES CON EL ROL PEGADO «(Author)» (30-dic): los PDF de editoriales universitarias (Chicago, SUNY, MIT,
+        Stanford, OUP, Wiley… por su plataforma de distribución) traen en el metadato de autor «Abbott,
+        Andrew(Author)», «Nic Fields (Author), Peter Dennis (Illustrator)», «Robert Gerwarth y Erez Manela (eds.)».
+        Entraban ENTEROS como una persona: 581 autores (562 «(Author)»), 600 libros, 126 duplicando una ficha
+        limpia que ya existía. La ingesta ya los lee: autor-normalizar·personasConRol (roles en inglés/español/
+        francés/alemán, «auth.», «eds.», «Editor and Translator»; separa personas por «,» solo si es una lista de
+        nombres enteros — «Van Schurman, Anna Maria» es una —, «and», «&», «;» y «y» entre nombres enteros —
+        «Ortega y Gasset» es uno —; «Carson (Ed.), A.J.» = «Carson, A.J.»; descarta años o «(Wiley, 1999)» pegados
+        tras el rol) dentro de depurarAutores (un rol que no es «autor» va a contribuciones) y normalizarAutor (quita
+        el rol final). Lo ya catalogado: scripts/reparar-autores-con-rol.js (seco por defecto; motor
+        utils/autores-con-rol.js): renombra la ficha (si el nombre limpio no existe), la FUNDE en la limpia
+        (gestion-autores·fusionarAutores) o la reparte en sus personas con su papel por libro (con `deshacer`);
+        limpia los nombres alternativos con el sufijo; no toca lo que no parece persona («American Heritage
+        Dictionary (Editors)», «Springer International Publishing. …»). Seco del PC (30-dic): 771 candidatos, 312
+        renombrados, 250 fusionados, 32 repartidos, 85 solo alternativos, 5 a mano, 613 libros (15 se quedan solo
+        con editores/traductores: obras colectivas).
       · El acceso genérico «guest» está DESACTIVADO: cada invitado tiene
       su credencial CON NOMBRE (para atribuirle el registro). El admin del .env se
       conserva como SALVAVIDAS anti-bloqueo (login sigue: BD primero, luego .env). El

@@ -52,7 +52,9 @@ export function asegurarClavesAutores(db) {
     return clavesAseguradas;
 }
 
-export async function resolverPersona(db, autorStr) {
+// `escribir:false` (los secos): busca igual pero no crea ni retoca a nadie; una persona que no existe vuelve
+// con `_id: null, creada: true` (la que SE CREARÍA).
+export async function resolverPersona(db, autorStr, { escribir = true } = {}) {
     if (autorStr && typeof autorStr === 'object' && autorStr._bsontype === 'ObjectId') {
         return { _id: autorStr, creada: false, nombre: null }; // ya es un ObjectId
     }
@@ -74,7 +76,7 @@ export async function resolverPersona(db, autorStr) {
         { $or: [{ nombre }, { nombre: limpio }, { nombres_alternativos: limpio }] },
         { collation: { locale: 'es', strength: 1 } });
     if (!existente && k.length >= 4) {
-        await asegurarClavesAutores(db).catch(() => {});
+        if (escribir) await asegurarClavesAutores(db).catch(() => {});
         existente = await col.findOne({ clave: k }, { sort: { _id: 1 } });
     }
     // …y en el OTRO ORDEN (26-dic, usuario: «Apellido, Nombre» y «Nombre Apellido» son la misma persona, y se queda
@@ -83,7 +85,7 @@ export async function resolverPersona(db, autorStr) {
     let renombrar = null;
     const kn = claveAutorNatural(nombre);
     if (!existente && kn && kn.length >= 6) {
-        await asegurarClavesAutores(db).catch(() => {});
+        if (escribir) await asegurarClavesAutores(db).catch(() => {});
         const cand = await col.find({ $or: [{ clave_natural: kn }, { clave: kn }] }, { sort: { _id: 1 }, limit: 5 }).toArray();
         existente = cand.find((a) => esFormaApellidoNombre(a.nombre)) || cand[0] || null;
         // Llega «Apellido, Nombre» y lo que había estaba sin coma: la ficha del autor pasa a la forma con coma (la
@@ -101,10 +103,11 @@ export async function resolverPersona(db, autorStr) {
         if (bio.fallecimiento && !existente.fallecimiento) setBio.fallecimiento = bio.fallecimiento;
         if (renombrar) Object.assign(setBio, { nombre: renombrar, ...clavesDeAutor(renombrar), fecha_actualizacion: new Date() });
         if (Object.keys(setBio).length) upd.$set = setBio;
-        if (Object.keys(upd).length) await col.updateOne({ _id: existente._id }, upd).catch(() => {});
+        if (escribir && Object.keys(upd).length) await col.updateOne({ _id: existente._id }, upd).catch(() => {});
         return { _id: existente._id, creada: false, nombre: renombrar || existente.nombre };
     }
 
+    if (!escribir) return { _id: null, creada: true, nombre };
     const doc = { nombre };
     if (k) Object.assign(doc, clavesDeAutor(nombre));
     if (alternativos.length) doc.nombres_alternativos = alternativos;

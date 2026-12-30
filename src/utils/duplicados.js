@@ -26,6 +26,9 @@ import { calcularHashArchivo } from './hash-archivo.js';
 import { constants as fsConst } from 'fs';
 import { reciclar, reciclarCarpeta } from './papelera.js';
 import { destinoLibre } from './mover-arbol.js';
+import { retirarRestoDeDeposito } from './deposito-cuarentena.js';
+import { otroDocEnCarpeta } from './carpeta-en-uso.js';
+import { eliminarDocumento } from './reproceso.js';
 import { resolverNombres, aRegistroLegible, escribirSidecars } from './registro.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -152,18 +155,66 @@ export async function compararDuplicado(idRel) {
     };
 }
 
-// Elimina un depósito SOLO si ya no contiene ficheros de datos (los movió reciclar). Devuelve si limpió.
-async function limpiarDeposito(depDir) {
-    const restantes = (await fs.readdir(depDir).catch(() => [])).filter(n => n !== 'estado.json');
-    if (restantes.length) return false; // algo no se recicló → conservar el depósito para reintento
-    await fs.rm(depDir, { recursive: true, force: true }).catch(() => {});
-    return true;
+// ── Paso al Inbox en dos tiempos ──────────────────────────────────────────────────────────────────────────
+// Antes se copiaba directamente al nombre final y DESPUÉS se escribía el .meta.json (el vigilante podía coger el
+// fichero sin sus pistas) y, en «entrante», la ficha catalogada ya estaba borrada cuando se descubría que la copia
+// fallaba (informe de BiblioLud I-3). Ahora: 1) cada fichero se copia al Inbox con un nombre OCULTO («.entrante-…»,
+// el vigilante ignora lo que empieza por punto) y se comprueba su tamaño; 2) solo si todos llegaron enteros se
+// hace lo irreversible; 3) se escriben las pistas y se renombran a su nombre libre («X (2).pdf» si ya hay uno:
+// nunca se pisa nada del Inbox, I-5).
+
+/** Copia los ficheros del depósito al Inbox con nombre oculto. {ok, preparados:[{origen,tmp}], motivo}. */
+async function prepararEnInbox(ficheros) {
+    await fs.mkdir(DIR_INBOX, { recursive: true });
+    const preparados = [];
+    for (const f of ficheros) {
+        const tmp = path.join(DIR_INBOX, `.entrante-${Date.now()}-${preparados.length}-${path.basename(f)}`);
+        try {
+            await fs.copyFile(f, tmp, fsConst.COPYFILE_EXCL);
+            preparados.push({ origen: f, tmp });
+            const [o, d] = await Promise.all([fs.stat(f), fs.stat(tmp)]);
+            if (o.size !== d.size) throw new Error(`copia incompleta (${d.size} de ${o.size} bytes)`);
+        } catch (e) {
+            await deshacerPreparados(preparados);
+            return { ok: false, preparados: [], motivo: `no se pudo copiar «${path.basename(f)}» al Inbox (${e.message})` };
+        }
+    }
+    return { ok: true, preparados };
+}
+
+async function deshacerPreparados(preparados) {
+    for (const p of preparados) await fs.rm(p.tmp, { force: true }).catch(() => {});
+}
+
+/** Da a cada copia oculta su nombre libre en el Inbox (con su .meta.json ANTES, si lo lleva) y quita el original del
+ *  depósito. Devuelve cuántos quedaron en el Inbox. */
+async function confirmarEnInbox(preparados, meta = null) {
+    let movidos = 0;
+    for (const p of preparados) {
+        try {
+            const destino = await destinoLibre(path.join(DIR_INBOX, path.basename(p.origen)));
+            if (meta) await fs.writeFile(destino + '.meta.json', JSON.stringify(meta, null, 2), 'utf8');
+            await fs.rename(p.tmp, destino);
+            await fs.rm(p.origen, { force: true });
+            movidos++;
+        } catch (e) {
+            console.warn(`⚠️ Duplicados: «${path.basename(p.origen)}» se quedó como ${p.tmp} (${e.message}).`);
+        }
+    }
+    return movidos;
+}
+
+/** Ficheros del entrante (solo ficheros: una subcarpeta del depósito se va con su resto a la Papelera). */
+async function ficherosDelDeposito(depDir) {
+    const ents = await fs.readdir(depDir, { withFileTypes: true }).catch(() => []);
+    return ents.filter((e) => e.isFile() && e.name !== 'estado.json').map((e) => path.join(depDir, e.name));
 }
 
 /**
  * Resuelve un depósito de duplicados con la decisión del usuario.
  * @param {string} idRel    "duplicados/<dep>"
- * @param {'existente'|'entrante'} quedarse  cuál se conserva
+ * @param {'existente'|'entrante'|'ambos'} quedarse  cuál se conserva
+ * Siempre que algo no se hace, la respuesta lleva `motivo` (ok:false) y nada ha cambiado.
  */
 export async function resolverDuplicado(idRel, quedarse) {
     if (!['existente', 'entrante', 'ambos'].includes(quedarse))
@@ -173,37 +224,26 @@ export async function resolverDuplicado(idRel, quedarse) {
     let estado; try { estado = JSON.parse(await fs.readFile(path.join(depDir, 'estado.json'), 'utf8')); }
     catch { return { ok: false, motivo: 'depósito sin estado.json' }; }
     const etiqueta = estado.identificador || estado.titulo || 'recurso';
-    const ficherosEntrante = (await fs.readdir(depDir).catch(() => []))
-        .filter(n => n !== 'estado.json').map(n => path.join(depDir, n));
+    const ficherosEntrante = await ficherosDelDeposito(depDir);
+
+    // ── Conservar el CATALOGADO: el depósito ENTERO (entrante, sus subcarpetas y su estado) a la Papelera. ──
+    if (quedarse === 'existente') {
+        const dest = await reciclarCarpeta(depDir, `duplicado-descartado-${etiqueta}`, 'duplicados');
+        if (!dest) return { ok: false, motivo: 'no se pudo mover el depósito a la Papelera (sin cambios)' };
+        return { ok: true, accion: 'entrante-descartado', deposito_eliminado: true, aviso: null };
+    }
+
+    if (!ficherosEntrante.length) return { ok: false, motivo: 'el depósito no tiene el fichero entrante (sin cambios)' };
 
     // ── Conservar AMBOS: el catalogado queda intacto y el entrante vuelve al Inbox con un override
     //    forzar_nuevo (.meta.json) para catalogarse como documento DISTINTO (otra edición/ejemplar). ──
     if (quedarse === 'ambos') {
-        await fs.mkdir(DIR_INBOX, { recursive: true });
-        let movidos = 0;
-        for (const f of ficherosEntrante) {
-            try {
-                // Nombre LIBRE en el Inbox: un fichero que ya estuviera ahí con ese nombre no se pisa (29-dic).
-                const destino = await destinoLibre(path.join(DIR_INBOX, path.basename(f)));
-                await fs.copyFile(f, destino, fsConst.COPYFILE_EXCL);
-                const [o, d] = await Promise.all([fs.stat(f), fs.stat(destino)]);
-                if (o.size === d.size) {
-                    await fs.writeFile(destino + '.meta.json', JSON.stringify({ forzar_nuevo: true }, null, 2), 'utf8');
-                    movidos++;
-                }
-            } catch { /* sigue con el resto */ }
-        }
-        if (movidos === ficherosEntrante.length) await fs.rm(depDir, { recursive: true, force: true }).catch(() => {});
+        const prep = await prepararEnInbox(ficherosEntrante);
+        if (!prep.ok) return { ok: false, motivo: `${prep.motivo} (sin cambios)` };
+        const movidos = await confirmarEnInbox(prep.preparados, { forzar_nuevo: true });
+        if (movidos === ficherosEntrante.length) await retirarRestoDeDeposito(depDir, 'duplicados', 'duplicado-resto');
         return { ok: movidos > 0, accion: 'entrante-reingestado-como-distinto', movidos, total: ficherosEntrante.length,
             aviso: movidos === ficherosEntrante.length ? null : 'algún fichero no se pudo mover al Inbox: depósito conservado' };
-    }
-
-    // ── Conservar el CATALOGADO: el entrante se descarta a la Papelera. ──
-    if (quedarse === 'existente') {
-        if (ficherosEntrante.length) await reciclar(ficherosEntrante, `duplicado-descartado-${etiqueta}`);
-        const limpio = await limpiarDeposito(depDir);
-        return { ok: true, accion: 'entrante-descartado', deposito_eliminado: limpio,
-            aviso: limpio ? null : 'el entrante no se pudo reciclar del todo: depósito conservado' };
     }
 
     // ── Conservar el ENTRANTE: retirar el catalogado y re-catalogar el entrante limpio. ──
@@ -211,47 +251,54 @@ export async function resolverDuplicado(idRel, quedarse) {
     const db = await conectarDB();
     const doc = (idExist && ObjectId.isValid(idExist))
         ? await db.collection('biblioteca').findOne({ _id: new ObjectId(idExist) }) : null;
+
+    // Todo lo que impide hacerlo se mira ANTES de tocar nada (I-2).
     if (doc?.obra)
-        return { ok: false, motivo: 'el catalogado es un TOMO de obra multivolumen: resuélvelo desde Obras para no romper la obra' };
+        return { ok: false, motivo: 'el catalogado es un TOMO de obra multivolumen: resuélvelo desde Obras para no romper la obra (sin cambios)' };
+    if (doc && Array.isArray(doc.versiones) && doc.versiones.length)
+        return { ok: false, motivo: `el catalogado tiene ${doc.versiones.length} versión(es) fusionada(s) en su ficha: resuélvelo desde «🗂️ Versiones» para no perderlas (sin cambios)` };
+    if (doc) {
+        // Una carpeta que es también de OTRA ficha (o con otra dentro) no se recicla: se llevaría sus ficheros.
+        const otro = await otroDocEnCarpeta(db, doc.ruta_base, [doc._id]);
+        if (otro) return { ok: false, motivo: `la carpeta del catalogado es también de la ficha ${otro._id}: resuélvelo a mano (sin cambios)` };
+    }
+
+    // 1) El entrante, copiado y comprobado en el Inbox (oculto) ANTES de retirar nada (I-3).
+    const prep = await prepararEnInbox(ficherosEntrante);
+    if (!prep.ok) return { ok: false, motivo: `${prep.motivo} (sin cambios)` };
 
     if (doc) {
-        // 1) Reciclar la carpeta del catalogado ENTERA (con sus subcarpetas: material, audio, capítulos…) con
-        //    papelera·reciclarCarpeta — copia el árbol, verifica nº de ficheros y bytes, y solo entonces borra el
-        //    origen. Si no se pudo, el origen sigue intacto y de verdad no ha cambiado nada. (Antes se reciclaban
-        //    solo los ficheros del primer nivel: con subcarpetas ya estaban en la Papelera cuando contestaba
-        //    «acción cancelada (sin cambios)». 29-dic, informe de BiblioLud §C.)
+        // 2) La carpeta del catalogado ENTERA a la Papelera (copia el árbol, verifica nº de ficheros y bytes, y solo
+        //    entonces borra el origen). Si no se pudo, el origen sigue intacto y de verdad no ha cambiado nada.
         const carpeta = carpetaDeDoc(doc);
-        // Una carpeta que es también de OTRA ficha no se recicla: se llevaría sus ficheros.
-        const otro = doc.ruta_base
-            ? await db.collection('biblioteca').findOne({ _id: { $ne: doc._id }, ruta_base: doc.ruta_base }, { projection: { _id: 1 } })
-            : null;
-        if (otro) return { ok: false, motivo: `la carpeta del catalogado es también de la ficha ${otro._id}: resuélvelo a mano (sin cambios)` };
         const hayCarpeta = await fs.stat(carpeta).then((st) => st.isDirectory(), () => false);
         if (hayCarpeta) {
-            const reciclada = await reciclarCarpeta(carpeta, `reemplazado-${doc.isbn || doc.titulo || String(doc._id)}`);
-            if (!reciclada) return { ok: false, motivo: 'no se pudo reciclar la carpeta del catalogado: acción cancelada (sin cambios)' };
+            const reciclada = await reciclarCarpeta(carpeta, `reemplazado-${doc.isbn || doc.titulo || String(doc._id)}`,
+                path.basename(path.dirname(carpeta)));
+            if (!reciclada) {
+                await deshacerPreparados(prep.preparados);
+                return { ok: false, motivo: 'no se pudo reciclar la carpeta del catalogado: acción cancelada (sin cambios)' };
+            }
         }
-        // 2) Borrar el documento catalogado (el entrante lo reemplazará al recatalogarse).
-        await db.collection('biblioteca').deleteOne({ _id: doc._id }).catch(() => {});
+        // 3) La ficha, con TODO lo que la nombra: colección, obra, índice de búsqueda y recuentos de autores
+        //    (reproceso·eliminarDocumento; antes un deleteOne suelto que además se tragaba su error, I-4).
+        try {
+            await eliminarDocumento(db, doc);
+        } catch (e) {
+            await deshacerPreparados(prep.preparados);
+            return { ok: false, motivo: `la carpeta del catalogado ya está en la Papelera (se puede restaurar), pero no se pudo borrar su ficha: ${e.message}` };
+        }
     }
 
-    // 3) Mover el entrante al Inbox (copia verificada) para que el vigilante lo recatalogue.
-    await fs.mkdir(DIR_INBOX, { recursive: true });
-    let movidos = 0;
-    for (const f of ficherosEntrante) {
-        try {
-            const destino = await destinoLibre(path.join(DIR_INBOX, path.basename(f)));   // nunca pisar el Inbox
-            await fs.copyFile(f, destino, fsConst.COPYFILE_EXCL);
-            const [o, d] = await Promise.all([fs.stat(f), fs.stat(destino)]);
-            if (o.size === d.size) movidos++;
-        } catch { /* sigue con el resto */ }
-    }
-    if (movidos === ficherosEntrante.length) await fs.rm(depDir, { recursive: true, force: true }).catch(() => {});
+    // 4) El entrante pasa a su nombre libre en el Inbox; lo que quede del depósito, a la Papelera.
+    const movidos = await confirmarEnInbox(prep.preparados);
+    if (movidos === ficherosEntrante.length) await retirarRestoDeDeposito(depDir, 'duplicados', 'duplicado-resto');
     return {
         ok: movidos > 0,
         accion: 'catalogado-retirado-y-entrante-reingestado',
         doc_eliminado: doc ? String(doc._id) : null,
         movidos, total: ficherosEntrante.length,
         aviso: movidos === ficherosEntrante.length ? null : 'algún fichero del entrante no se pudo mover al Inbox: depósito conservado',
+        ...(movidos > 0 ? {} : { motivo: 'el entrante no llegó al Inbox: sigue en el depósito' }),
     };
 }

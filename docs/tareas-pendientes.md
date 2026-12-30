@@ -130,19 +130,31 @@ D (rendimiento), F (fichas de lectura de cada cuenta), G (selecciones de cada cu
 vuelve a BORRAR, deshecho el cambio a la Papelera). Detalle y lo que cambia para un cliente: instructions.txt
 «INFORME DE BIBLIOLUD».
 - [x] Desplegar 3e6886a (1409) y asignar las fichas de lectura (`asignar-fichas-lectura.js --ejecutar`, 29-dic 23:13)
-- [ ] Desplegar lo siguiente (G, H, C1-C6, mojibake)
-- [ ] Copia de la base (`node scripts/copia-base.js` o la del PC) antes de los dos `--ejecutar` de abajo
-- [ ] `sudo docker exec -t gestor-biblioteca node scripts/asignar-creada-por.js` (seco; desde el PC 29-dic: 0 fichas,
-  125 selecciones → «Luis») → `--ejecutar` (solo pone `creada_por`)
-- [ ] `sudo docker exec -t gestor-biblioteca node scripts/reparar-mojibake.js` (seco; desde el PC 29-dic: 222 libros,
-  2 editoriales, 14 autores + 2 fusiones, 154 nombres de fichero que solo están en el NAS) → `--ejecutar`
+- [x] Desplegar 4c70b4c (1410: G, H, C1-C6, mojibake); copia 20261230-091433; `asignar-creada-por --ejecutar` (125
+  selecciones → «Luis») y `reparar-mojibake --ejecutar` (222 libros, 2 editoriales, 30 autores, 154 ficheros) el 30-dic.
+  Verificado desde el PC: 0 restos en libros/editoriales/selecciones; los 145 ficheros renombrados están en disco.
+  Quedan 2 autores con el mojibake como nombre ALTERNATIVO (la fusión lo copió; ya se limpia tras fusionar) → se van
+  al volver a pasar `reparar-mojibake.js` (abajo)
 - [ ] Comprobar con un invitado: crear/editar/borrar una ficha de lectura y una selección suyas; no ve las del admin;
   `?seleccion=` de una ajena → catálogo vacío; compartir y acciones de lote no aparecen; «Cancelar» de un alta ya
   fusionada → 409. Como admin: vaciar la Papelera pide la contraseña
 - [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt)
-- [ ] Aparte (no es mojibake): muchos autores llevan el sufijo «(Author)» en el nombre — por mirar
 - [ ] Decidir (sigue abierto): `/recursos` sin sesión — afecta también a las imágenes de las fichas de lectura (nombre
   aleatorio como mitigación)
+
+### 0.4867 Encargos I/J/K del revisor externo + autores con «(Author)» (30-dic) — en el NAS
+Cuarentena sin borrados a ciegas (I), subidas en segundo plano / descargas firmadas / invitados en árbol y salud (J),
+papel y deduplicación por contenido (K) y el rol pegado al nombre del autor. Detalle y cambios para un cliente:
+instructions.txt «ENCARGOS I/J/K» y «AUTORES CON EL ROL PEGADO».
+- [ ] Desplegar
+- [ ] Copia de la base (`node scripts/copia-base.js` o la del PC)
+- [ ] `sudo docker exec -t gestor-biblioteca node scripts/reparar-autores-con-rol.js` (seco; PC 30-dic: 771 candidatos,
+  312 renombrados, 250 fusionados, 32 repartidos, 85 solo alternativos, 5 a mano, 613 libros) → `--ejecutar`
+- [ ] Los 5 «a mano» (American Heritage Dictionary, Michael Hutchins + Gale Group, Springer … Kursad Turksen, The
+  Reality of Cold Fusion, «an Sun»): corregir en el panel
+- [ ] `sudo docker exec -t gestor-biblioteca node scripts/reparar-mojibake.js` (seco: deben salir solo los 2 autores
+  con el alternativo sucio) → `--ejecutar`
+- [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt «ENCARGOS I/J/K»)
 
 ### 0.487 La misma persona con el nombre en otro orden (26-dic) — en el NAS
 «Orwell, George» / «George Orwell»: 6.069 parejas, ~25.000 usos en libros. Se queda «Apellido, Nombre» (usuario).

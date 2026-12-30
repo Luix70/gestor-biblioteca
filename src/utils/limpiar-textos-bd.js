@@ -112,6 +112,28 @@ const ENTIDADES = [
  * vez de listarlo. Solo para una limpieza que no puede equivocarse de persona (el mojibake: el nombre reparado es
  * EL MISMO, byte a byte); las entidades HTML se siguen listando para decidir a mano.
  */
+/**
+ * Tras fundir la entidad sucia en la limpia, la fusión copia el nombre absorbido (y sus alternativos) a los
+ * `nombres_alternativos` del destino: es lo correcto para una grafía distinta, pero aquí ese nombre ES la versión
+ * estropeada («JÃ¶rg RÃ¼pke», 30-dic: 2 autores se quedaron con el mojibake como alternativo). Se limpian las listas
+ * del destino con el mismo limpiador, sin duplicados ni el nombre principal.
+ */
+async function limpiarListasTrasFusion(col, ent, destinoId) {
+    const destino = await col.findOne({ _id: destinoId }, { projection: { [ent.nombre]: 1, ...Object.fromEntries(ent.listas.map((c) => [c, 1])) } });
+    if (!destino) return;
+    const set = {};
+    const unset = {};
+    for (const c of ent.listas) {
+        if (!Array.isArray(destino[c]) || !destino[c].some((x) => tieneHtml(x))) continue;
+        const limpia = [...new Set(destino[c].map((x) => limpiarTextoHtml(x)).filter((x) => x && x !== destino[ent.nombre]))];
+        if (limpia.length) set[c] = limpia; else unset[c] = '';
+    }
+    if (!Object.keys(set).length && !Object.keys(unset).length) return;
+    const upd = { $set: { ...set, fecha_actualizacion: new Date() } };
+    if (Object.keys(unset).length) upd.$unset = unset;
+    await col.updateOne({ _id: destinoId }, upd);
+}
+
 export async function limpiarTextosEntidades(db, { patron, ejecutar = false, fusionarIguales = false }) {
     let tocadas = 0;
     const choques = [];
@@ -146,6 +168,7 @@ export async function limpiarTextosEntidades(db, { patron, ejecutar = false, fus
                     if (ejecutar) {
                         const r = await ent.fusionar(db, String(otra._id), [String(e._id)]);
                         if (!r?.ok) fusiones.push(`   ⚠ no se pudo fusionar ${e._id}: ${r?.motivo || 'error'}`);
+                        else await limpiarListasTrasFusion(col, ent, otra._id);
                     }
                     tocadas++;
                     barra.paso();

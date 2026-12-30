@@ -7,13 +7,16 @@
  * avance; GET /api/estado lo devuelve y el panel lo pinta junto al vigilante.
  * En memoria: si el contenedor se reinicia, la subida se corta igualmente (sus temporales quedan en temp/).
  */
-const subidas = new Map();   // id → { id, total, hechas, actual, inicio, errores }
+const subidas = new Map();   // id → { id, total, hechas, actual, inicio, errores, en_segundo_plano }
+// Una unidad que supera el tiempo de espera sigue catalogándose después de responder (app.js · SIGUE_EN_CURSO).
+// La subida se queda en la lista mientras le quede alguna así (`en_segundo_plano`: sus nombres; `terminada`: la
+// petición ya respondió), para que se vea que sigue (informe de BiblioLud J, 30-dic).
 let secuencia = 0;
 
 /** Registra una subida que empieza a catalogarse. Devuelve su id. */
 export function empezarSubida(total) {
   const id = ++secuencia;
-  subidas.set(id, { id, total, hechas: 0, errores: 0, actual: null, inicio: Date.now() });
+  subidas.set(id, { id, total, hechas: 0, errores: 0, actual: null, inicio: Date.now(), en_segundo_plano: [] });
   return id;
 }
 
@@ -31,8 +34,30 @@ export function unidadHecha(id, { ok = true } = {}) {
   if (!ok) s.errores++;
 }
 
-/** La subida terminó entera. */
+/** `nombre` sigue catalogándose después de responder. */
+export function pasaASegundoPlano(id, nombre) {
+  const s = subidas.get(id);
+  if (s) s.en_segundo_plano.push(nombre);
+}
+
+/** Acabó (bien o mal) una unidad que seguía en segundo plano. */
+export function terminaSegundoPlano(id, nombre) {
+  const s = subidas.get(id);
+  if (!s) return;
+  const i = s.en_segundo_plano.indexOf(nombre);
+  if (i >= 0) s.en_segundo_plano.splice(i, 1);
+  if (s.terminada && !s.en_segundo_plano.length) subidas.delete(id);
+}
+
+/** La petición de la subida terminó. Si le quedan unidades en segundo plano, sigue en la lista hasta que acaben. */
 export function terminarSubida(id) {
+  const s = subidas.get(id);
+  if (!s) return;
+  if (s.en_segundo_plano.length) {
+    s.terminada = true;
+    s.actual = s.en_segundo_plano[0];
+    return;
+  }
   subidas.delete(id);
 }
 

@@ -85,6 +85,22 @@ async function carpetaOcupadaPorOtroDoc(carpeta, webRuta, miId) {
 // nombre, o la ficha apuntaría a un fichero que no está.
 const nombreEnCatalogo = (ruta) => repararMojibake(path.basename(ruta));
 
+// Lo que hay en la carpeta con el nombre que se va a escribir NO se pisa: si es el MISMO contenido (re-proceso del
+// mismo fichero) se deja como está; si es otro, va a la Papelera antes (informe de BiblioLud K-2, 30-dic: el
+// segundo ejemplar en papel sobrescribía sin Papelera la foto y la portada del primero). Devuelve true si el
+// destino ya tenía exactamente este contenido.
+async function apartarSiOcupado(destino, origen) {
+    const actual = await fs.stat(destino).catch(() => null);
+    if (!actual || !actual.isFile()) return false;
+    const nuevo = await fs.stat(origen).catch(() => null);
+    if (nuevo && nuevo.size === actual.size) {
+        const [a, b] = await Promise.all([calcularHashArchivo(destino).catch(() => null), calcularHashArchivo(origen).catch(() => null)]);
+        if (a && a === b) return true;
+    }
+    await reciclar([destino], 'sustituido-al-catalogar');
+    return false;
+}
+
 async function copiarArchivos(carpetaFs, rutaWeb, rutasOriginales, activos) {
     await fs.mkdir(carpetaFs, { recursive: true });
 
@@ -103,7 +119,10 @@ async function copiarArchivos(carpetaFs, rutaWeb, rutasOriginales, activos) {
             await fs.copyFile(r, tmp);
             const [src, dst] = await Promise.all([fs.stat(r), fs.stat(tmp)]);
             if (src.size > 0 && src.size === dst.size) {
-                await fs.rename(tmp, destino); // sustituye el destino solo tras verificar la copia
+                // Sustituye el destino solo tras verificar la copia, y lo que hubiera con ese nombre va antes a la
+                // Papelera (o se conserva tal cual si es el mismo contenido).
+                if (await apartarSiOcupado(destino, tmp)) await fs.rm(tmp, { force: true }).catch(() => {});
+                else await fs.rename(tmp, destino);
                 originalesOk.push(r);
             } else {
                 console.warn(`   ⚠️  Copia NO íntegra de ${path.basename(r)} (origen ${src.size}B / temp ${dst.size}B): se descarta el temporal; se conserva el original y cualquier copia previa.`);
@@ -124,6 +143,9 @@ async function copiarArchivos(carpetaFs, rutaWeb, rutasOriginales, activos) {
         const nombre = `${a.tipo}-${i}.jpg`;
         const destino = path.join(carpetaFs, nombre);
         try {
+            // Una imagen anterior con este nombre (otra ficha que compartía la carpeta, o la de antes de un
+            // re-proceso) va a la Papelera en vez de pisarse.
+            if (await fs.stat(destino).then((st) => st.isFile(), () => false)) await reciclar([destino], 'imagen-sustituida-al-catalogar');
             if (a.base64) await fs.writeFile(destino, Buffer.from(a.base64, 'base64'));
             else if (a.rutaOrigen) await fs.copyFile(a.rutaOrigen, destino);
             else if (a.url) {
@@ -615,6 +637,10 @@ async function ingestarRecursoInterno({ rutas, contexto = {} }) {
     // El nombre_archivo permite detectar re-procesamientos del mismo fichero (vs nuevas versiones);
     // el hash_contenido detecta copias exactas aunque el nombre difiera (ej. "X (1).epub").
     // Solo para recursos de un solo archivo (el hash de un grupo de imágenes no tiene sentido).
+    // Con VARIAS fotos el nombre también va ANTES de deduplicar (el de la primera, el mismo que guarda luego
+    // `campos`): sin él, la guarda «otro fichero = otro documento» de motor-catalogo no podía actuar y un número de
+    // revista en fotos actualizaba la ficha de un PDF (informe de BiblioLud K-4, 30-dic).
+    if (rutas.length > 1 && !documento.nombre_archivo) documento.nombre_archivo = nombreEnCatalogo(rutas[0]);
     if (rutas.length === 1) {
         documento.nombre_archivo = nombreEnCatalogo(rutas[0]);
         try {

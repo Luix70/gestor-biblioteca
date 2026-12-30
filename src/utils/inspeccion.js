@@ -4,8 +4,8 @@ import { fileURLToPath } from 'url';
 import { conectarDB } from '../database.js';
 import { conCondiciones } from './filtro-nsfw.js';
 import { reciclar, reciclarCarpeta } from './papelera.js';
-import { retirarCarpeta } from './borrado-seguro.js';
 import { destinoLibre } from './mover-arbol.js';
+import { retirarRestoDeDeposito, quitarCarpetaSiVacia, carpetasDeDeposito } from './deposito-cuarentena.js';
 import { validarISBN } from './identificadores.js';
 
 /**
@@ -281,6 +281,9 @@ export async function listarCuarentena() {
                 .filter(n => n !== 'estado.json' && n !== '.reemplazo');
             depositos.push({
                 id: `${c.name}/${d.name}`, nombre: d.name, archivos,
+                // Cuáles de `archivos` son CARPETAS (informe de BiblioLud I-1: quien reingresa debe saber que
+                // existen; desde el 29-dic van a la Papelera con el resto del depósito, no se pierden).
+                carpetas: await carpetasDeDeposito(depDir),
                 titulo: estado?.titulo || null,
                 error: estado?.error?.mensaje || estado?.error?.tipo || null,
                 fecha: estado?.fecha || null,
@@ -382,25 +385,8 @@ export async function reingestarCuarentena(idRel, { aSuSitio = false, pistas = n
             movidos++;
         } catch { /* sigue */ }
     }
-    if (movidos === archivos.length) await retirarRestoDeDeposito(depDir, partes[0]);
+    if (movidos === archivos.length) await retirarRestoDeDeposito(depDir, partes[0], 'cuarentena-reingestada');
     return { ok: movidos > 0, movidos, total: archivos.length };
-}
-
-/** Lo que QUEDA de un depósito ya reingestado: subcarpetas, la copia preparada (`.reemplazo/`),
- *  ficheros vacíos, el `estado.json`… Antes se borraba todo con `fs.rm` sin pasar por la Papelera
- *  (informe de BiblioLud, C4). Ahora: si no queda más que el `estado.json` (la bitácora del propio
- *  depósito, que ya no describe nada), se borra; si queda cualquier otra cosa, la carpeta ENTERA va
- *  a la Papelera bajo su categoría; y si la Papelera no la acepta, el depósito se queda donde está. */
-async function retirarRestoDeDeposito(depDir, categoria) {
-    let resto;
-    try { resto = await fs.readdir(depDir, { withFileTypes: true }); } catch { return; }
-    const soloBitacora = resto.every((e) => e.isFile() && e.name === 'estado.json');
-    if (soloBitacora) {
-        await fs.rm(depDir, { recursive: true, force: true }).catch(() => {});
-        return;
-    }
-    const dest = await reciclarCarpeta(depDir, 'cuarentena-reingestada', categoria);
-    if (!dest) console.warn(`⚠️ Reingestar: el resto del depósito ${depDir} no entró en la Papelera; se deja en la Cuarentena.`);
 }
 
 /** DESCARTA un depósito: mueve su CARPETA ENTERA (intacta, con `.reemplazo/` y sidecar) a la Papelera,
@@ -428,7 +414,9 @@ export async function descartarCategoria(cat) {
     for (const d of deps) {
         if (await reciclarCarpeta(path.join(catDir, d.name), `cuarentena-categoria-${c}`, c)) movidos++;
     }
-    await retirarCarpeta(catDir, `cuarentena-categoria-${c}`); // vacía → fs.rm; si algún depósito no se recicló → Papelera
+    // La carpeta de la categoría solo se quita si quedó VACÍA: lo que no se pudo reciclar, o lo que llegó
+    // mientras tanto, se queda en la Cuarentena (antes iba entero a la Papelera; informe de BiblioLud I-6).
+    await quitarCarpetaSiVacia(catDir);
     return { ok: true, categoria: c, movidos, total: deps.length };
 }
 
@@ -505,7 +493,7 @@ export async function reingestarCategoria(cat) {
     try { deps = (await fs.readdir(catDir, { withFileTypes: true })).filter((e) => e.isDirectory()); }
     catch { return { ok: false, motivo: 'categoría no encontrada' }; }
     // Al terminar, la carpeta de la categoría se retira solo si quedó vacía.
-    return lanzarReingesta(deps.map((d) => `${c}/${d.name}`), c, () => retirarCarpeta(catDir, `cuarentena-categoria-${c}`));
+    return lanzarReingesta(deps.map((d) => `${c}/${d.name}`), c, () => quitarCarpetaSiVacia(catDir)); // solo si quedó vacía (I-6)
 }
 
 /** Reingesta una SELECCIÓN de depósitos (ids «categoria/nombre» del panel). Los ilegibles se saltan. */
