@@ -296,6 +296,9 @@ export async function listarCuarentena() {
                 // catalogar: una reparación puede devolver un documento MUTILADO y no queremos falsa seguridad.
                 reparado: !!estado?.reparado,
                 reparacion: estado?.reparacion || null,
+                // La copia sana YA se catalogó (id de la ficha) pero la Papelera no admitió el depósito: que nadie
+                // suba otra (encargo 14 de BiblioLud, N-1).
+                catalogado_como: estado?.catalogado_como || null,
             });
         }
         if (depositos.length) categorias[c.name] = depositos;

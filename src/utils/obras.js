@@ -111,6 +111,15 @@ export async function registrarVolumenEnObra(db, obraId, numero, docId, total = 
 
         // Tomo SIN número ("?"): nunca se descarta. Se guarda en una lista aparte (sin_numero) y se
         // marca la obra para revisión — preferible una obra "desordenada" a un tomo perdido.
+        // El hueco de ese número ya lo ocupa OTRO documento que sigue existiendo (un segundo ejemplar en papel, otra
+        // copia del tomo): se queda el que estaba y el nuevo va con los «sin número», como hace
+        // reconstruirInventarioObra con una colisión (encargo 14 de BiblioLud, N-4). Nunca se pisa ni se descarta.
+        const ocupante = numero != null ? (obra.volumenes || []).find((v) => v && v.numero === numero && v._id)?._id : null;
+        if (ocupante && String(ocupante) !== String(docId)
+            && await db.collection('biblioteca').countDocuments({ _id: ocupante }, { limit: 1 })) {
+            numero = null;
+        }
+
         if (numero == null) {
             const sin = (obra.volumenes_sin_numero || []).map(String);
             if (!sin.includes(String(docId))) sin.push(String(docId));

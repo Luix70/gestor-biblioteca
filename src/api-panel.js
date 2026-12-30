@@ -2286,7 +2286,7 @@ export function rutasPanel() {
             // no tiene nada que bajar (null).
             const idTxt = String(doc._id);
             const esDigitalFicha = !(doc.formatos || []).includes('papel') || !!doc.nombre_archivo;
-            const firma = esDigitalFicha && doc.ruta_base ? firmarDescarga(idTxt, { admin: req.usuario?.rol === 'admin' }) : null;
+            const firma = esDigitalFicha && doc.ruta_base ? firmarDescarga(idTxt, { admin: req.usuario?.rol === 'admin', usuario: req.usuario?.usuario, rol: req.usuario?.rol }) : null;
             const firmada = (consulta) => (firma ? `/api/descargar/${idTxt}?${consulta}&s=${encodeURIComponent(firma.token)}` : null);
             const descargas = {
                 descarga_url: doc.nombre_archivo ? firmada('que=archivo') : firmada('que=principal'),
@@ -4525,6 +4525,10 @@ export function rutasPublicas() {
             const enlaceDescarga = validarCompartir(String(req.query.s || ''));
             const esAdmin = sess?.rol === 'admin'
                 || (!!enlaceDescarga?.admin && enlaceDescarga.tipo === 'doc' && enlaceDescarga.docId === String(doc._id));
+            // Quién descarga, para el registro: la sesión o, con un testigo firmado de este documento, la cuenta que lo
+            // pidió (N-3). Solo para anotar: no da permisos.
+            const quien = sess || (enlaceDescarga?.usuario && enlaceDescarga.docId === String(doc._id)
+                ? { usuario: enlaceDescarga.usuario, rol: enlaceDescarga.rol } : null);
             const adjSoloAdmin = new Set((doc.adjuntos || []).filter((a) => a.soloAdmin).map((a) => a.nombre));
             const que = String(req.query.que || 'todo');
             const adjuntoQ = String(req.query.adjunto || '');
@@ -4536,7 +4540,7 @@ export function rutasPublicas() {
                 if (!doc.nombre_archivo) return res.status(404).send('el documento no tiene fichero principal');
                 const abs = path.join(baseDir, doc.nombre_archivo);
                 if (!(await stat(abs).then(() => true, () => false))) return res.status(404).send('fichero no encontrado');
-                registrarDescarga(req, sess, doc._id, { titulo: doc.titulo, modo: 'archivo' });
+                registrarDescarga(req, quien, doc._id, { titulo: doc.titulo, modo: 'archivo' });
                 return res.download(abs, doc.nombre_archivo);
             }
 
@@ -4572,7 +4576,7 @@ export function rutasPublicas() {
             // (El .marc.xml se deriva de lo mismo.) El admin sí se los lleva: son SUS datos.
             if (!esAdmin) objetivos = objetivos.filter((n) => n !== 'registro.json' && n !== 'registro.marc.xml');
 
-            registrarDescarga(req, sess, doc._id, { titulo: doc.titulo, modo: adjuntoQ ? 'adjunto:' + adjuntoQ : que }); // registro de actividad
+            registrarDescarga(req, quien, doc._id, { titulo: doc.titulo, modo: adjuntoQ ? 'adjunto:' + adjuntoQ : que }); // registro de actividad
 
             const nombreZip = ((doc.titulo || 'contenido') + etq)
                 .replace(/[\\/:*?"<>|]+/g, '_').slice(0, 120) + '.zip';

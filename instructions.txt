@@ -6685,3 +6685,33 @@ RESPUESTA AL ENCARGO 13 · 2026-12-30
     · POST /documentos/:id/elegir-edicion con «ninguna»: `isbn_quitado` opcional.
     · POST …/adjuntos/borrar: 500 `ok:false` si la Papelera no lo admitió; …/adjuntos/reemplazar: `ok:false` igual.
     · POST …/versiones/eliminar: `ok:false` si los que quedan no están en el disco.
+
+RESPUESTA AL ENCARGO 14 · 2026-12-30
+    Restos de la respuesta del 30-12 (sección N). Todos los puntos se confirmaron en el código antes de tocarlos.
+    Estado: en el CÓDIGO (commit de este día), NO desplegado aún en el NAS. Sin scripts que ejecutar.
+    · N-5 · CORREGIDO. Resolver un duplicado con «entrante» cuando la ficha catalogada no tiene `ruta_base` → `ok:false`
+      con `motivo` («no tiene carpeta registrada… resuélvelo a mano (sin cambios)»), antes de tocar nada. La misma
+      guarda en reprocesar/eliminar (reproceso·desvincularYReciclar): sin `ruta_base` no se recicla ninguna carpeta
+      (la que se calcula por su CDU puede ser de otra ficha) y no se mira entera al reprocesar.
+    · N-6 · CORREGIDO. reciclarCarpeta escribe el manifiesto ANTES de borrar el origen. Si el borrado se queda a
+      medias, rehace el origen desde la copia (sin pisar lo que quedó), comprueba que está entero y quita la copia:
+      entonces `null` sigue siendo verdad («sin cambios»). Si no se puede rehacer, la carpeta entera queda en la
+      Papelera con su manifiesto y se devuelve como reciclada (lo que quedó en el origen es un duplicado parcial), con
+      aviso en el registro. Vale para todos los que la usan (duplicados, Integridad, reproceso…).
+    · N-1 · CORREGIDO. GET /cuarentena: cada depósito añade `catalogado_como` (id de la ficha) o `null`.
+    · N-2 · CORREGIDO. Una unidad que pasa a segundo plano cuenta como hecha, no como error; si después falla, lo suma
+      al acabar (terminaSegundoPlano con `ok`). `/estado → subidas → errores` ya no dice un error que no hubo.
+    · N-3 · CORREGIDO. El testigo firmado de descarga lleva la cuenta y el rol de quien abrió la ficha (`u`/`r`, solo
+      con caducidad; no dan ningún permiso: el que vale sigue siendo `adm`), y /descargar/:id lo anota en el registro
+      cuando no hay sesión. Nota: el testigo es legible (base64), así que la dirección firmada deja ver el nombre de
+      la cuenta; no la contraseña ni la sesión.
+    · N-4 · CORREGIDO. Un segundo ejemplar de un tomo ya presente (el que ocupa el hueco sigue existiendo) no lo pisa:
+      va a `volumenes_sin_numero` con `revision_requerida`, como ya hacía reconstruirInventarioObra con una colisión.
+      Si el que ocupaba el hueco ya no existe, el nuevo lo ocupa (re-catalogar tras borrar). Prueba:
+      scripts/test-obras-inventario.js (11 ok).
+    · /recursos sin sesión: sin cambios (decisión pendiente del propietario).
+    QUÉ CAMBIA PARA UN CLIENTE
+    · GET /cuarentena: campo nuevo `catalogado_como` por depósito.
+    · POST /cuarentena/duplicado/resolver (entrante): `ok:false` nuevo cuando la ficha no tiene `ruta_base`.
+    · GET /estado → subidas: `errores` ya no cuenta las unidades en segundo plano hasta que fallan.
+    · GET /obras/:id: un segundo ejemplar de un tomo aparece entre los sin número (no en el hueco del tomo).

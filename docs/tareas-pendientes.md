@@ -156,6 +156,12 @@ instructions.txt «ENCARGOS I/J/K» y «AUTORES CON EL ROL PEGADO».
   con el alternativo sucio) → `--ejecutar`
 - [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt «ENCARGOS I/J/K»)
 
+### 0.48695 Encargo 14 de BiblioLud: restos del 30-12 (30-dic) — desplegar
+Duplicado sin ruta_base, «sin cambios» que no lo era (Papelera a medias), catalogado_como en Cuarentena, errores de
+subidas en segundo plano, quién baja por enlace firmado, segundo ejemplar de un tomo. Detalle: instructions.txt
+«RESPUESTA AL ENCARGO 14». Sin scripts que ejecutar.
+- [ ] Desplegar
+
 ### 0.4869 Encargo 13 de BiblioLud: lo que se quedaba por el camino (30-dic) — desplegar
 Reprocesar, sustituir fichero, separar/eliminar versiones y unir capítulos ya no dejan nada solo en la Papelera
 (M-1, M-2, M-3, M-11, M-12, M-14, M-15). Detalle: instructions.txt «RESPUESTA AL ENCARGO 13». Sin scripts que ejecutar.

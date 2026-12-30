@@ -128,6 +128,9 @@ export function firmarCompartir(id, opciones = {}) {
     // sidecars incluidos — y solo de ESE documento. Lo pone firmarDescarga para la ficha de un admin, nunca un
     // enlace de compartir (que no lleva caducidad obligatoria).
     if (opciones.admin && datos.exp) datos.adm = 1;
+    // `u`/`r` (solo con caducidad): la cuenta que pidió el testigo, SOLO para el registro de descargas (encargo 14
+    // de BiblioLud, N-3). No da ningún permiso: el rol que vale es `adm`.
+    if (datos.exp && opciones.usuario) { datos.u = String(opciones.usuario).slice(0, 80); datos.r = opciones.rol || null; }
     const payload = Buffer.from(JSON.stringify(datos)).toString('base64url');
     const sig = crypto.createHmac('sha256', SECRET).update(payload).digest('base64url');
     return payload + '.' + sig;
@@ -150,6 +153,9 @@ export function validarCompartir(token) {
         tipo: ['coleccion', 'obra', 'seleccion'].includes(data.t) ? data.t : 'doc',
         exp: data.exp || null,
         admin: !!data.adm && Number.isFinite(data.exp),
+        // Quién pidió el testigo (solo para anotar la descarga).
+        usuario: Number.isFinite(data.exp) && data.u ? data.u : null,
+        rol: Number.isFinite(data.exp) && data.u ? (data.r || null) : null,
     };
 }
 
@@ -159,10 +165,10 @@ export function validarCompartir(token) {
  * enlace de compartir de un solo documento, con descarga, adjuntos y caducidad; `admin` si quien lo pide es
  * administrador. DESCARGA_FIRMADA_MIN (config.js) fija cuánto vale; solo se comprueba al EMPEZAR la descarga.
  */
-export function firmarDescarga(id, { admin = false } = {}) {
+export function firmarDescarga(id, { admin = false, usuario = null, rol = null } = {}) {
     const minutos = Number(process.env.DESCARGA_FIRMADA_MIN) || 30;
     const exp = Date.now() + minutos * 60000;
-    return { token: firmarCompartir(id, { descarga: true, tipo: 'doc', adjuntos: true, exp, admin }), exp };
+    return { token: firmarCompartir(id, { descarga: true, tipo: 'doc', adjuntos: true, exp, admin, usuario, rol }), exp };
 }
 
 /** Verifica una contraseña contra la de CUALQUIER admin (arranque .env o BD): re-confirma acciones destructivas. */

@@ -257,6 +257,11 @@ export async function resolverDuplicado(idRel, quedarse) {
         return { ok: false, motivo: 'el catalogado es un TOMO de obra multivolumen: resuélvelo desde Obras para no romper la obra (sin cambios)' };
     if (doc && Array.isArray(doc.versiones) && doc.versiones.length)
         return { ok: false, motivo: `el catalogado tiene ${doc.versiones.length} versión(es) fusionada(s) en su ficha: resuélvelo desde «🗂️ Versiones» para no perderlas (sin cambios)` };
+    if (doc && !doc.ruta_base) {
+        // Sin `ruta_base` no se sabe cuál es su carpeta: la que se calcula por su CDU puede ser la de OTRA ficha, y
+        // otroDocEnCarpeta no tiene con qué comprobarlo (encargo 14 de BiblioLud, N-5).
+        return { ok: false, motivo: 'la ficha catalogada no tiene carpeta registrada (ruta_base): no se sabe qué carpeta retirar; resuélvelo a mano (sin cambios)' };
+    }
     if (doc) {
         // Una carpeta que es también de OTRA ficha (o con otra dentro) no se recicla: se llevaría sus ficheros.
         const otro = await otroDocEnCarpeta(db, doc.ruta_base, [doc._id]);

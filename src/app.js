@@ -347,19 +347,21 @@ app.post('/api/ingestar', upload.array('files'), async (req, res) => {
         if (r === SIGUE_EN_CURSO) {
             // Sigue catalogando: NO se aparta a Cuarentena (acabaría en dos sitios). Lo decide su final.
             for (const a of unidad.rutas) enCurso.add(a);
-            unidadHecha(subidaId, { ok: false });
+            // Cuenta como hecha, NO como error: si falla, lo suma terminaSegundoPlano al acabar (N-2).
+            unidadHecha(subidaId, { ok: true });
+            let acaboBien = false;
             // Sigue visible en GET /api/estado → subidas hasta que acabe (informe de BiblioLud J: antes desaparecía).
             pasaASegundoPlano(subidaId, etiqueta);
             const minutos = Math.round(INGESTA_TIMEOUT_MS / 60000);
             console.warn(`  ⏳ Subida: «${etiqueta}» lleva más de ${minutos} min catalogándose; se responde y sigue en segundo plano.`);
             ingesta.then(
-                (fin) => console.log(`  ✅ Subida (en segundo plano): «${etiqueta}» → ${fin.operacion} · ${fin.rutaWeb || ''}`),
+                (fin) => { acaboBien = true; console.log(`  ✅ Subida (en segundo plano): «${etiqueta}» → ${fin.operacion} · ${fin.rutaWeb || ''}`); },
                 async (e) => {
                     const ap = await apartarUnidadFallida(unidad.rutas, e).catch(() => null);
                     console.error(`  🚫 Subida (en segundo plano): «${etiqueta}» → ${ap?.destino || 'sin apartar'} (${e.message})`);
                 },
             ).finally(() => {
-                terminaSegundoPlano(subidaId, etiqueta);
+                terminaSegundoPlano(subidaId, etiqueta, { ok: acaboBien });
                 return reciclar(unidad.rutas, 'subida-api').catch(() => {});
             });
             resultados.push({

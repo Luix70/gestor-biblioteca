@@ -48,6 +48,17 @@ async function anotarManifiesto(sub, entradas) {
     try { await fs.writeFile(f, JSON.stringify(data, null, 2)); } catch { /* best-effort: no rompe el reciclaje */ }
 }
 
+/** Quita una entrada del manifiesto (un reciclaje que se deshizo). Si la subcarpeta se queda sin nada, se quita. */
+async function quitarDelManifiesto(sub, rel) {
+    const f = path.join(sub, MANIFIESTO_PAPELERA);
+    let data;
+    try { data = JSON.parse(await fs.readFile(f, 'utf8')); } catch { return; }
+    data.items = (data.items || []).filter((it) => it.rel !== rel);
+    if (data.items.length) { await fs.writeFile(f, JSON.stringify(data, null, 2)).catch(() => {}); return; }
+    // Subcarpeta propia de esta llamada (siguienteSubcarpeta): sin entradas no guarda nada.
+    await fs.rm(sub, { recursive: true, force: true }).catch(() => {});
+}
+
 // El serial es monotónico: se reanuda desde el máximo ya presente en la papelera (sobrevive a
 // reinicios), cacheado por carpeta para no re-listar el directorio en cada reciclaje.
 let cacheSerial = { dir: null, max: 0 };
@@ -150,8 +161,30 @@ export async function reciclarCarpeta(dirOrigen, etiqueta = '', subruta = '') {
         const [o, d] = await Promise.all([_resumenArbol(dirOrigen), _resumenArbol(destino)]);
         if (o.n !== d.n || o.bytes !== d.bytes)
             throw new Error(`copia incompleta (origen ${o.n} fich/${o.bytes} B ≠ destino ${d.n} fich/${d.bytes} B)`);
-        await fs.rm(dirOrigen, { recursive: true, force: true });
+        // El manifiesto ANTES de borrar el origen: si el borrado se queda a medias, la copia completa de la Papelera
+        // ya sabe de dónde vino (encargo 14 de BiblioLud, N-6).
         await anotarManifiesto(sub, [{ rel: path.relative(sub, destino), origen: path.resolve(dirOrigen), tipo: 'dir' }]);
+        try {
+            await fs.rm(dirOrigen, { recursive: true, force: true });
+        } catch (eBorrar) {
+            // Borrado A MEDIAS: se rehace el origen desde la copia (sin pisar lo que quedó) y, si vuelve a estar
+            // entero, se quita la copia: así `null` sigue queriendo decir «el origen está como estaba». Si no se
+            // puede rehacer, la carpeta entera está en la Papelera con su manifiesto: se da por reciclada (lo que
+            // quedó en el origen es un duplicado parcial) y se avisa.
+            console.error(`♻️  Papelera (carpeta): ${path.basename(dirOrigen)} copiada pero el borrado del origen falló a medias (${eBorrar.message}).`);
+            try {
+                await fs.cp(destino, dirOrigen, { recursive: true, force: false, errorOnExist: false });
+                const r = await _resumenArbol(dirOrigen);
+                if (r.n !== o.n || r.bytes !== o.bytes) throw new Error(`origen rehecho incompleto (${r.n}/${o.n} ficheros)`);
+                await fs.rm(destino, { recursive: true, force: true }).catch(() => {});
+                await quitarDelManifiesto(sub, path.relative(sub, destino)).catch(() => {});
+                console.error(`♻️  Papelera (carpeta): origen rehecho desde la copia → se CONSERVA sin cambios.`);
+                return null;
+            } catch (eRehacer) {
+                console.error(`♻️  Papelera (carpeta): no se pudo rehacer el origen (${eRehacer.message}); la carpeta ENTERA está en ${destino} con su manifiesto y lo que quedó en ${dirOrigen} es un duplicado parcial.`);
+                return destino;
+            }
+        }
         return destino;
     } catch (e) {
         console.error(`♻️  Papelera (carpeta): no se pudo reciclar ${path.basename(dirOrigen)} (${e.message}) → se CONSERVA.`);

@@ -40,10 +40,14 @@ export function pasaASegundoPlano(id, nombre) {
   if (s) s.en_segundo_plano.push(nombre);
 }
 
-/** Acabó (bien o mal) una unidad que seguía en segundo plano. */
-export function terminaSegundoPlano(id, nombre) {
+/**
+ * Acabó (bien o mal) una unidad que seguía en segundo plano. Solo aquí cuenta como error si falló: al pasar a segundo
+ * plano se contó como hecha, no como error (encargo 14 de BiblioLud, N-2).
+ */
+export function terminaSegundoPlano(id, nombre, { ok = true } = {}) {
   const s = subidas.get(id);
   if (!s) return;
+  if (!ok) s.errores++;
   const i = s.en_segundo_plano.indexOf(nombre);
   if (i >= 0) s.en_segundo_plano.splice(i, 1);
   if (s.terminada && !s.en_segundo_plano.length) subidas.delete(id);

@@ -44,7 +44,10 @@ async function desvincularYReciclar(db, doc, etiqueta) {
     // También si otro vive DENTRO (carpeta anidada): reciclarla se llevaría la suya (utils/carpeta-en-uso.js).
     let reciclada = false;
     const otro = await otroDocEnCarpeta(db, doc.ruta_base, [doc._id]);
-    if (otro) {
+    if (!doc.ruta_base) {
+        // Sin `ruta_base` la carpeta se CALCULA por su CDU y puede ser la de otra ficha: no se recicla nada.
+        console.log('  ↔ la ficha no tiene carpeta registrada (ruta_base): NO se recicla ninguna carpeta.');
+    } else if (otro) {
         console.log(`  ↔ otros documentos viven en esta carpeta o dentro de ella («${otro.titulo}»): NO se recicla.`);
     } else if (carpeta && (await existe(carpeta))) {
         reciclada = !!(await reciclarCarpeta(carpeta, etiqueta, path.basename(path.dirname(carpeta))));
@@ -324,7 +327,8 @@ export async function reprocesarDocumento(db, doc, { conservar = true, datos = n
     const tieneDocOriginal = nombre && EXT_DOC.includes(path.extname(nombre).toLowerCase());
     const id6 = String(doc._id).slice(-6);
     await fs.mkdir(DIR_INBOX, { recursive: true });
-    const compartida = !!(await otroDocEnCarpeta(db, doc.ruta_base, [doc._id]));
+    // Sin ruta_base la carpeta no se recicla (desvincularYReciclar): como una compartida, no se mira entera.
+    const compartida = !doc.ruta_base || !!(await otroDocEnCarpeta(db, doc.ruta_base, [doc._id]));
     const nombresVersiones = new Set((doc.versiones || []).map((v) => String(v.nombre_archivo || '').normalize('NFC')).filter(Boolean));
 
     // ── Documento con fichero original (pdf/epub/…) ──
