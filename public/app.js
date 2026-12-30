@@ -1670,14 +1670,34 @@ $('#papVaciarAll').onclick = async () => {
 // ── obras ──
 // Purga (borra) una obra multivolumen y sus tomos por isbn_obra/título. `ejecutar=false` = simulación
 // (lista lo que se borraría); `true` = borra de verdad (los ficheros de los tomos van a la Papelera).
-async function purga(ejecutar) {
+// La simulación deja apuntado el id de la obra: ejecutar purga ESA (no «la primera que se llame así»), y pide la
+// contraseña de administrador (encargo 16 de BiblioLud, Q-15).
+let _purgaId = null;
+async function purga(ejecutar, id = null) {
   const clave = $('#purgaClave').value.trim();
-  if (!clave) return toast('Indica isbn_obra o título', 'warn');
-  if (ejecutar && !confirm('¿Purgar "' + clave + '"? Elimina la obra y sus tomos (ficheros → Papelera).'))
-    return;
+  if (!clave && !id) return toast('Indica isbn_obra o título', 'warn');
+  let password;
+  if (ejecutar) {
+    password = await modalPassword({
+      titulo: '🧨 Purgar obra',
+      aviso: `Se eliminan la obra «${clave}» y TODOS sus tomos (sus carpetas van a la Papelera). Confirma con tu contraseña de administrador.`,
+    });
+    if (password == null) return;
+  }
   try {
-    const resp = await api('/obras/purgar', { method: 'POST', body: JSON.stringify({ clave, ejecutar }) });
+    const cuerpo = { clave, ejecutar, ...(id || (ejecutar && _purgaId) ? { id: id || _purgaId } : {}), ...(ejecutar ? { password } : {}) };
+    const resp = await api('/obras/purgar', { method: 'POST', body: JSON.stringify(cuerpo) });
+    if (!resp.ok && Array.isArray(resp.obras)) {
+      // Varias obras con ese título/ISBN: elegir cuál.
+      $('#purgaOut').innerHTML =
+        `<div class="muted">${esc(resp.motivo)}:</div><table>${resp.obras
+          .map((o) => `<tr><td>${esc(o.titulo)}</td><td class="mono muted">${esc(o.isbn_obra || '—')}</td><td>${o.tomos} tomo(s)</td><td><button class="btn" data-purgaid="${esc(o._id)}">Ver</button></td></tr>`)
+          .join('')}</table>`;
+      $$('#purgaOut [data-purgaid]').forEach((b) => (b.onclick = () => purga(false, b.dataset.purgaid)));
+      return;
+    }
     if (!resp.ok) return ($('#purgaOut').innerHTML = `<span class="tag bad">${esc(resp.motivo)}</span>`);
+    _purgaId = resp.obra?._id || null;
     if (resp.simulacion)
       $('#purgaOut').innerHTML =
         `<div class="muted">Obra «${esc(resp.obra.titulo)}» — se eliminarían ${resp.tomos.length} tomo(s):</div>
@@ -1692,6 +1712,8 @@ async function purga(ejecutar) {
     toast(err.message, 'bad');
   }
 }
+// Cambiar la clave olvida la obra simulada: ejecutar no debe purgar la de antes.
+if ($('#purgaClave')) $('#purgaClave').addEventListener('input', () => (_purgaId = null));
 $('#purgaSim').onclick = () => purga(false);
 $('#purgaExec').onclick = () => purga(true);
 // ── ESTANTERÍA (shelf) de obras y colecciones: rejilla con portada, filtro, selección y acciones en lote ──
@@ -19044,9 +19066,11 @@ async function autorQuitar(id, nombre, ids, count) {
   const ambito = ids ? `de los ${count} libro(s) seleccionados` : 'de TODOS sus libros';
   if (!confirm(`¿Quitar a «${nombre}» ${ambito}?\n\nEsos documentos quedarán sin este autor/colaborador. Si se queda sin obras, el autor se borrará. (Nunca se borra un autor con obras.)`)) return;
   try {
-    const r = await api('/autores/' + encodeURIComponent(id) + '/quitar', { method: 'POST', body: JSON.stringify(ids ? { ids } : {}) });
+    // «Todos» se pide expresamente: sin lista ni `todos`, el servidor se niega (encargo 16 de BiblioLud, Q-4).
+    const r = await api('/autores/' + encodeURIComponent(id) + '/quitar', { method: 'POST', body: JSON.stringify(ids ? { ids } : { todos: true }) });
+    if (!r.ok) throw new Error(r.motivo || 'no se pudo quitar');
     cerrarCmp();
-    toast(`✔ Quitado de ${r.quitados} doc(s)${r.autorBorrado ? ' · autor borrado (se quedó sin obras)' : ''}`);
+    toast(`✔ Quitado de ${r.quitados} doc(s)${r.autorBorrado ? ' · autor retirado (se quedó sin obras; copia guardada)' : r.autorConservado ? ' · el autor se conserva (tiene foto, biografía o fechas)' : ''}`);
     autoresBuscar();
   } catch (e) { toast('Error: ' + e.message, 'bad'); }
 }
@@ -20163,12 +20187,17 @@ async function reclasificarEditorialLote(ids, etiqueta, alAplicar) {
   $('#reclasX').onclick = cerrar;
 
   // Pinta el informe agregado + el botón Aplicar (o solo Cerrar si no hay cambios que proponer).
-  const pintarInforme = (inf) => {
+  // `idInforme`: el id del dry-run que se está mirando; «Aplicar» lo envía y el servidor solo aplica ese (Q-8).
+  // Cada cambio enseña sus libros (plegados).
+  const listaLibros = (l) => (l && l.length
+    ? `<details style="margin-top:3px"><summary class="muted" style="font-size:11px;cursor:pointer">ver libros</summary><div style="font-size:12px;max-height:180px;overflow:auto">${l.map((b) => `<div>· ${esc(b.titulo || b._id)}</div>`).join('')}</div></details>`
+    : '');
+  const pintarInforme = (inf, idInforme) => {
     if (!inf) { $('#reclasInforme').innerHTML = '<div class="muted">Sin informe.</div>'; return; }
     const trans = (inf.transiciones || []).map((t) =>
-      `<div style="padding:5px 0;border-bottom:1px solid var(--line)"><b>${t.n}</b> libro(s): «${esc(t.de)}» → «${esc(t.a)}» <span class="muted" style="font-size:11px">· ${(t.fuentes || []).map((f) => FUENTE_ETQ[f] || f).join(', ')}</span></div>`).join('');
+      `<div style="padding:5px 0;border-bottom:1px solid var(--line)"><b>${t.n}</b> libro(s): «${esc(t.de)}» → «${esc(t.a)}» <span class="muted" style="font-size:11px">· ${(t.fuentes || []).map((f) => FUENTE_ETQ[f] || f).join(', ')}</span>${listaLibros(t.libros)}</div>`).join('');
     const elim = (inf.eliminados || []).map((e) =>
-      `<div style="padding:5px 0;border-bottom:1px solid var(--line)"><b>${e.n}</b> libro(s) quitados de «${esc(e.de)}» (quedan sin editorial)</div>`).join('');
+      `<div style="padding:5px 0;border-bottom:1px solid var(--line)"><b>${e.n}</b> libro(s) quitados de «${esc(e.de)}» (quedan sin editorial)${listaLibros(e.libros)}</div>`).join('');
     const hayCambios = (inf.cambios || 0) + (inf.eliminadosTotal || 0) > 0;
     $('#reclasInforme').innerHTML = `<div style="font-size:13px">
         ${trans}${elim}
@@ -20182,7 +20211,7 @@ async function reclasificarEditorialLote(ids, etiqueta, alAplicar) {
         $('#reclasAplicar').disabled = true;
         $('#reclasProg').textContent = 'Aplicando…';
         try {
-          const r = await api('/editoriales/reclasificar/aplicar', { method: 'POST', body: JSON.stringify({}) });
+          const r = await api('/editoriales/reclasificar/aplicar', { method: 'POST', body: JSON.stringify({ id: idInforme }) });
           if (!r.ok) { $('#reclasProg').textContent = r.motivo || 'No se pudo aplicar'; $('#reclasAplicar').disabled = false; return; }
           vivo = false;
           cerrarCmp();
@@ -20205,7 +20234,7 @@ async function reclasificarEditorialLote(ids, etiqueta, alAplicar) {
       $('#reclasProg').textContent = 'Error: ' + (est.error || 'desconocido');
     } else if (est.fase === 'listo') {
       $('#reclasProg').textContent = '';
-      pintarInforme(est.informe);
+      pintarInforme(est.informe, est.id);
     } else {
       setTimeout(poll, 1000); // 'inactivo'/'aplicado': esperar a que arranque el nuestro
     }

@@ -78,14 +78,40 @@ export async function crearUbicaciones(db, { ambito, estanterias = [] } = {}) {
     return { ok: true, creadas, total: lista.length };
 }
 
-// Renombrar un ámbito (estanteria vacía) o una estantería concreta. Reescribe docs + registro.
+// ¿A qué se refiere la petición: al ámbito ENTERO o a una estantería? Solo al ámbito si `estanteria` NO llega (Q-13):
+// antes una estantería en blanco — o la llamada «Sin asignar» — se entendía como el ámbito entero al renombrar, vaciar
+// y eliminar. Devuelve { ambito:true } | { e, reg } (`e` = valor en los libros, `reg` = clave en el registro: null
+// para «Sin asignar») | { error }.
+function objetivoDe(estanteria) {
+    if (estanteria === undefined || estanteria === null) return { ambito: true };
+    const v = norm(estanteria);
+    if (!v) return { error: 'estantería vacía: para actuar sobre el ámbito entero, no envíes `estanteria`' };
+    return { e: v, reg: v === SIN ? null : v };
+}
+
+// ¿Existe ya ese ámbito / esa estantería (en el registro o en algún libro)? Renombrar o mover a uno que ya existe los
+// JUNTABA sin decirlo, y el NFC de la que llegaba pisaba el de la que estaba (Q-13): para juntar está /fusionar.
+async function ambitoExiste(db, a) {
+    return !!((await db.collection('ubicaciones').countDocuments({ ambito: a }, { limit: 1 }))
+        || (await db.collection('biblioteca').countDocuments({ 'ubicacion.ambito': a }, { limit: 1 })));
+}
+async function estanteriaExiste(db, a, e) {
+    return !!((await db.collection('ubicaciones').countDocuments({ ambito: a, estanteria: e }, { limit: 1 }))
+        || (await db.collection('biblioteca').countDocuments({ 'ubicacion.ambito': a, 'ubicacion.estanteria': e }, { limit: 1 })));
+}
+
+// Renombrar un ámbito (sin `estanteria`) o una estantería concreta. Reescribe docs + registro. Se niega si el nombre
+// nuevo ya existe (Q-13).
 export async function renombrarUbicacion(db, { ambito, estanteria, nuevoAmbito, nuevaEstanteria } = {}) {
     const a = norm(ambito); if (!a) return { ok: false, motivo: 'ámbito requerido' };
     const bib = db.collection('biblioteca'), reg = db.collection('ubicaciones');
-    const e = claveEst(estanteria);
-    if (e == null) {
+    const obj = objetivoDe(estanteria);
+    if (obj.error) return { ok: false, motivo: obj.error };
+    if (obj.ambito) {
         const na = norm(nuevoAmbito); if (!na) return { ok: false, motivo: 'nuevo ámbito requerido' };
         if (na === a) return { ok: true, modificados: 0 };
+        if (na === SIN) return { ok: false, motivo: `«${SIN}» no es un nombre de ámbito` };
+        if (await ambitoExiste(db, na)) return { ok: false, motivo: `ya existe el ámbito «${na}»: para juntarlos, fusiona sus estanterías`, existe: true };
         const r = await bib.updateMany({ 'ubicacion.ambito': a }, { $set: { 'ubicacion.ambito': na, fecha_actualizacion: new Date() } });
         for (const row of await reg.find({ ambito: a }).toArray()) {
             await reg.updateOne({ ambito: na, estanteria: row.estanteria },
@@ -94,10 +120,14 @@ export async function renombrarUbicacion(db, { ambito, estanteria, nuevoAmbito, 
         }
         return { ok: true, modificados: r.modifiedCount };
     }
+    const { e } = obj;
     const ne = norm(nuevaEstanteria); if (!ne) return { ok: false, motivo: 'nuevo nombre requerido' };
     if (ne === e) return { ok: true, modificados: 0 };
+    if (ne === SIN) return { ok: false, motivo: `«${SIN}» no es un nombre de estantería: para dejar los libros sin sitio, vacíala` };
+    if (await estanteriaExiste(db, a, ne)) return { ok: false, motivo: `ya existe la estantería «${ne}» en «${a}»: para juntarlas, usa fusionar`, existe: true };
     const r = await bib.updateMany({ 'ubicacion.ambito': a, 'ubicacion.estanteria': e }, { $set: { 'ubicacion.estanteria': ne, fecha_actualizacion: new Date() } });
-    const old = await reg.findOne({ ambito: a, estanteria: e });
+    // «Sin asignar» no tiene fila propia en el registro (su clave null es la del ámbito): no se toca la del ámbito.
+    const old = obj.reg ? await reg.findOne({ ambito: a, estanteria: obj.reg }) : null;
     await reg.updateOne({ ambito: a, estanteria: ne },
         { $setOnInsert: { ambito: a, estanteria: ne, fecha_creacion: new Date() }, $set: { nfc_uid: old?.nfc_uid || null, ...setOrden(old?.orden) } }, { upsert: true });
     if (old) await reg.deleteOne({ _id: old._id });
@@ -109,6 +139,8 @@ export async function moverEstanteria(db, { ambito, estanteria, nuevoAmbito } = 
     const a = norm(ambito), e = claveEst(estanteria), na = norm(nuevoAmbito);
     if (!a || !e || !na) return { ok: false, motivo: 'faltan datos' };
     if (na === a) return { ok: true, modificados: 0 };
+    // En el ámbito de destino ya hay una estantería con ese nombre: se juntaban sin decirlo (Q-13).
+    if (await estanteriaExiste(db, na, e)) return { ok: false, motivo: `«${na}» ya tiene una estantería «${e}»: para juntarlas, usa fusionar`, existe: true };
     const bib = db.collection('biblioteca'), reg = db.collection('ubicaciones');
     const r = await bib.updateMany({ 'ubicacion.ambito': a, 'ubicacion.estanteria': e }, { $set: { 'ubicacion.ambito': na, fecha_actualizacion: new Date() }, $unset: { orden_estanteria: '' } });
     const old = await reg.findOne({ ambito: a, estanteria: e });
@@ -134,25 +166,28 @@ export async function fusionarEstanteria(db, { ambito, estanteria, destinoAmbito
 // Explotar: los libros de la estantería (o de todo el ámbito) quedan SIN ubicación. Borra del registro.
 export async function explotarUbicacion(db, { ambito, estanteria } = {}) {
     const a = norm(ambito); if (!a) return { ok: false, motivo: 'ámbito requerido' };
-    const e = claveEst(estanteria);
+    const obj = objetivoDe(estanteria);   // en blanco ya no es «el ámbito entero» (Q-13)
+    if (obj.error) return { ok: false, motivo: obj.error };
     const bib = db.collection('biblioteca'), reg = db.collection('ubicaciones');
-    const filtro = e != null ? { 'ubicacion.ambito': a, 'ubicacion.estanteria': e } : { 'ubicacion.ambito': a };
-    const r = await bib.updateMany(filtro, { $set: { 'ubicacion.ambito': SIN, 'ubicacion.estanteria': SIN, fecha_actualizacion: new Date() }, $unset: { orden_estanteria: '' } });
-    if (e != null) await reg.deleteOne({ ambito: a, estanteria: e });
-    else await reg.deleteMany({ ambito: a });
+    const filtro = !obj.ambito ? { 'ubicacion.ambito': a, 'ubicacion.estanteria': obj.e } : { 'ubicacion.ambito': a };
+    // Cada libro guarda dónde estaba (`ubicacion_anterior`), como al quitar la ubicación (P-19).
+    const r = await bib.updateMany(filtro, conSitioAnterior({ ubicacion: { ambito: SIN, estanteria: SIN } }));
+    if (obj.ambito) await reg.deleteMany({ ambito: a });
+    else if (obj.reg) await reg.deleteOne({ ambito: a, estanteria: obj.reg });
     return { ok: true, liberados: r.modifiedCount };
 }
 
 // Eliminar del registro una estantería/ámbito — solo si no le quedan libros (si no, explótala o muévelos).
 export async function eliminarUbicacion(db, { ambito, estanteria } = {}) {
     const a = norm(ambito); if (!a) return { ok: false, motivo: 'ámbito requerido' };
-    const e = claveEst(estanteria);
+    const obj = objetivoDe(estanteria);   // en blanco ya no es «el ámbito entero» (Q-13)
+    if (obj.error) return { ok: false, motivo: obj.error };
     const bib = db.collection('biblioteca'), reg = db.collection('ubicaciones');
-    const filtro = e != null ? { 'ubicacion.ambito': a, 'ubicacion.estanteria': e } : { 'ubicacion.ambito': a };
+    const filtro = !obj.ambito ? { 'ubicacion.ambito': a, 'ubicacion.estanteria': obj.e } : { 'ubicacion.ambito': a };
     const n = await bib.countDocuments(filtro);
     if (n > 0) return { ok: false, motivo: `tiene ${n} libro(s): explótala o muévelos primero` };
-    if (e != null) await reg.deleteOne({ ambito: a, estanteria: e });
-    else await reg.deleteMany({ ambito: a });
+    if (obj.ambito) await reg.deleteMany({ ambito: a });
+    else if (obj.reg) await reg.deleteOne({ ambito: a, estanteria: obj.reg });
     return { ok: true };
 }
 

@@ -156,6 +156,13 @@ instructions.txt «ENCARGOS I/J/K» y «AUTORES CON EL ROL PEGADO».
   con el alternativo sucio) → `--ejecutar`
 - [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt «ENCARGOS I/J/K»)
 
+### 0.48698 Encargo 16 de BiblioLud: autores, editoriales, obras, colecciones y ubicaciones (30-dic) — desplegar
+Toda entidad retirada o fundida se archiva antes de borrarse; fusionar rellena huecos del destino; quitar/rol en lote exigen
+lista o `todos`; renombrar reindexa; enriquecer autor comprueba el nombre; ubicaciones sin choques; purga con contraseña.
+Detalle: instructions.txt «RESPUESTA AL ENCARGO 16» (y M-16 del 13). Sin scripts que ejecutar.
+- [ ] Desplegar y ejecutar `node scripts/setup-mongo.js` (validador + índices `nombres_alt`/`issns_alt`)
+- [ ] Decidir: ¿repaso de las fichas de lectura huérfanas ya existentes? (Q-1, solo si se quiere)
+
 ### 0.48697 Encargo 15 de BiblioLud: selecciones, fichas de lectura y lotes (30-dic) — desplegar
 Re-extraer imágenes ya no quita las fotos de papel (P-1), enriquecer una revista no busca entre libros (P-2), la obra o
 colección vacía se retira con copia (P-3), turno común y estado guardado de los trabajos por lotes (P-15/P-16), topes,

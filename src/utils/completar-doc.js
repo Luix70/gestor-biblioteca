@@ -65,6 +65,43 @@ async function rutaLibrePreservando(base, rel) {
 }
 
 /**
+ * ¿Por qué un elemento de PRIMER NIVEL de la carpeta del documento NO puede tratarse como adjunto (M-16)? Devuelve
+ * el motivo, o null si es material normal. Un adjunto es lo que ACOMPAÑA al libro; no lo son:
+ *   · los sidecars y marcas (registro.json, registro.marc.xml, .ruta_fija, cualquier «.algo», *.meta.json): son la
+ *     copia de la ficha y las marcas de la casa;
+ *   · el fichero principal (`nombre_archivo`) y los de sus versiones (`versiones[].nombre_archivo`): son el libro;
+ *   · una carpeta que contiene ficheros que la ficha NOMBRA (pistas de `audios[]`, textos del visor `textos[]`,
+ *     imágenes o portada): quitarla dejaría el reproductor, el visor o el carrusel apuntando a nada;
+ *   · «Capítulos/», donde «Unir capítulos» deja los capítulos originales: es su única copia por capítulo.
+ * Lo usan «quitar adjunto» (se niega) y «adjuntar material» (no mete nada dentro de una de ellas: si lo hiciera, la
+ * carpeta entera quedaría apuntada como adjunto y «quitarlo» después se llevaría, por ejemplo, los audios).
+ */
+export function motivoElementoProtegido(doc, nombre) {
+    const n = String(nombre || '');
+    if (!n) return 'nombre vacío';
+    if (n.startsWith('.') || /^registro\.(json|marc\.xml)$/i.test(n) || /\.meta\.json$/i.test(n)) {
+        return 'es una copia de la ficha o una marca del sistema, no un adjunto';
+    }
+    if (doc?.nombre_archivo && n === doc.nombre_archivo) return 'es el fichero principal del documento';
+    if ((doc?.versiones || []).some((v) => v?.nombre_archivo === n)) return 'es el fichero de una versión del documento';
+    if (n === 'Capítulos') return 'guarda los capítulos originales de «Unir capítulos» (su única copia por capítulo)';
+    // Rutas web que la ficha nombra, bajo `${ruta_base}/<nombre>/…` o iguales a `${ruta_base}/<nombre>`.
+    const base = String(doc?.ruta_base || '').replace(/\/+$/, '');
+    if (base) {
+        const dentro = (ruta) => {
+            const r = String(ruta || '');
+            return r === `${base}/${n}` || r.startsWith(`${base}/${n}/`);
+        };
+        if ((doc.audios || []).some((a) => dentro(a?.ruta))) return 'contiene pistas del reproductor de audio de la ficha';
+        if ((doc.textos || []).some((t) => dentro(t?.ruta))) return 'contiene textos del visor de la ficha';
+        if ((doc.imagenes || []).some((i) => dentro(typeof i === 'string' ? i : i?.ruta)) || dentro(doc.portada)) {
+            return 'contiene imágenes o la portada de la ficha';
+        }
+    }
+    return null;
+}
+
+/**
  * ADJUNTAR MATERIAL VERBATIM a un documento YA catalogado: una CARPETA entera (software de ejemplo, datasets)
  * o un fichero suelto (un PDF con la crítica del libro), encontrados DESPUÉS de ingerir. Se copian a la carpeta
  * del documento CONSERVANDO su estructura de subcarpetas, y quedan visibles en «🗂️ Archivos» y en la sección
@@ -83,10 +120,19 @@ export async function adjuntarMaterial(db, id, { items = [], soloAdmin = false }
     await fs.mkdir(carpeta, { recursive: true });
 
     const topNuevos = new Set();   // elementos de primer nivel (carpeta o fichero) que se han añadido
+    const rechazados = [];         // lo que iba DENTRO de una carpeta que no es material (M-16)
     let copiados = 0;
     for (const it of items) {
         const rel = sanearRel(it.rel);
         if (!rel) continue;
+        // Dentro de una carpeta que la ficha usa (Audio/, la de sus textos, Capítulos/…) no se adjunta nada: la
+        // carpeta entera pasaría a ser «un adjunto» y quitarlo se llevaría lo que la ficha nombra (M-16). Un
+        // fichero SUELTO con el nombre del principal o de un sidecar no choca: la ruta libre le da « (2)».
+        const partes = rel.split('/');
+        if (partes.length > 1) {
+            const motivo = motivoElementoProtegido(doc, partes[0]);
+            if (motivo) { rechazados.push({ rel, motivo: `«${partes[0]}» ${motivo}` }); continue; }
+        }
         const destino = await rutaLibrePreservando(carpeta, rel);
         try {
             await fs.mkdir(path.dirname(destino), { recursive: true });
@@ -99,7 +145,11 @@ export async function adjuntarMaterial(db, id, { items = [], soloAdmin = false }
             console.warn(`[Adjuntar] no se pudo copiar «${rel}»: ${e.message}`);
         }
     }
-    if (!copiados) return { ok: false, motivo: 'no se pudo copiar ningún fichero' };
+    if (!copiados) {
+        return rechazados.length
+            ? { ok: false, motivo: `nada que adjuntar: ${rechazados[0].motivo}`, rechazados }
+            : { ok: false, motivo: 'no se pudo copiar ningún fichero' };
+    }
 
     // REGISTRO ESTRUCTURADO `adjuntos[]`: una entrada por elemento de PRIMER NIVEL (carpeta o fichero). Es lo
     // que permite marcar «solo admin» por adjunto, la descarga selectiva y el viaje en el reprocesado. Se FUNDE
@@ -119,7 +169,10 @@ export async function adjuntarMaterial(db, id, { items = [], soloAdmin = false }
     await bib.updateOne({ _id: doc._id }, { $set: { adjuntos, ruta_fija: true, material_adjunto: adjuntos.length, fecha_actualizacion: new Date() } });
     await fs.writeFile(path.join(carpeta, MARCA_RUTA_FIJA), `material adjunto: ${doc.titulo || doc._id}\n`).catch(() => {});
     await indexarDoc(db, doc._id).catch(() => { /* índice best-effort */ });
-    return { ok: true, _id: String(doc._id), copiados, elementos: topNuevos.size, material_adjunto: adjuntos.length };
+    return {
+        ok: true, _id: String(doc._id), copiados, elementos: topNuevos.size, material_adjunto: adjuntos.length,
+        ...(rechazados.length ? { rechazados } : {}),
+    };
 }
 
 /**

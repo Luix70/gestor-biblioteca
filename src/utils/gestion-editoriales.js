@@ -22,6 +22,8 @@ import { recuentosListos, recontarSinFallar, asegurarIndicesRecuentos, COLACION_
 import { actualizarClaves } from './resolver-editorial.js';
 import { conCondiciones } from './filtro-nsfw.js';
 import { sinLibrosVisibles } from './recuentos-ocultos.js';
+import { reindexarDocs } from './indice-busqueda.js';
+import { archivarEntidad } from './retirar-grupo.js';
 
 const oid = (id) => (ObjectId.isValid(id) ? new ObjectId(id) : null);
 
@@ -147,7 +149,17 @@ export async function fichaEditorial(db, id, { condiciones = null } = {}) {
         nfc: !!(l.nfc && l.nfc.fecha_vinculacion),
     }));
 
-    return { editorial: { ...editorial, _id: String(editorial._id) }, libros };
+    // Las colecciones y obras que la nombran (Q-14): al fundirla o eliminarla también cambian, y no había forma de
+    // verlas. A un invitado no se le enseñan las marcadas NSFW (con `condiciones` = sesión filtrada).
+    const sinNsfw = condiciones ? { nsfw: { $ne: true } } : {};
+    const colecciones = (await db.collection('colecciones')
+        .find({ editorial: _id, ...sinNsfw }, { projection: { nombre: 1, tipo: 1 } }).sort({ nombre: 1 }).limit(500).toArray())
+        .map((c) => ({ _id: String(c._id), nombre: c.nombre, tipo: c.tipo === 'revista' ? 'revista' : 'libro' }));
+    const obras = (await db.collection('obras')
+        .find({ editorial: _id, ...sinNsfw }, { projection: { titulo: 1 } }).sort({ titulo: 1 }).limit(500).toArray())
+        .map((o) => ({ _id: String(o._id), titulo: o.titulo }));
+
+    return { editorial: { ...editorial, _id: String(editorial._id) }, libros, colecciones, obras };
 }
 
 /**
@@ -163,9 +175,18 @@ export async function editarEditorial(db, id, cambios = {}) {
     const set = { fecha_actualizacion: new Date() };
     const unset = {};
 
+    const avisos = [];
     if ('nombre' in cambios) {
         const n = String(cambios.nombre || '').trim();
-        if (n) set.nombre = n; // el nombre principal no se borra
+        // El nombre principal no se borra — y se DICE (Q-18: contestaba que sí sin más).
+        if (!n) avisos.push('El nombre no puede quedar vacío: se conserva el que tenía.');
+        else {
+            set.nombre = n;
+            if (n !== editorial.nombre) {
+                const otra = await db.collection('editoriales').findOne({ nombre: n, _id: { $ne: _id } }, { projection: { _id: 1 }, collation: { locale: 'es', strength: 1 } });
+                if (otra) avisos.push(`Ya hay otra editorial llamada «${n}» (${otra._id}): quedan dos con el mismo nombre. Si son la misma, fusiónalas.`);
+            }
+        }
     }
     if ('nombres_alternativos' in cambios) {
         const nombrePrincipal = (set.nombre || editorial.nombre || '').trim();
@@ -178,7 +199,6 @@ export async function editarEditorial(db, id, cambios = {}) {
     }
 
     // Campos de TEXTO libres (vacío = se borra el campo).
-    const avisos = [];
     for (const k of ['descripcion', 'ciudad', 'pais']) {
         if (!(k in cambios)) continue;
         const v = String(cambios[k] ?? '').trim();
@@ -201,6 +221,11 @@ export async function editarEditorial(db, id, cambios = {}) {
     if (Object.keys(unset).length) upd.$unset = unset;
     await db.collection('editoriales').updateOne({ _id }, upd);
     if ('nombre' in cambios || 'nombres_alternativos' in cambios) await actualizarClaves(db, _id);
+    // Nombre cambiado: el índice de búsqueda guarda el NOMBRE en cada libro (Q-10).
+    if (set.nombre && set.nombre !== editorial.nombre) {
+        const suyos = await db.collection('biblioteca').find({ editorial: _id }, { projection: { _id: 1 } }).toArray();
+        await reindexarDocs(db, suyos.map((d) => d._id));
+    }
     return { ok: true, avisos };
 }
 
@@ -275,6 +300,45 @@ async function moverReferencias(db, viejos, nuevo) {
     return n;
 }
 
+// ¿Hemos invertido algo en esta editorial que no queramos perder aunque se quede sin libros? Logo, historia, sede o
+// años (gemelo de gestion-autores·autorTieneInversion). Grafías alternativas no cuentan.
+export function editorialTieneInversion(e) {
+    return !!(
+        (e?.logo && String(e.logo).trim()) || (Array.isArray(e?.logos) && e.logos.length) ||
+        (e?.descripcion && String(e.descripcion).trim()) || e?.ciudad || e?.pais ||
+        e?.fecha_fundacion || e?.fecha_disolucion
+    );
+}
+
+/**
+ * Una editorial se ha quedado sin libros por una acción sobre ellos (quitar, pasar a otra). Se conserva si la nombran
+ * colecciones u obras o si tiene datos propios (Q-4); si no, se retira con copia en `editoriales_retiradas` (Q-16).
+ * Devuelve `{ editorialBorrada, editorialConservada? }`.
+ */
+async function retirarEditorialSinLibros(db, _id, { origen, motivo, libros = [] } = {}) {
+    if (await db.collection('biblioteca').countDocuments({ editorial: _id }, { limit: 1 })) return { editorialBorrada: false };
+    if (await referenciasFueraDeLibros(db, _id)) return { editorialBorrada: false };   // es la de sus colecciones/obras
+    const e = await db.collection('editoriales').findOne({ _id });
+    if (!e) return { editorialBorrada: false };
+    if (editorialTieneInversion(e)) return { editorialBorrada: false, editorialConservada: true };
+    if (!(await archivarEntidad(db, 'editorial', e, { origen, motivo, extra: libros.length ? { libros } : {} }))) return { editorialBorrada: false };
+    await db.collection('editoriales').deleteOne({ _id });
+    return { editorialBorrada: true };
+}
+
+// Los libros que se quedan SIN editorial guardan cuál tenían (`deshacer[]`, como al eliminar un autor con sus libros).
+async function quitarEditorialAnotando(db, filtro, editorialId, origen) {
+    const bib = db.collection('biblioteca');
+    const docs = await bib.find(filtro, { projection: { _id: 1 } }).toArray();
+    if (!docs.length) return { modificados: 0, ids: [] };
+    const r = await bib.updateMany({ _id: { $in: docs.map((d) => d._id) } }, {
+        $unset: { editorial: '' },
+        $set: { fecha_actualizacion: new Date() },
+        $push: { deshacer: { fecha: new Date(), origen, antes: { editorial: editorialId } } },
+    });
+    return { modificados: r.modifiedCount, ids: docs.map((d) => d._id) };
+}
+
 /**
  * FUSIONA varias editoriales en una destino (B): dirección A→B. Conserva el nombre de B; los nombres de las
  * A (y sus grafías alternativas) pasan a `nombres_alternativos` de B; TODOS los documentos de las A pasan a
@@ -306,10 +370,21 @@ export async function fusionarEditoriales(db, destinoId, ids = []) {
 
     const set = { fecha_actualizacion: new Date() };
     if (alt.size) set.nombres_alternativos = [...alt].sort();
+    // Huecos del destino rellenos con lo de las absorbidas, como hacen los autores (Q-6): logotipo (y la lista de
+    // logos, unida), historia, sede y años. Nunca se pisa lo que el destino ya tiene.
+    const rellenados = [];
+    for (const k of ['logo', 'descripcion', 'ciudad', 'pais', 'fecha_fundacion', 'fecha_disolucion']) {
+        if (destino[k]) continue;
+        const de = absorbidas.find((e) => e[k]);
+        if (de) { set[k] = de[k]; rellenados.push(k); }
+    }
+    const logos = [...new Set([...(destino.logos || []), ...absorbidas.flatMap((e) => e.logos || [])])];
+    if (logos.length > (destino.logos || []).length) set.logos = logos;
     await colEd.updateOne({ _id: destino._id }, { $set: set });
     await actualizarClaves(db, destino._id);   // la ingesta reconocerá después las grafías absorbidas
 
-    // Reasignar en biblioteca: editorial (campo único) A → B.
+    // Reasignar en biblioteca: editorial (campo único) A → B. Los ids, para reindexar y para la copia archivada.
+    const suyos = await colBiblio.find({ editorial: { $in: absorbidosIds } }, { projection: { _id: 1, editorial: 1 } }).toArray();
     const r = await colBiblio.updateMany(
         { editorial: { $in: absorbidosIds } },
         { $set: { editorial: destino._id, fecha_actualizacion: new Date() } },
@@ -317,9 +392,21 @@ export async function fusionarEditoriales(db, destinoId, ids = []) {
 
     // …y sus colecciones y obras (sin esto quedaban apuntando a una editorial borrada).
     await moverReferencias(db, absorbidosIds, destino._id);
+    // …y las fichas ARCHIVADAS al unir versiones: «Separar» restauraría una ficha con la editorial borrada (Q-7; los
+    // autores ya lo hacían).
+    await db.collection('biblioteca_fusionados').updateMany({ 'ficha.editorial': { $in: absorbidosIds } },
+        { $set: { 'ficha.editorial': destino._id } }).catch((e) => console.warn(`⚠️  fichas archivadas sin re-apuntar a «${destino.nombre}»: ${e.message}`));
 
-    // Borrar las A (ya sin referencias).
-    await colEd.deleteMany({ _id: { $in: absorbidosIds } });
+    // Retirar las A (ya sin referencias): copia en editoriales_retiradas con `fundida_en` y sus libros (Q-16); la que
+    // no se pudo copiar se queda.
+    const retiradas = [];
+    for (const e of absorbidas) {
+        const libros = suyos.filter((d) => String(d.editorial) === String(e._id)).map((d) => d._id);
+        if (await archivarEntidad(db, 'editorial', e, { origen: 'fusionar-editoriales', motivo: `fundida en «${destino.nombre}»`, extra: { fundida_en: destino._id, libros } })) retiradas.push(e._id);
+    }
+    if (retiradas.length) await colEd.deleteMany({ _id: { $in: retiradas } });
+    // El índice guarda el NOMBRE de la editorial en cada libro (Q-10).
+    await reindexarDocs(db, suyos.map((d) => d._id));
     // Recuento de libros guardado (utils/recuentos-entidades.js): al momento, para que la lista lo refleje ya.
     await recontarSinFallar(db, { editoriales: [destino._id] });
 
@@ -329,31 +416,32 @@ export async function fusionarEditoriales(db, destinoId, ids = []) {
         fusionadas: absorbidas.length,
         reasignados: r.modifiedCount,
         alternativos: set.nombres_alternativos || destino.nombres_alternativos || [],
+        ...(rellenados.length ? { rellenados } : {}),
     };
 }
 
 /**
- * QUITA la editorial de unos documentos (o de TODOS los suyos si `ids` es null): el campo único
- * `biblioteca.editorial` se ELIMINA ($unset) → esos libros quedan SIN editorial (válido: es opcional en el
- * esquema). Si la editorial deja de estar en NINGÚN documento, se BORRA (nunca se borra una con libros).
- * Es la versión para «quitar la editorial de los seleccionados». Devuelve { quitados, restantes, editorialBorrada }.
+ * QUITA la editorial de unos documentos `ids` (o de TODOS los suyos con `todos:true`; sin ninguno de los dos se niega,
+ * Q-4): el campo único `biblioteca.editorial` se ELIMINA ($unset) y cada libro anota en `deshacer[]` cuál tenía. Si la
+ * editorial deja de estar en ningún documento se retira con copia — salvo que la nombren colecciones/obras o tenga
+ * datos propios (`editorialConservada`). Devuelve { quitados, restantes, editorialBorrada }.
  */
-export async function quitarEditorialDeDocs(db, editorialId, ids = null) {
+export async function quitarEditorialDeDocs(db, editorialId, ids = null, { todos = false } = {}) {
     const _id = oid(editorialId);
     if (!_id) return { ok: false, motivo: 'id de editorial inválido' };
+    const lista = (Array.isArray(ids) ? ids : []).map(oid).filter(Boolean);
+    if (!lista.length && todos !== true) return { ok: false, motivo: 'faltan los libros: indica `ids` o, para todos los suyos, `todos: true`' };
     const bib = db.collection('biblioteca');
-    const match = (Array.isArray(ids) && ids.length)
-        ? { editorial: _id, _id: { $in: ids.map(oid).filter(Boolean) } }
-        : { editorial: _id };
-    const r = await bib.updateMany(match, { $unset: { editorial: '' }, $set: { fecha_actualizacion: new Date() } });
-    // ¿Sigue referenciada por algún documento? Si no, se borra (nunca con libros).
+    const match = lista.length ? { editorial: _id, _id: { $in: lista } } : { editorial: _id };
+    const q = await quitarEditorialAnotando(db, match, _id, 'quitar-editorial');
     const restantes = await bib.countDocuments({ editorial: _id });
-    let editorialBorrada = false;
-    // Sin libros, pero con colecciones u obras que la nombran, se conserva: es su editorial.
-    if (restantes === 0 && !(await referenciasFueraDeLibros(db, _id))) { await db.collection('editoriales').deleteOne({ _id }); editorialBorrada = true; }
+    const ret = restantes === 0
+        ? await retirarEditorialSinLibros(db, _id, { origen: 'quitar-editorial', motivo: 'quitada de sus libros', libros: q.ids })
+        : { editorialBorrada: false };
+    await reindexarDocs(db, q.ids);   // el índice guarda el nombre de la editorial (Q-10)
     // Recuento de libros guardado (utils/recuentos-entidades.js): al momento, para que la lista lo refleje ya.
     await recontarSinFallar(db, { editoriales: [editorialId] });
-    return { ok: true, quitados: r.modifiedCount, restantes, editorialBorrada };
+    return { ok: true, quitados: q.modificados, restantes, ...ret };
 }
 
 /**
@@ -370,16 +458,20 @@ export async function reasignarDocsAEditorial(db, docIds, viejoId, nuevoId) {
     const bib = db.collection('biblioteca');
     const ids = (Array.isArray(docIds) ? docIds : []).map(oid).filter(Boolean);
     if (!ids.length) return { ok: false, motivo: 'no se indicaron documentos' };
+    const movidos = await bib.find({ editorial: viejo, _id: { $in: ids } }, { projection: { _id: 1 } }).toArray();
     const r = await bib.updateMany(
         { editorial: viejo, _id: { $in: ids } },
         { $set: { editorial: nuevo, fecha_actualizacion: new Date() } },
     );
     const restantes = await bib.countDocuments({ editorial: viejo });
-    let editorialBorrada = false;
-    if (restantes === 0 && !(await referenciasFueraDeLibros(db, viejo))) { await db.collection('editoriales').deleteOne({ _id: viejo }); editorialBorrada = true; }
+    // Sin libros: se retira con copia, salvo que la nombren colecciones/obras o tenga datos propios (Q-4/Q-16).
+    const ret = restantes === 0
+        ? await retirarEditorialSinLibros(db, viejo, { origen: 'pasar-libros-a-otra-editorial', motivo: `sus libros pasaron a ${nuevo}`, libros: movidos.map((d) => d._id) })
+        : { editorialBorrada: false };
+    await reindexarDocs(db, movidos.map((d) => d._id));   // el índice guarda el nombre de la editorial (Q-10)
     // Recuento de libros guardado (utils/recuentos-entidades.js): al momento, para que la lista lo refleje ya.
     await recontarSinFallar(db, { editoriales: [viejoId, nuevoId] });
-    return { ok: true, reasignados: r.modifiedCount, restantes, editorialBorrada };
+    return { ok: true, reasignados: r.modifiedCount, restantes, ...ret };
 }
 
 /**
@@ -391,17 +483,21 @@ export async function reasignarDocsAEditorial(db, docIds, viejoId, nuevoId) {
 export async function explotarEditorial(db, id) {
     const _id = oid(id);
     if (!_id) return { ok: false, motivo: 'id inválido' };
-    const editorial = await db.collection('editoriales').findOne({ _id }, { projection: { nombre: 1 } });
+    const editorial = await db.collection('editoriales').findOne({ _id });
     if (!editorial) return { ok: false, motivo: 'editorial no encontrada' };
-    const r = await db.collection('biblioteca').updateMany(
-        { editorial: _id },
-        { $unset: { editorial: '' }, $set: { fecha_actualizacion: new Date() } },
-    );
+    // Copia ANTES de tocar nada (Q-16): sus datos y la lista de libros, colecciones y obras que tenía.
+    const [libros, cols, obs] = await Promise.all(['biblioteca', 'colecciones', 'obras'].map((c) =>
+        db.collection(c).find({ editorial: _id }, { projection: { _id: 1 } }).toArray().then((l) => l.map((d) => d._id))));
+    if (!(await archivarEntidad(db, 'editorial', editorial, { origen: 'explotar-editorial', motivo: 'deshecha a mano', extra: { libros, colecciones: cols, obras: obs } }))) {
+        return { ok: false, motivo: 'no se pudo guardar la copia de la editorial: no se ha tocado nada' };
+    }
+    const q = await quitarEditorialAnotando(db, { editorial: _id }, _id, 'explotar-editorial');
     await moverReferencias(db, [_id], null);   // sus colecciones y obras, también sin editorial
     await db.collection('editoriales').deleteOne({ _id });
+    await reindexarDocs(db, q.ids);
     // Recuento de libros guardado (utils/recuentos-entidades.js): al momento, para que la lista lo refleje ya.
     await recontarSinFallar(db, { editoriales: [_id] });
-    return { ok: true, liberados: r.modifiedCount, nombre: editorial.nombre || '' };
+    return { ok: true, liberados: q.modificados, nombre: editorial.nombre || '' };
 }
 
 /**
@@ -416,6 +512,12 @@ export async function borrarEditorial(db, id) {
     if (libros > 0) return { ok: false, motivo: `tiene ${libros} libro(s); reasígnalos o fusiónala antes`, libros };
     const otras = await referenciasFueraDeLibros(db, _id);
     if (otras > 0) return { ok: false, motivo: `la nombran ${otras} colección(es)/obra(s); fusiónala con otra antes`, libros: 0 };
+    const e = await db.collection('editoriales').findOne({ _id });
+    if (!e) return { ok: true, borrada: false, libros: 0 };
+    // Copia en editoriales_retiradas antes de borrar (Q-16).
+    if (!(await archivarEntidad(db, 'editorial', e, { origen: 'borrar-editorial', motivo: 'borrada a mano (sin libros)' }))) {
+        return { ok: false, motivo: 'no se pudo guardar la copia de la editorial: se conserva', libros: 0 };
+    }
     const r = await db.collection('editoriales').deleteOne({ _id });
     return { ok: true, borrada: r.deletedCount === 1, libros: 0 };
 }

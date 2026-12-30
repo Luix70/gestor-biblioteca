@@ -75,6 +75,12 @@ export async function resolverObra(db, { titulo, isbn_obra = null, editorialId =
  *   opts.total: fija explícitamente el total de tomos (acotado por debajo al mayor tomo presente); si no
  *   se da, se conserva el total conocido (nunca se degrada por debajo de lo ya sabido).
  */
+// Tope del nº de tomo y del total de una obra (config OBRA_MAX_TOMOS): el inventario crea UNA casilla por número, y
+// un tomo o un total de mil millones —un dato roto, o un número escrito a mano— agotaba la memoria (encargo 16 de
+// BiblioLud, Q-11). Un número por encima se trata como «sin número» (no se pierde: va a revisión).
+export const MAX_TOMOS = () => Math.max(1, parseInt(process.env.OBRA_MAX_TOMOS, 10) || 1000);
+const numeroValido = (n) => Number.isInteger(n) && n >= 1 && n <= MAX_TOMOS();
+
 export async function reconstruirInventarioObra(db, obraId, { total = null } = {}) {
     const col = db.collection('obras');
     const obra = await col.findOne({ _id: obraId });
@@ -84,12 +90,13 @@ export async function reconstruirInventarioObra(db, obraId, { total = null } = {
     const presentes = new Map();   // numero -> _id (el primero que reclama un número lo ocupa)
     const sin = [];
     for (const d of docs) {
-        const n = Number.isInteger(d.volumen_numero) ? d.volumen_numero : null;
-        if (n != null && n >= 1 && !presentes.has(n)) presentes.set(n, d._id);
+        const n = numeroValido(d.volumen_numero) ? d.volumen_numero : null;
+        if (n != null && !presentes.has(n)) presentes.set(n, d._id);
         else sin.push(d._id);        // sin número o colisión → no se pierde
     }
     const base = presentes.size ? Math.max(...presentes.keys()) : 0;
-    const maxNum = (total != null && total >= base) ? total : Math.max(base, obra.total_volumenes || 0);
+    const totalConocido = numeroValido(obra.total_volumenes) ? obra.total_volumenes : 0;
+    const maxNum = (total != null && total >= base && total <= MAX_TOMOS()) ? total : Math.max(base, totalConocido);
     const volumenes = [];
     for (let n = 1; n <= maxNum; n++) volumenes.push({ numero: n, _id: presentes.get(n) || null });
     await col.updateOne({ _id: obraId }, { $set: {
@@ -119,6 +126,9 @@ export async function registrarVolumenEnObra(db, obraId, numero, docId, total = 
             && await db.collection('biblioteca').countDocuments({ _id: ocupante }, { limit: 1 })) {
             numero = null;
         }
+        // Fuera de rango (0, negativo, o por encima del tope): «sin número», nunca una casilla por cada número (Q-11).
+        if (numero != null && !numeroValido(numero)) numero = null;
+        if (!numeroValido(total)) total = null;
 
         if (numero == null) {
             const sin = (obra.volumenes_sin_numero || []).map(String);
@@ -136,7 +146,8 @@ export async function registrarVolumenEnObra(db, obraId, numero, docId, total = 
         );
         presentes.set(numero, docId);
 
-        const maxNum = Math.max(numero, ...presentes.keys(), total || 0, obra.total_volumenes || 0);
+        const totalConocido = numeroValido(obra.total_volumenes) ? obra.total_volumenes : 0;
+        const maxNum = Math.max(numero, ...[...presentes.keys()].filter(numeroValido), total || 0, totalConocido);
         const volumenes = [];
         for (let n = 1; n <= maxNum; n++) volumenes.push({ numero: n, _id: presentes.get(n) || null });
         const sinNumero = (obra.volumenes_sin_numero || []).length;

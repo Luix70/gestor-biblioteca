@@ -76,7 +76,7 @@ import path from 'node:path';
 
 const EXT_PAGINABLE = new Set(['.cbz', '.cbr', '.cb7', '.djvu', '.djv']);
 import { resolverObraPorIsbn } from './utils/obra-autoridad.js';
-import { reconstruirInventarioObra } from './utils/obras.js';
+import { reconstruirInventarioObra, MAX_TOMOS } from './utils/obras.js';
 import { ultimasLineas, infoLog, purgarLog } from './utils/registro-logs.js';
 import { CATEGORIAS_SCRIPTS, catalogoParaPanel, scriptPorId, construirArgv } from './utils/catalogo-scripts.js';
 import { listarFichas, crearFicha, actualizarFicha, borrarFicha, entidadExiste, COL_POR_AMBITO, conMia, obtenerFicha, contarFichasDe } from './utils/fichas-lectura.js';
@@ -100,6 +100,7 @@ import { serieCompletaDeColeccion } from './utils/serie-completa.js';
 import { condicionesNsfw, conCondiciones, cuantosOcultos, docOcultoPorNsfw } from './utils/filtro-nsfw.js';
 import { ocultosPorEntidad } from './utils/recuentos-ocultos.js';
 import { iniciarTrabajoLote, motivoOcupado, trabajoLoteEnCurso, estadoConHistorial } from './utils/trabajos-lote.js';
+import { motivoElementoProtegido } from './utils/completar-doc.js'; // qué de la carpeta no es un adjunto (M-16)
 
 // Proyección mínima de un documento para mostrarlo como "tomo" en la vista de obra.
 const PROY_VOL = { titulo: 1, volumen_titulo: 1, volumen_numero: 1, formatos: 1, isbn: 1, portada: 1, paginas: 1, tipo_recurso: 1, nsfw: 1, locked: 1, nfc: 1 };
@@ -1033,12 +1034,18 @@ export function rutasPanel() {
     r.get('/busqueda/reindexar/estado', (req, res) => res.json(estadoReindexado()));
 
     // ── Purga de obra multivolumen (simulación por defecto; ejecutar:true aplica) ──
+    //    Por `id` (lo seguro) o por `clave`; con una clave que casa con varias obras se niega y las lista. Ejecutarla
+    //    borra la obra y TODOS sus tomos: pide la contraseña de administrador (encargo 16 de BiblioLud, Q-15).
     r.post('/obras/purgar', async (req, res) => {
         try {
-            const { clave, ejecutar } = req.body || {};
-            if (!clave) return res.status(400).json({ ok: false, motivo: 'falta { clave: isbn_obra|título }' });
+            if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
+            const { clave, ejecutar, id } = req.body || {};
+            if (!clave && !id) return res.status(400).json({ ok: false, motivo: 'falta { id } o { clave: isbn_obra|título }' });
+            if (ejecutar === true && !(await verificarPasswordAdmin(req.body?.password))) {
+                return res.status(403).json({ ok: false, motivo: 'contraseña de administrador incorrecta' });
+            }
             const db = await conectarDB();
-            res.json(await purgarObra(db, String(clave), { ejecutar: ejecutar === true }));
+            res.json(await purgarObra(db, String(clave || ''), { ejecutar: ejecutar === true, id: id || null }));
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
 
@@ -1048,7 +1055,8 @@ export function rutasPanel() {
             const id = req.body?.id;
             if (!id || !ObjectId.isValid(id)) return res.status(400).json({ ok: false, motivo: 'falta { id } válido' });
             const db = await conectarDB();
-            res.json(await resolverObraPorIsbn(db, new ObjectId(id), { force: true }));
+            // `soloPropuesta: true` → no escribe: enseña el título y la descripción que pondría (Q-12).
+            res.json(await resolverObraPorIsbn(db, new ObjectId(id), { force: true, soloPropuesta: req.body?.soloPropuesta === true }));
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
 
@@ -1864,20 +1872,34 @@ export function rutasPanel() {
             const obra = await db.collection('obras').findOne({ _id: obraId });
             if (!obra) return res.status(404).json({ ok: false, motivo: 'obra no encontrada' });
             const numeros = (req.body && req.body.numeros) || {};
+            // Un número es un ENTERO de 1 al tope (OBRA_MAX_TOMOS): antes «3-4» se guardaba como 3 y lo demás se ignoraba
+            // sin decirlo, y un número enorme agotaba la memoria del inventario (Q-11). Lo que no vale va a `ignorados`.
+            const tope = MAX_TOMOS();
+            const ignorados = [];
+            const ahora = new Date();
             for (const [docId, val] of Object.entries(numeros)) {
-                if (!ObjectId.isValid(docId)) continue;
+                if (!ObjectId.isValid(docId)) { ignorados.push({ _id: docId, valor: val, motivo: 'id inválido' }); continue; }
                 const filtro = { _id: new ObjectId(docId), obra: obraId }; // solo miembros de ESTA obra
+                // `fecha_actualizacion`: sin ella, la campaña de sidecars no rehacía registro.json con el número nuevo.
                 if (val === '' || val == null) {
-                    await db.collection('biblioteca').updateOne(filtro, { $unset: { volumen_numero: '' } });
-                } else {
-                    const n = parseInt(val, 10);
-                    if (Number.isFinite(n) && n >= 1) await db.collection('biblioteca').updateOne(filtro, { $set: { volumen_numero: n } });
+                    await db.collection('biblioteca').updateOne(filtro, { $unset: { volumen_numero: '' }, $set: { fecha_actualizacion: ahora } });
+                    continue;
                 }
+                const txt = String(val).trim();
+                const n = /^\d+$/.test(txt) ? parseInt(txt, 10) : NaN;
+                if (!(n >= 1 && n <= tope)) { ignorados.push({ _id: docId, valor: val, motivo: `no es un número de tomo entre 1 y ${tope}` }); continue; }
+                const r2 = await db.collection('biblioteca').updateOne(filtro, { $set: { volumen_numero: n, fecha_actualizacion: ahora } });
+                if (!r2.matchedCount) ignorados.push({ _id: docId, valor: val, motivo: 'no es un tomo de esta obra' });
             }
             const totRaw = req.body && req.body.total;
-            const total = (totRaw != null && totRaw !== '') ? parseInt(totRaw, 10) : null;
-            const inv = await reconstruirInventarioObra(db, obraId, { total: Number.isFinite(total) ? total : null });
-            res.json({ ok: true, ...inv });
+            let total = null;
+            if (totRaw != null && totRaw !== '') {
+                const t = /^\d+$/.test(String(totRaw).trim()) ? parseInt(String(totRaw).trim(), 10) : NaN;
+                if (t >= 1 && t <= tope) total = t;
+                else ignorados.push({ total: totRaw, motivo: `el total tiene que ser un número entre 1 y ${tope}` });
+            }
+            const inv = await reconstruirInventarioObra(db, obraId, { total });
+            res.json({ ok: true, ...inv, ...(ignorados.length ? { ignorados } : {}) });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
 
@@ -2125,18 +2147,25 @@ export function rutasPanel() {
             if (!col) return res.status(404).json({ ok: false, motivo: 'colección no encontrada' });
             const numeros = (req.body && req.body.numeros) || {};
             const auto = (req.body && req.body.auto) || {};
+            // El número de una colección puede no ser un entero («12 bis», «III»), pero tiene un largo razonable; y cada
+            // miembro apunta `fecha_actualizacion` para que su registro.json se rehaga con el número nuevo (Q-11).
+            const ignorados = [];
+            const ahora = new Date();
             for (const [docId, val] of Object.entries(numeros)) {
-                if (!ObjectId.isValid(docId)) continue;
+                if (!ObjectId.isValid(docId)) { ignorados.push({ _id: docId, valor: val, motivo: 'id inválido' }); continue; }
                 const filtro = { _id: new ObjectId(docId), coleccion: colId }; // solo miembros de ESTA colección
                 if (val === '' || val == null) {
-                    await db.collection('biblioteca').updateOne(filtro, { $unset: { coleccion_numero: '', coleccion_numero_auto: '' } });
-                } else {
-                    await db.collection('biblioteca').updateOne(filtro, { $set: { coleccion_numero: String(val).trim(), coleccion_numero_auto: !!auto[docId] } });
+                    await db.collection('biblioteca').updateOne(filtro, { $unset: { coleccion_numero: '', coleccion_numero_auto: '' }, $set: { fecha_actualizacion: ahora } });
+                    continue;
                 }
+                const txt = String(val).trim();
+                if (!txt || txt.length > 20) { ignorados.push({ _id: docId, valor: val, motivo: 'número vacío o de más de 20 caracteres' }); continue; }
+                const r2 = await db.collection('biblioteca').updateOne(filtro, { $set: { coleccion_numero: txt, coleccion_numero_auto: !!auto[docId], fecha_actualizacion: ahora } });
+                if (!r2.matchedCount) ignorados.push({ _id: docId, valor: val, motivo: 'no es un miembro de esta colección' });
             }
             const n = await db.collection('biblioteca').countDocuments({ coleccion: colId });
-            await db.collection('colecciones').updateOne({ _id: colId }, { $set: { numeros_presentes: n } });
-            res.json({ ok: true, miembros: n });
+            await db.collection('colecciones').updateOne({ _id: colId }, { $set: { numeros_presentes: n, fecha_actualizacion: ahora } });
+            res.json({ ok: true, miembros: n, ...(ignorados.length ? { ignorados } : {}) });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
 
@@ -2470,8 +2499,16 @@ export function rutasPanel() {
             const nombre = String(req.body?.nombre || '');
             if (!segmentoSimple(nombre)) return res.status(400).json({ ok: false, motivo: 'adjunto no válido' });
             const db = await conectarDB();
-            const doc = await db.collection('biblioteca').findOne({ _id: new ObjectId(req.params.id) }, { projection: { ruta_base: 1, adjuntos: 1, titulo: 1 } });
+            const doc = await db.collection('biblioteca').findOne({ _id: new ObjectId(req.params.id) }, {
+                projection: { ruta_base: 1, adjuntos: 1, titulo: 1, nombre_archivo: 1, versiones: 1, audios: 1, textos: 1, imagenes: 1, portada: 1 },
+            });
             if (!doc) return res.status(404).json({ ok: false, motivo: 'documento no encontrado' });
+            // Solo se quita lo que la ficha tiene APUNTADO como adjunto (M-16): antes valía cualquier entrada del primer
+            // nivel de la carpeta (registro.json, el PDF principal, Capítulos/…). Y aunque conste, no lo que la ficha usa
+            // (una carpeta Audio/ apuntada como adjunto lleva las pistas del reproductor).
+            if (!(doc.adjuntos || []).some((a) => a?.nombre === nombre)) return res.status(404).json({ ok: false, motivo: 'adjunto no encontrado' });
+            const protegido = motivoElementoProtegido(doc, nombre);
+            if (protegido) return res.status(409).json({ ok: false, motivo: `no se quita «${nombre}»: ${protegido}` });
             const carpeta = carpetaDeDoc(doc);
             const abs = path.resolve(path.join(carpeta, nombre));
             if (abs !== path.resolve(carpeta) && !abs.startsWith(path.resolve(carpeta) + path.sep))
@@ -3755,7 +3792,7 @@ export function rutasPanel() {
     r.post('/autores/:id/quitar', async (req, res) => {
         try {
             if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
-            res.json(await quitarAutorDeDocs(await conectarDB(), req.params.id, req.body?.ids || null));
+            res.json(await quitarAutorDeDocs(await conectarDB(), req.params.id, req.body?.ids || null, { todos: req.body?.todos === true }));
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     // Cambiar el ROL de esta persona (:id) en los documentos indicados (body.ids; null = todos): p. ej. de
@@ -3763,7 +3800,7 @@ export function rutasPanel() {
     r.post('/autores/:id/rol', async (req, res) => {
         try {
             if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
-            res.json(await cambiarRolEnDocs(await conectarDB(), req.params.id, String(req.body?.rol || ''), req.body?.ids || null));
+            res.json(await cambiarRolEnDocs(await conectarDB(), req.params.id, String(req.body?.rol || ''), req.body?.ids || null, { todos: req.body?.todos === true }));
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     // Reasignar los documentos indicados de ESTE autor (:id) a OTRO (body.destino) — «enviar los
@@ -3791,7 +3828,8 @@ export function rutasPanel() {
     r.post('/autores/:id/enriquecer-web', async (req, res) => {
         try {
             if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
-            res.json(await enriquecerAutor(await conectarDB(), req.params.id, { sobrescribir: !!(req.body || {}).sobrescribir }));
+            // `soloPropuesta: true` → no escribe nada: devuelve lo que aplicaría y con quién casó cada fuente (Q-5).
+            res.json(await enriquecerAutor(await conectarDB(), req.params.id, { sobrescribir: !!(req.body || {}).sobrescribir, soloPropuesta: (req.body || {}).soloPropuesta === true }));
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
 
@@ -3838,7 +3876,7 @@ export function rutasPanel() {
     r.post('/editoriales/:id/quitar', async (req, res) => {
         try {
             if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
-            res.json(await quitarEditorialDeDocs(await conectarDB(), req.params.id, req.body?.ids || null));
+            res.json(await quitarEditorialDeDocs(await conectarDB(), req.params.id, req.body?.ids || null, { todos: req.body?.todos === true }));
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     // Reasignar los documentos indicados de ESTA editorial (:id) a OTRA (body.destino) — «enviar los
@@ -3863,14 +3901,14 @@ export function rutasPanel() {
     r.post('/editoriales/reclasificar', async (req, res) => {
         try {
             if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
-            res.json(lanzarReclasificacion(await conectarDB(), req.body?.ids || [], { usarIA: !!req.body?.usarIA }));
+            res.json(lanzarReclasificacion(await conectarDB(), req.body?.ids || [], { usarIA: !!req.body?.usarIA, usuario: req.usuario?.usuario || null }));
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     r.get('/editoriales/reclasificar/estado', (req, res) => res.json({ ok: true, ...estadoReclasificacion() }));
     r.post('/editoriales/reclasificar/aplicar', async (req, res) => {
         try {
             if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
-            res.json(await aplicarUltimaReclasificacion(await conectarDB()));
+            res.json(await aplicarUltimaReclasificacion(await conectarDB(), { id: req.body?.id || null }));
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     r.post('/editoriales/:id/editar', async (req, res) => {

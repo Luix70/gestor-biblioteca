@@ -15,7 +15,8 @@ import { ObjectId } from 'mongodb';
 import { DIR_CDU } from '../mantenimiento/util-mantenimiento.js';
 import { decodificarImagen } from './imagen-base64.js';
 import { ROLES_VALIDOS } from './contribuciones.js';
-import { indexarDoc } from './indice-busqueda.js';
+import { indexarDoc, reindexarDocs } from './indice-busqueda.js';
+import { archivarEntidad } from './retirar-grupo.js';
 import { clavesDeAutor } from './resolver-persona.js';
 import { recuentosListos, recontarSinFallar, asegurarIndicesRecuentos, COLACION_LISTAS } from './recuentos-entidades.js';
 import { conCondiciones } from './filtro-nsfw.js';
@@ -200,6 +201,27 @@ export function autorTieneInversion(a) {
 }
 
 /**
+ * Un autor se ha quedado SIN LIBROS por una acción sobre sus libros (quitar, pasar a otro). Antes se borraba siempre,
+ * aunque tuviera foto o biografía (Q-4). Ahora: si tiene inversión (autorTieneInversion) se CONSERVA, como en
+ * /autores/eliminar; si no, se retira con copia en `autores_retirados` (Q-16). Se vuelve a mirar justo antes por si
+ * entró un libro. Devuelve `{ autorBorrado, autorConservado }` (este último solo si se conservó por tener datos).
+ */
+async function retirarAutorSinLibros(db, aid, { origen, motivo, libros = [] } = {}) {
+    const bib = db.collection('biblioteca');
+    if (await bib.countDocuments({ $or: [{ autores: aid }, { 'contribuciones.persona': aid }] }, { limit: 1 })) {
+        return { autorBorrado: false };
+    }
+    const autor = await db.collection('autores').findOne({ _id: aid });
+    if (!autor) return { autorBorrado: false };
+    if (autorTieneInversion(autor)) return { autorBorrado: false, autorConservado: true };
+    if (!(await archivarEntidad(db, 'autor', autor, { origen, motivo, extra: libros.length ? { libros } : {} }))) {
+        return { autorBorrado: false };
+    }
+    await db.collection('autores').deleteOne({ _id: aid });
+    return { autorBorrado: true };
+}
+
+/**
  * Borra los autores indicados que estén HUÉRFANOS (no figuran en ningún documento), SALVO los que tengan
  * inversión (bio/foto/fechas → autorTieneInversion), que se conservan. Devuelve el desglose por categoría.
  */
@@ -211,8 +233,11 @@ export async function eliminarAutoresVacios(db, ids = []) {
         const usadoAutor = await db.collection('biblioteca').countDocuments({ autores: _id }, { limit: 1 });
         const usadoContrib = usadoAutor ? 1 : await db.collection('biblioteca').countDocuments({ 'contribuciones.persona': _id }, { limit: 1 });
         if (usadoAutor || usadoContrib) { conObras++; continue; }             // tiene libros → se conserva
-        const autor = await db.collection('autores').findOne({ _id }, { projection: { biografia: 1, foto: 1, fotos: 1, nacimiento: 1, fallecimiento: 1 } });
+        const autor = await db.collection('autores').findOne({ _id });
+        if (!autor) continue;
         if (autorTieneInversion(autor)) { conInversion++; continue; }          // sin libros pero con datos → se conserva
+        // Copia en autores_retirados antes de borrar (Q-16); si no se pudo copiar, se queda.
+        if (!(await archivarEntidad(db, 'autor', autor, { origen: 'panel-eliminar-vacios', motivo: 'sin libros' }))) continue;
         await db.collection('autores').deleteOne({ _id });
         borrados++;
     }
@@ -352,26 +377,38 @@ export async function editarAutor(db, id, cambios = {}) {
 
     const set = { fecha_actualizacion: new Date() };
     const unset = {};
+    const avisos = [];
 
     if ('nombre' in cambios) {
         const n = String(cambios.nombre || '').trim();
-        // El nombre principal no se borra: si viene vacío, se ignora. Las claves (`clave` y, con coma, `clave_natural`)
-        // siguen al nombre; la natural sobra si deja de estar escrito «Apellido, Nombre».
-        if (n) {
+        // El nombre principal no se borra: si viene vacío, se ignora — y se DICE (Q-18: contestaba que sí sin más).
+        // Las claves (`clave` y, con coma, `clave_natural`) siguen al nombre; la natural sobra si deja de estar
+        // escrito «Apellido, Nombre».
+        if (!n) avisos.push('El nombre no puede quedar vacío: se conserva el que tenía.');
+        else {
             Object.assign(set, clavesDeAutor(n));
             set.nombre = n;
             if (!set.clave_natural) unset.clave_natural = '';
+            // Otro autor con ese mismo nombre: se acepta (pueden ser dos personas), pero se avisa (Q-18) — para
+            // juntarlos está «Fusionar».
+            if (n !== autor.nombre) {
+                const otro = await db.collection('autores').findOne({ nombre: n, _id: { $ne: _id } }, { projection: { _id: 1 }, collation: { locale: 'es', strength: 1 } });
+                if (otro) avisos.push(`Ya hay otro autor llamado «${n}» (${otro._id}): quedan dos con el mismo nombre. Si son la misma persona, fusiónalos.`);
+            }
         }
     }
     if ('biografia' in cambios) {
         const b = String(cambios.biografia || '').trim();
         if (b) set.biografia = b; else unset.biografia = '';
     }
+    // Años: vacío = sin dato (se borra); un año con letras se IGNORA y se avisa, como en las editoriales (Q-17: antes
+    // borraba el que hubiera). Se admiten años negativos (antes de Cristo).
     for (const campo of ['nacimiento', 'fallecimiento']) {
-        if (campo in cambios) {
-            const v = parseInt(cambios[campo], 10);
-            if (Number.isFinite(v)) set[campo] = v; else unset[campo] = '';
-        }
+        if (!(campo in cambios)) continue;
+        const bruto = String(cambios[campo] ?? '').trim();
+        if (!bruto) { unset[campo] = ''; continue; }
+        if (/^-?\d{1,4}$/.test(bruto) && Math.abs(parseInt(bruto, 10)) <= 2100) set[campo] = parseInt(bruto, 10);
+        else avisos.push(`${campo === 'nacimiento' ? 'Año de nacimiento' : 'Año de fallecimiento'} inválido («${bruto}»): se conserva el que tenía.`);
     }
     if ('nombres_alternativos' in cambios) {
         const nombrePrincipal = (set.nombre || autor.nombre || '').trim();
@@ -386,7 +423,13 @@ export async function editarAutor(db, id, cambios = {}) {
     const upd = { $set: set };
     if (Object.keys(unset).length) upd.$unset = unset;
     await db.collection('autores').updateOne({ _id }, upd);
-    return { ok: true };
+    // Nombre cambiado: el índice de búsqueda guarda el NOMBRE en cada libro; sin reindexar se le seguía encontrando por
+    // el viejo y no por el nuevo (Q-10).
+    if (set.nombre && set.nombre !== autor.nombre) {
+        const suyos = await db.collection('biblioteca').find({ autores: _id }, { projection: { _id: 1 } }).toArray();
+        await reindexarDocs(db, suyos.map((d) => d._id));
+    }
+    return { ok: true, ...(avisos.length ? { avisos } : {}) };
 }
 
 /**
@@ -489,11 +532,16 @@ export async function fusionarAutores(db, destinoId, ids = []) {
     await colFus.updateMany({ 'ficha.contribuciones.persona': { $in: absorbidosIds } },
         { $set: { 'ficha.contribuciones.$[c].persona': destino._id } }, { arrayFilters: [{ 'c.persona': { $in: absorbidosIds } }] }).catch(() => {});
 
-    // Borrar las A (ya sin referencias en autores[] ni en contribuciones[]).
-    await colAutores.deleteMany({ _id: { $in: absorbidosIds } });
+    // Retirar las A (ya sin referencias en autores[] ni en contribuciones[]): copia en autores_retirados con
+    // `fundida_en`, y solo entonces se borran (Q-16). La que no se pudo copiar se queda (sin libros).
+    const retirables = [];
+    for (const a of absorbidos) {
+        if (await archivarEntidad(db, 'autor', a, { origen: 'fusionar-autores', motivo: `fundido en «${destino.nombre}»`, extra: { fundida_en: destino._id } })) retirables.push(a._id);
+    }
+    if (retirables.length) await colAutores.deleteMany({ _id: { $in: retirables } });
 
     // Refrescar el índice de búsqueda de los docs tocados (cambió el autor/colaborador asociado). Best-effort.
-    for (const id of tocados) await indexarDoc(db, oid(id)).catch(() => {});
+    await reindexarDocs(db, [...tocados]);
     // Recuento de libros guardado (utils/recuentos-entidades.js): al momento, para que la lista lo refleje ya.
     await recontarSinFallar(db, { personas: [destino._id] });
 
@@ -507,31 +555,49 @@ export async function fusionarAutores(db, destinoId, ids = []) {
     };
 }
 
+// Lista de documentos obligatoria (Q-4): sin ella, o vacía, «quitar» y «rol» actuaban sobre TODOS los libros del
+// autor, así que un cliente que se equivocara dejaba a un autor sin un solo libro. «Todos» es ahora un campo propio.
+function filtroDeIds(ids, todos) {
+    const lista = (Array.isArray(ids) ? ids : []).map(oid).filter(Boolean);
+    if (lista.length) return { ok: true, filtro: { _id: { $in: lista } } };
+    if (todos === true) return { ok: true, filtro: null };
+    return { ok: false, motivo: 'faltan los libros: indica `ids` o, para todos los suyos, `todos: true`' };
+}
+
 /**
- * QUITA un autor de documentos: lo saca del array `autores[]` y de `contribuciones[]` (si era colaborador)
- * de los documentos indicados (`ids`), o de TODOS los suyos si no se pasan. Un documento puede quedar SIN
- * autor (válido: revistas, anónimos…). Si el autor deja de estar en NINGÚN documento, se BORRA (nunca se
- * borra un autor con obras). Devuelve { quitados, restantes, autorBorrado }.
+ * QUITA un autor de documentos: lo saca del array `autores[]` y de `contribuciones[]` (si era colaborador) de los
+ * documentos `ids` (o de TODOS los suyos con `todos:true`; sin ninguno de los dos, se niega). Un documento puede
+ * quedar SIN autor (válido: revistas, anónimos…); cada uno guarda en `deshacer[]` sus autores y colaboraciones de
+ * antes. Si el autor deja de estar en NINGÚN documento se retira con copia, salvo que tenga foto, biografía o fechas
+ * (entonces se conserva: `autorConservado`). Devuelve { quitados, restantes, autorBorrado }.
  */
-export async function quitarAutorDeDocs(db, autorId, ids = null) {
+export async function quitarAutorDeDocs(db, autorId, ids = null, { todos = false } = {}) {
     const aid = oid(autorId);
     if (!aid) return { ok: false, motivo: 'id de autor inválido' };
+    const f = filtroDeIds(ids, todos);
+    if (!f.ok) return f;
     const bib = db.collection('biblioteca');
     const refDelAutor = { $or: [{ autores: aid }, { 'contribuciones.persona': aid }] };
-    const match = (Array.isArray(ids) && ids.length)
-        ? { $and: [{ _id: { $in: ids.map(oid).filter(Boolean) } }, refDelAutor] }
-        : refDelAutor;
-    const r = await bib.updateMany(match, {
-        $pull: { autores: aid, contribuciones: { persona: aid } },
-        $set: { fecha_actualizacion: new Date() },
-    });
-    // ¿Sigue referenciado por algún documento? Si no, se borra (nunca con obras).
+    const match = f.filtro ? { $and: [f.filtro, refDelAutor] } : refDelAutor;
+    // Uno a uno: cada libro anota lo que tenía (el autor quitado no constaba en ningún sitio).
+    const docs = await bib.find(match, { projection: { autores: 1, contribuciones: 1 } }).toArray();
+    let quitados = 0;
+    for (const d of docs) {
+        const r = await bib.updateOne({ _id: d._id }, {
+            $pull: { autores: aid, contribuciones: { persona: aid } },
+            $set: { fecha_actualizacion: new Date() },
+            $push: { deshacer: { fecha: new Date(), origen: 'quitar-autor', antes: { autores: d.autores ?? [], contribuciones: d.contribuciones ?? [] } } },
+        });
+        quitados += r.modifiedCount;
+    }
     const restantes = await bib.countDocuments(refDelAutor);
-    let autorBorrado = false;
-    if (restantes === 0) { await db.collection('autores').deleteOne({ _id: aid }); autorBorrado = true; }
+    const ret = restantes === 0
+        ? await retirarAutorSinLibros(db, aid, { origen: 'quitar-autor', motivo: 'quitado de sus libros', libros: docs.map((d) => d._id) })
+        : { autorBorrado: false };
+    await reindexarDocs(db, docs.map((d) => d._id));   // el índice guarda el nombre de cada autor (Q-10)
     // Recuento de libros guardado (utils/recuentos-entidades.js): al momento, para que la lista lo refleje ya.
     await recontarSinFallar(db, { personas: [autorId] });
-    return { ok: true, quitados: r.modifiedCount, restantes, autorBorrado };
+    return { ok: true, quitados, restantes, ...ret };
 }
 
 /**
@@ -543,21 +609,23 @@ export async function quitarAutorDeDocs(db, autorId, ids = null) {
  * Solo se tocan los documentos donde la persona interviene HOY (como autor o en cualquier rol). No duplica
  * (autores[] con $addToSet; contribuciones se reconstruye sin la persona y se le añade la entrada nueva).
  * @param rolDestino  uno de ROLES_VALIDOS.
- * @param ids         documentos concretos; null/[] = TODOS los del autor (como quitarAutorDeDocs).
+ * @param ids         documentos concretos; para TODOS los del autor, `opciones.todos = true` (sin ninguno, se niega).
  */
-export async function cambiarRolEnDocs(db, personaId, rolDestino, ids = null) {
+export async function cambiarRolEnDocs(db, personaId, rolDestino, ids = null, { todos = false } = {}) {
     const pid = oid(personaId);
     if (!pid) return { ok: false, motivo: 'id de persona inválido' };
     if (!ROLES_VALIDOS.includes(rolDestino)) return { ok: false, motivo: `rol no válido: ${rolDestino}` };
+    const f = filtroDeIds(ids, todos);   // sin lista ni `todos:true`, se niega (Q-4)
+    if (!f.ok) return f;
     const bib = db.collection('biblioteca');
     const refPersona = { $or: [{ autores: pid }, { 'contribuciones.persona': pid }] };
-    const filtroIds = (Array.isArray(ids) && ids.length) ? { _id: { $in: ids.map(oid).filter(Boolean) } } : null;
-    const match = filtroIds ? { $and: [filtroIds, refPersona] } : refPersona;
+    const match = f.filtro ? { $and: [f.filtro, refPersona] } : refPersona;
 
     // Se procesa documento a documento porque contribuciones[] hay que RECONSTRUIRLA (quitar la persona de
     // cualquier rol y volver a añadirla en el nuevo) — no se puede con un solo updateMany atómico.
     const docs = await bib.find(match, { projection: { autores: 1, contribuciones: 1 } }).toArray();
     let cambiados = 0;
+    const tocadosRol = [];
     for (const d of docs) {
         const enAutores = (d.autores || []).some((a) => String(a) === String(pid));
         // contribuciones SIN esta persona (se re-crea su entrada abajo con el rol destino).
@@ -577,7 +645,9 @@ export async function cambiarRolEnDocs(db, personaId, rolDestino, ids = null) {
         }
         await bib.updateOne({ _id: d._id }, upd);
         cambiados++;
+        tocadosRol.push(d._id);
     }
+    await reindexarDocs(db, tocadosRol);   // pasar de autor a colaborador cambia los nombres indexados (Q-10)
     // Recuento de libros guardado (utils/recuentos-entidades.js): al momento, para que la lista lo refleje ya.
     await recontarSinFallar(db, { personas: [personaId] });
     return { ok: true, cambiados, total: docs.length, rol: rolDestino };
@@ -593,10 +663,14 @@ export async function reasignarDocsAAutor(db, docIds, viejoId, nuevoId) {
     const viejo = oid(viejoId), nuevo = oid(nuevoId);
     if (!viejo || !nuevo) return { ok: false, motivo: 'ids inválidos' };
     if (String(viejo) === String(nuevo)) return { ok: false, motivo: 'el autor de destino es el mismo' };
+    // El destino tiene que EXISTIR (Q-3): con un id que ya no está, los libros quedaban apuntando a nadie. Las
+    // editoriales ya lo miraban (gestion-editoriales·reasignarDocsAEditorial).
+    if (!(await db.collection('autores').findOne({ _id: nuevo }, { projection: { _id: 1 } }))) return { ok: false, motivo: 'autor de destino no encontrado' };
     const bib = db.collection('biblioteca');
     const ids = (Array.isArray(docIds) ? docIds : []).map(oid).filter(Boolean);
     if (!ids.length) return { ok: false, motivo: 'no se indicaron documentos' };
     let n = 0;
+    const tocadosR = [];
     for (const did of ids) {
         const doc = await bib.findOne({ _id: did }, { projection: { autores: 1, contribuciones: 1 } });
         if (!doc) continue;
@@ -617,14 +691,17 @@ export async function reasignarDocsAAutor(db, docIds, viejoId, nuevoId) {
             }
             set.contribuciones = nuevas;
         }
-        if (Object.keys(set).length) { set.fecha_actualizacion = new Date(); await bib.updateOne({ _id: did }, { $set: set }); n++; }
+        if (Object.keys(set).length) { set.fecha_actualizacion = new Date(); await bib.updateOne({ _id: did }, { $set: set }); n++; tocadosR.push(did); }
     }
     const restantes = await bib.countDocuments({ $or: [{ autores: viejo }, { 'contribuciones.persona': viejo }] });
-    let autorBorrado = false;
-    if (restantes === 0) { await db.collection('autores').deleteOne({ _id: viejo }); autorBorrado = true; }
+    // Sin libros: se retira con copia (fundido en el nuevo), salvo que tenga datos propios (foto, bio, fechas): Q-4/Q-16.
+    const ret = restantes === 0
+        ? await retirarAutorSinLibros(db, viejo, { origen: 'pasar-libros-a-otro-autor', motivo: `sus libros pasaron a ${nuevo}`, libros: tocadosR })
+        : { autorBorrado: false };
+    await reindexarDocs(db, tocadosR);   // el índice guarda el nombre del autor de cada libro (Q-10)
     // Recuento de libros guardado (utils/recuentos-entidades.js): al momento, para que la lista lo refleje ya.
     await recontarSinFallar(db, { personas: [viejoId, nuevoId] });
-    return { ok: true, reasignados: n, restantes, autorBorrado };
+    return { ok: true, reasignados: n, restantes, ...ret };
 }
 
 // decodificarImagen se movió a utils/imagen-base64.js (la comparten la foto de autor y el logo de editorial).

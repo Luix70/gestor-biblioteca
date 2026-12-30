@@ -90,6 +90,19 @@ export async function nombreEsTituloDeMiembro(db, coleccionId, nombre) {
  *          editorialId?:import('mongodb').ObjectId|null, cdu?:string|null, descripcion?:string|null,
  *          naturaleza?:string|null, nombreVerificado?:boolean}} datos
  */
+// Índices de `nombres_alt` / `issns_alt` (los consulta resolverCabecera en cada ingesta que no casa por nombre/ISSN):
+// se aseguran una vez por proceso, para no depender de que se haya vuelto a correr scripts/setup-mongo.js.
+let indicesAltListos = null;
+function asegurarIndicesAlt(col) {
+    if (!indicesAltListos) {
+        indicesAltListos = Promise.resolve().then(() => Promise.all([
+            col.createIndex({ nombres_alt: 1 }, { sparse: true, name: 'idx_nombres_alt', collation: { locale: 'es', strength: 1 } }),
+            col.createIndex({ issns_alt: 1 }, { sparse: true, name: 'idx_issns_alt' }),
+        ])).catch(() => { /* sin índice la consulta funciona igual, solo más lenta */ });
+    }
+    return indicesAltListos;
+}
+
 export async function resolverCabecera(db, { nombre, issn = null, tipo = null, editorialId = null, cdu = null, descripcion = null, naturaleza = null,
     nombreVerificado = false }) {
     const col = db.collection('colecciones');
@@ -102,11 +115,16 @@ export async function resolverCabecera(db, { nombre, issn = null, tipo = null, e
 
     const claveCan = claveCanonica(n);
 
+    await asegurarIndicesAlt(col);
     let existente = issn ? await col.findOne({ issn }) : null;
+    // El ISSN o el nombre de una colección que se FUSIONÓ en otra (gestion-grupos·fusionarColecciones los deja en
+    // `issns_alt` / `nombres_alt` del destino): el número que llega con ellos va al destino, no recrea la absorbida.
+    if (!existente && issn) existente = await col.findOne({ issns_alt: issn });
     // Nombre case- Y acento-insensitive (collation strength:1): reutiliza la colección existente y
     // evita crear duplicados por mayúsculas/minúsculas o acentos («Filosofia»/«Filosofía»,
     // «direction Italie»/«Direction Italie»). El índice único de nombre es sensible (no basta solo).
     if (!existente && n) existente = await col.findOne({ nombre: n }, { collation: { locale: 'es', strength: 1 } });
+    if (!existente && n) existente = await col.findOne({ nombres_alt: n }, { collation: { locale: 'es', strength: 1 } });
     // VARIANTE DE GRAFÍA (mismo grupo, distinto orden/puntuación/conectores): solo como último recurso,
     // solo si el entrante NO trae ISSN (un ISSN es autoridad: no se funde por parecido de nombre) y solo
     // contra colecciones que YA tengan la clave canónica guardada (el script de consolidación la rellena

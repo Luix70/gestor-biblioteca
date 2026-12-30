@@ -78,7 +78,7 @@ async function persistir(db, coleccion, _id, set, unset, avisos) {
  * Se sella `fecha_actualizacion` (así la campaña `sidecars` rehace registro.json/MARC) y se reindexa cada ficha.
  * @returns {Promise<number>} fichas actualizadas
  */
-async function refrescarNombreEnMiembros(db, { ref, campo, id, anterior, nuevo }) {
+export async function refrescarNombreEnMiembros(db, { ref, campo, id, anterior, nuevo }) {
     const claves = new Set([claveTituloObra(anterior), claveTituloObra(nuevo)].filter(Boolean));
     if (!nuevo || !claves.size) return 0;
     const bib = db.collection('biblioteca');
@@ -102,7 +102,17 @@ export async function editarColeccion(db, id, campos = {}) {
     const _id = oid(id);
     if (!_id) return { ok: false, motivo: 'id inválido' };
     const set = {}, unset = {}, avisos = [];
-    if ('nombre' in campos && String(campos.nombre).trim()) set.nombre = String(campos.nombre).trim(); // requerido: nunca se borra
+    // El nombre es obligatorio: vacío se ignora — y se DICE (Q-18). Otro grupo con el mismo nombre en otra grafía
+    // (mayúsculas, tildes) se acepta, pero se avisa: el índice único solo para el nombre exacto.
+    if ('nombre' in campos) {
+        const n = String(campos.nombre ?? '').trim();
+        if (!n) avisos.push('El nombre no puede quedar vacío: se conserva el que tenía.');
+        else {
+            set.nombre = n;
+            const otra = await db.collection('colecciones').findOne({ nombre: n, _id: { $ne: _id } }, { projection: { nombre: 1 }, collation: { locale: 'es', strength: 1 } });
+            if (otra && otra.nombre !== n) avisos.push(`Ya hay otra colección llamada «${otra.nombre}» (${otra._id}): quedan dos casi iguales. Si son la misma, fusiónalas.`);
+        }
+    }
     if ('issn' in campos) {
         const v = String(campos.issn || '').trim();
         if (!v) unset.issn = '';
@@ -203,7 +213,16 @@ export async function editarObra(db, id, campos = {}) {
     const _id = oid(id);
     if (!_id) return { ok: false, motivo: 'id inválido' };
     const set = {}, unset = {}, avisos = [];
-    if ('titulo' in campos && String(campos.titulo).trim()) set.titulo = String(campos.titulo).trim(); // requerido
+    // El título es obligatorio: vacío se ignora y se dice; otra obra con el mismo título se acepta con aviso (Q-18).
+    if ('titulo' in campos) {
+        const t = String(campos.titulo ?? '').trim();
+        if (!t) avisos.push('El título no puede quedar vacío: se conserva el que tenía.');
+        else {
+            set.titulo = t;
+            const otra = await db.collection('obras').findOne({ titulo: t, _id: { $ne: _id } }, { projection: { titulo: 1 }, collation: { locale: 'es', strength: 1 } });
+            if (otra) avisos.push(`Ya hay otra obra titulada «${otra.titulo}» (${otra._id}): quedan dos iguales. Si son la misma, fusiónalas.`);
+        }
+    }
     if ('isbn_obra' in campos) {
         const v = String(campos.isbn_obra || '').trim();
         if (!v) unset.isbn_obra = '';
@@ -211,7 +230,13 @@ export async function editarObra(db, id, campos = {}) {
     }
     if ('total_volumenes' in campos) {
         if (campos.total_volumenes === '' || campos.total_volumenes == null) unset.total_volumenes = '';
-        else { const v = parseInt(campos.total_volumenes, 10); if (Number.isFinite(v) && v > 0) set.total_volumenes = v; else avisos.push('Total de tomos inválido (ignorado)'); }
+        else {
+            // Entero de 1 al tope (OBRA_MAX_TOMOS, Q-11): el inventario crea una casilla por número.
+            const txt = String(campos.total_volumenes).trim();
+            const v = /^\d+$/.test(txt) ? parseInt(txt, 10) : NaN;
+            const tope = Math.max(1, parseInt(process.env.OBRA_MAX_TOMOS, 10) || 1000);
+            if (v >= 1 && v <= tope) set.total_volumenes = v; else avisos.push(`Total de tomos inválido (ignorado): tiene que ser un número entre 1 y ${tope}`);
+        }
     }
     await aplicarComunes(db, campos, set, unset, avisos);
     const antes = set.titulo ? await db.collection('obras').findOne({ _id }, { projection: { titulo: 1 } }) : null;

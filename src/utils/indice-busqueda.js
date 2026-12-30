@@ -131,6 +131,23 @@ export async function indexarDoc(dbMongo, id) {
     }
 }
 
+/**
+ * Reindexa VARIOS documentos (tras renombrar o fundir un autor/editorial, o quitarlos de unos libros: el índice guarda
+ * sus NOMBRES, no sus ids — encargo 16 de BiblioLud, Q-10). Los primeros `enPrimerPlano` se hacen antes de volver;
+ * el resto, en segundo plano (una editorial con miles de libros no debe colgar la petición). Nunca lanza.
+ * @returns {Promise<{hechos:number, enSegundoPlano:number}>}
+ */
+export async function reindexarDocs(dbMongo, ids = [], { enPrimerPlano = 500 } = {}) {
+    const lista = [...new Set((ids || []).filter(Boolean).map(String))];
+    const ya = lista.slice(0, enPrimerPlano), luego = lista.slice(enPrimerPlano);
+    for (const id of ya) await indexarDoc(dbMongo, id);
+    if (luego.length) {
+        (async () => { for (const id of luego) await indexarDoc(dbMongo, id); })()
+            .catch((e) => console.warn(`[Índice] reindexado en segundo plano cortado: ${e.message}`));
+    }
+    return { hechos: ya.length, enSegundoPlano: luego.length };
+}
+
 /** Quita un documento del índice por su _id. Best-effort. */
 export async function desindexarDoc(id) {
     if (!(await asegurar())) return false;

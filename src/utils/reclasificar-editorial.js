@@ -39,6 +39,12 @@ import { resolverEditorial as resolverEditorialComun } from './resolver-editoria
 // casas editoriales): si un libro tiene una de estas y no hallamos una real, se propone quitarla. Lista
 // compartida — ver `utils/editoriales-falsas.js`.
 import { esEditorialFalsa, limpiarNombreEditorial } from './editoriales-falsas.js';
+import { randomBytes } from 'node:crypto';
+import { reindexarDocs } from './indice-busqueda.js';
+import { recontarSinFallar } from './recuentos-entidades.js';
+
+// Libros que se listan por cambio en el informe (Q-8: decía cuántos pasaban de una editorial a otra, no cuáles).
+const LIBROS_POR_CAMBIO = 500;
 
 const oid = (id) => (ObjectId.isValid(id) ? new ObjectId(id) : null);
 
@@ -210,15 +216,18 @@ export async function calcularReclasificacion(db, docIds, { usarIA = false, alPa
             } else {
                 const de = actualNombre || '(sin editorial)';
                 const clave = de + ' → ' + hallada;
-                if (!transiciones.has(clave)) transiciones.set(clave, { de, a: hallada, n: 0, fuentes: new Set() });
+                if (!transiciones.has(clave)) transiciones.set(clave, { de, a: hallada, n: 0, fuentes: new Set(), libros: [] });
                 const t = transiciones.get(clave);
                 t.n++; t.fuentes.add(fuente);
+                if (t.libros.length < LIBROS_POR_CAMBIO) t.libros.push({ _id: String(doc._id), titulo: doc.titulo || '', fuente });
                 plan.push({ _id: doc._id, accion: 'set', nombreDestino: hallada });
             }
         } else if (actualNombre && esEditorialFalsa(actualNombre)) {
             // Editorial FALSA sin reemplazo → quitarla (el libro queda sin editorial, editable/reclasificable luego).
-            if (!eliminados.has(actualNombre)) eliminados.set(actualNombre, { de: actualNombre, n: 0 });
-            eliminados.get(actualNombre).n++;
+            if (!eliminados.has(actualNombre)) eliminados.set(actualNombre, { de: actualNombre, n: 0, libros: [] });
+            const el = eliminados.get(actualNombre);
+            el.n++;
+            if (el.libros.length < LIBROS_POR_CAMBIO) el.libros.push({ _id: String(doc._id), titulo: doc.titulo || '' });
             plan.push({ _id: doc._id, accion: 'unset' });
         } else {
             // Nada hallado y la actual es real (o no hay): se DEJA como está (anti-pérdida) y se lista aparte.
@@ -234,7 +243,7 @@ export async function calcularReclasificacion(db, docIds, { usarIA = false, alPa
         cambios: plan.filter((p) => p.accion === 'set').length,
         eliminadosTotal: plan.filter((p) => p.accion === 'unset').length,
         sinCambio,
-        transiciones: [...transiciones.values()].map((t) => ({ de: t.de, a: t.a, n: t.n, fuentes: [...t.fuentes] })).sort((a, b) => b.n - a.n),
+        transiciones: [...transiciones.values()].map((t) => ({ de: t.de, a: t.a, n: t.n, fuentes: [...t.fuentes], libros: t.libros })).sort((a, b) => b.n - a.n),
         eliminados: [...eliminados.values()].sort((a, b) => b.n - a.n),
         noResueltos,
         usarIA: !!usarIA,
@@ -266,24 +275,35 @@ export async function aplicarReclasificacion(db, plan) {
     };
 
     let cambios = 0, eliminadosTotal = 0;
+    const tocados = [];
+    const editorialesTocadas = new Set();
     for (const p of plan) {
         const _id = oid(p._id);
         if (!_id) continue;
+        const antes = await bib.findOne({ _id }, { projection: { editorial: 1 } });
+        if (antes?.editorial) editorialesTocadas.add(String(antes.editorial));
         if (p.accion === 'unset') {
             await bib.updateOne({ _id }, { $unset: { editorial: '' }, $set: { fecha_actualizacion: new Date() } });
             eliminadosTotal++;
         } else {
             const edId = await resolverEditorial(p.nombreDestino);
             await bib.updateOne({ _id }, { $set: { editorial: edId, fecha_actualizacion: new Date() } });
+            if (edId) editorialesTocadas.add(String(edId));
             cambios++;
         }
+        tocados.push(_id);
     }
+    // El índice de búsqueda guarda el nombre de la editorial, y los recuentos de libros están guardados (Q-10).
+    await reindexarDocs(db, tocados);
+    await recontarSinFallar(db, { editoriales: [...editorialesTocadas] });
     return { ok: true, cambios, eliminadosTotal, creadas };
 }
 
 // ── Job en 2º plano (la cascada hace llamadas de red por libro → un proxy podría cortar una petición larga).
 //    El panel lanza el DRY-RUN, sondea el progreso y, con el informe a la vista, confirma para APLICAR. ─────
-let _job = { activo: false, fase: 'inactivo', hechos: 0, total: 0, informe: null, plan: null, error: null, iniciado: null };
+// Cada dry-run lleva un `id` (y quién lo lanzó): «aplicar» exige ese id, para no aplicar un informe que no es el que
+// el usuario está mirando (Q-8: aplicaba el último, lo pidiera quien lo pidiera).
+let _job = { activo: false, fase: 'inactivo', hechos: 0, total: 0, informe: null, plan: null, error: null, iniciado: null, id: null, lanzado_por: null };
 
 export function estadoReclasificacion() {
     // No se expone el `plan` (interno); sí el informe agregado y el progreso.
@@ -291,11 +311,12 @@ export function estadoReclasificacion() {
     return { ...resto, informe: informe ? (({ plan: _p, ...rest }) => rest)(informe) : null };
 }
 
-export function lanzarReclasificacion(db, docIds, { usarIA = false } = {}) {
+export function lanzarReclasificacion(db, docIds, { usarIA = false, usuario = null } = {}) {
     if (_job.activo) return { ok: false, motivo: 'ya hay una reclasificación en curso' };
     const ids = Array.isArray(docIds) ? docIds : [];
     if (!ids.length) return { ok: false, motivo: 'no se indicaron documentos' };
-    _job = { activo: true, fase: 'buscando', hechos: 0, total: ids.length, informe: null, plan: null, error: null, iniciado: new Date() };
+    const id = randomBytes(8).toString('hex');
+    _job = { activo: true, fase: 'buscando', hechos: 0, total: ids.length, informe: null, plan: null, error: null, iniciado: new Date(), id, lanzado_por: usuario || null };
     (async () => {
         try {
             const informe = await calcularReclasificacion(db, ids, { usarIA, alPaso: (h, t) => { _job.hechos = h; _job.total = t; } });
@@ -308,16 +329,18 @@ export function lanzarReclasificacion(db, docIds, { usarIA = false } = {}) {
             _job.activo = false;
         }
     })();
-    return { ok: true, lanzado: true };
+    return { ok: true, lanzado: true, id };
 }
 
 /**
  * APLICA el plan del ÚLTIMO dry-run (el que el usuario acaba de revisar). Síncrono (solo BD, rápido). Guarda:
  * exige que haya un dry-run 'listo'. Devuelve el resultado de la aplicación.
  */
-export async function aplicarUltimaReclasificacion(db) {
+export async function aplicarUltimaReclasificacion(db, { id = null } = {}) {
     if (_job.activo) return { ok: false, motivo: 'hay una reclasificación en curso' };
     if (_job.fase !== 'listo' || !Array.isArray(_job.plan)) return { ok: false, motivo: 'no hay una previsualización lista que aplicar' };
+    if (!id) return { ok: false, motivo: 'falta el `id` del informe que se quiere aplicar (el que devolvió el estado)' };
+    if (String(id) !== String(_job.id)) return { ok: false, motivo: 'ese informe ya no es el último: vuelve a previsualizar', id_actual: _job.id };
     const r = await aplicarReclasificacion(db, _job.plan);
     _job.fase = 'aplicado';
     _job.plan = null; // consumido: no re-aplicar

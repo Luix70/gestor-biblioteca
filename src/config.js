@@ -211,6 +211,7 @@ export const AJUSTES = {
     // --- Acciones por lotes de la ficha ---
     CAMBIAR_TIPO_MAX: 5000,                    // tope de fichas por llamada a «🔀 Cambiar tipo» (413 por encima)
     LOTE_ACCION_MAX: 5000,                     // tope de `ids` en cualquier POST /documentos|autores|editoriales/… (413 por encima)
+    OBRA_MAX_TOMOS: 1000,                      // nº de tomo / total de una obra admitido (más = error de dato; Q-11: mil millones agotaban la memoria)
     PORTADA_RANGO_MAX_PAGINAS: 30,             // «Portada sospechosa» por rango: como mucho tantas páginas rasterizadas
 };
 

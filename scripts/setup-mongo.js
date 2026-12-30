@@ -64,6 +64,10 @@ const VALIDADOR_COLECCIONES = {
             revision_requerida: { bsonType: ['bool', 'null'], description: 'Algo se guardó desordenado (número sin fecha): revisar.' },
             nsfw:           { bsonType: ['bool', 'null'], description: 'No apto para invitados: oculto a guest (solo admin).' },
             locked:         { bsonType: ['bool', 'null'], description: 'Fijado por intervención humana: el Conformador no lo altera.' },
+            // Lo que heredó al FUNDIRSE con otras (gestion-grupos·fusionarColecciones): el siguiente número que llegue
+            // con ese nombre o ese ISSN se cuelga de esta en vez de recrear la absorbida (colecciones·resolverCabecera).
+            nombres_alt:    { bsonType: ['array', 'null'], items: { bsonType: 'string' }, description: 'Nombres de colecciones fundidas en esta.' },
+            issns_alt:      { bsonType: ['array', 'null'], items: { bsonType: 'string' }, description: 'ISSN de colecciones fundidas en esta.' },
         },
     },
 };
@@ -267,6 +271,8 @@ async function main() {
     // Clave canónica (tokens significativos ordenados): empareja VARIANTES de grafía del mismo grupo en la
     // ingesta. NO única (dos grupos distintos podrían compartirla en casos raros; la fusión es revisable).
     await asegurarIndice(colecciones, { clave_canonica: 1 }, { sparse: true, name: 'idx_clave_canonica' });
+    await asegurarIndice(colecciones, { nombres_alt: 1 }, { sparse: true, name: 'idx_nombres_alt', collation: { locale: 'es', strength: 1 } });
+    await asegurarIndice(colecciones, { issns_alt: 1 },   { sparse: true, name: 'idx_issns_alt' });
 
     // ── cdu_descripciones: descripciones bilingües ES/EN de cada código CDU ────
     console.log('\ncdu_descripciones:');

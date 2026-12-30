@@ -6798,3 +6798,123 @@ RESPUESTA AL ENCARGO 15 · 2026-12-30
     · Cualquier lanzamiento de esos ocho trabajos: `ok:false` si hay otro en curso.
     · POST con más de 5.000 `ids`: 413.
     · POST /documentos/:id/conformar: `sinIA`, `tareas_sin_ia`.
+
+RESPUESTA AL ENCARGO 13 · M-16 (añadido después de la respuesta) · 2026-12-30
+    Confirmado en el código y CORREGIDO. Estado: en el CÓDIGO, NO desplegado aún en el NAS.
+    · POST /documentos/:id/adjuntos/borrar: 404 «adjunto no encontrado» si `nombre` no está en `adjuntos[]` (antes
+      valía cualquier entrada del primer nivel de la carpeta). Y aunque conste, 409 si es un registro (registro.json,
+      registro.marc.xml, una marca «.algo», *.meta.json), el fichero principal, el de una versión, «Capítulos/» o una
+      carpeta con pistas de `audios[]`, textos de `textos[]` o imágenes/portada de la ficha. Una sola regla,
+      utils/completar-doc.js·motivoElementoProtegido.
+    · Adjuntar material: lo que iba DENTRO de una de esas carpetas (Audio/x.txt, Capítulos/…) no se copia ni apunta la
+      carpeta como adjunto; la respuesta lo lista en `rechazados` [{rel, motivo}] (campo nuevo; si no se copia nada,
+      `ok:false` con el motivo). Un fichero SUELTO con el nombre del principal sigue entrando como « (2)».
+    · El «por comprobar» (`naturaleza: null` al pasar un audiolibro a libro) ya estaba arreglado: se hace `$unset`.
+    QUÉ CAMBIA PARA UN CLIENTE: …/adjuntos/borrar puede contestar 404 o 409 (con `motivo`); …/material (adjuntar)
+    puede traer `rechazados`. Ojo: el audio de una revista que se adjuntó como carpeta «Audio» (audio-de-documento)
+    ya no se puede quitar como adjunto (409): lleva las pistas del reproductor.
+
+RESPUESTA AL ENCARGO 16 · 2026-12-30
+    Autores, editoriales, obras, colecciones y ubicaciones (sección Q). Todos los puntos se confirmaron en el código
+    antes de tocarlos. Estado: en el CÓDIGO, NO desplegado aún en el NAS. Sin scripts que ejecutar (ver «REPASO»).
+    SE PIERDE ALGO O QUEDA COLGANDO
+    · Q-1 · CORREGIDO. Retirar una obra o colección pasa ahora por UNA puerta, utils/retirar-grupo.js: copia, borra y
+      mueve o suelta lo que la nombra (moverReferenciasGrupo). En una FUSIÓN, las fichas de lectura (`ambito`
+      obra|coleccion), `obras.coleccion` y las fichas archivadas al unir versiones (`biblioteca_fusionados.ficha.obra|
+      coleccion` y su copia del nombre) pasan al destino. Al DESHACER o ELIMINAR, las fichas archivadas sueltan la
+      obra/colección (con sus campos de pertenencia) y `obras.coleccion` se quita; las fichas de lectura NO se borran
+      (son de su autor, como decidió el propietario para las de un documento, encargo 18): conservan su `ref` — que
+      es el `_id_original` de la copia archivada — y llevan `huerfana {fecha, motivo}` (campo nuevo). Lo mismo al
+      sacar el último miembro, agrupar en otra, unir capítulos y «purgar obra».
+    · Q-2 · CORREGIDO. Fusionar colecciones se niega si no son del mismo tipo (revista frente a libros; sin tipo =
+      libros), con `distintas` [{_id, nombre, tipo}]. El nombre de la absorbida (y sus alternativos) queda en
+      `nombres_alt` del destino y su ISSN en `issn` (si al destino le faltaba) o en `issns_alt`; descripción,
+      editorial, CDU, naturaleza y años rellenan huecos (`rellenados`), y si una estaba marcada NSFW, el destino
+      también. GEMELO EN LA INGESTA: colecciones·resolverCabecera busca también por `issns_alt` y `nombres_alt`, así
+      que el siguiente número que llegue con ellos va al destino en vez de recrear la absorbida (índices propios,
+      creados solos; setup-mongo.js los documenta).
+    · Q-3 · CORREGIDO. Pasar libros a otro autor comprueba que el destino existe («autor de destino no encontrado»).
+    · Q-4 · CORREGIDO. «Quitar autor», «cambiar rol» y «quitar editorial» exigen la lista `ids` o, para todos los
+      libros, `todos: true` (campo nuevo); sin ninguno → `ok:false`. Cada libro guarda en `deshacer[]` lo que tenía
+      (autores y colaboraciones, o la editorial). El autor que se queda sin libros se CONSERVA si tiene foto,
+      biografía o fechas (`autorConservado: true`), como /autores/eliminar; la editorial, si tiene logo, historia, sede
+      o años, o la nombran colecciones/obras (`editorialConservada: true`). Los demás se retiran con copia (Q-16).
+      El panel antiguo ya manda `todos: true` en «quitar de todos sus libros».
+    · Q-6 · CORREGIDO. Fusionar editoriales rellena en el destino logo (y une `logos`), descripción, ciudad, país y
+      años de fundación/disolución con los de las absorbidas, sin pisar nada (`rellenados`).
+    · Q-7 · CORREGIDO. …y re-apunta `biblioteca_fusionados.ficha.editorial`.
+    · Q-12 · CORREGIDO. «Volver a consultar» una obra guarda la descripción que sustituye en
+      `descripciones_anteriores` (las 5 últimas) y copia el título nuevo en los tomos (`obra_titulo`, por la misma
+      regla que al editar: los que eran el anterior en cualquier grafía o faltaban; `tomos_actualizados`). Con
+      `soloPropuesta: true` en POST /obras/requery no escribe nada y devuelve `propuesta` {titulo, descripcion},
+      `actual` y `tomos` (cuántos cambiarían). Vale también para el Conformador (completar-obra-por-isbn).
+    · Q-16 · CORREGIDO. Copia antes de borrar en todas: obras y colecciones (fusionar, deshacer, eliminar vacía) en
+      `obras_retiradas`/`colecciones_retiradas`; autores (fusionar, eliminar vacíos, quedarse sin libros) en
+      `autores_retirados`; editoriales (fusionar, quitar/pasar, deshacer, borrar) en `editoriales_retiradas`. Con
+      `retirada {fecha, origen, motivo, fundida_en?, libros?}`. Si la copia falla, no se borra.
+    HACE OTRA COSA QUE LA QUE SE PIDE
+    · Q-5 · CORREGIDO. Completar un autor (utils/enriquecer-autor.js, también la campaña): el nombre tiene que CASAR
+      (todos los apellidos, y la primera palabra del nombre de pila o su inicial; un nombre de una sola palabra, igual
+      entero) — «Juan Ruiz» ya no casa con «Juan Rulfo» ni «Homero» con «Homero Simpson» —; se mira entre los 5
+      primeros resultados, no solo el primero; Wikidata exige P31=Q5; Wikipedia es SOLO la página del mismo elemento
+      de Wikidata (sitelink; sin Wikidata no hay Wikipedia); una fuente cuyos años contradicen los que ya tiene el
+      autor se descarta. Los nombres alternativos solo se añaden si dos fuentes coinciden (o una y los años ya
+      sabidos) y el autor no tenía ya los suyos (salvo `sobrescribir`); si no, se dicen en `avisos` y van en
+      `propuesta.nombres_alternativos_no_aplicados`. POST /autores/:id/enriquecer admite `soloPropuesta: true`: no
+      escribe y devuelve `propuesta` y `coincidencias` {openlibrary, wikidata, wikipedia} (con quién casó cada una).
+      Lo ya aplicado con la regla vieja no se puede distinguir sin volver a consultar: no hay repaso.
+    · Q-13 · CORREGIDO. Renombrar un ámbito o una estantería a un nombre que ya existe, o mover una estantería a un
+      ámbito que ya tiene otra igual, se niega (`existe: true`; para juntar está /ubicaciones/fusionar), así que el
+      NFC de la que estaba ya no se pisa. Solo se actúa sobre el ámbito entero si `estanteria` NO llega: llegar vacía
+      es `ok:false` en renombrar, vaciar (explotar) y eliminar. «Sin asignar» como estantería es esa estantería, no el
+      ámbito. Vaciar guarda `ubicacion_anterior` en cada libro, como quitar (P-19).
+    · Q-11 · CORREGIDO. Numerar tomos (POST /obras/:id/numerar) admite solo enteros de 1 al tope `OBRA_MAX_TOMOS`
+      (config.js, 1.000); «3-4», «abc» o 5.000 no se guardan y van a `ignorados` [{_id, valor, motivo}] (campo nuevo;
+      también el total). El inventario (obras·reconstruirInventarioObra y registrarVolumenEnObra, que usa la ingesta)
+      trata un número fuera del tope como «sin número», nunca una casilla por número. Cada tomo y cada miembro
+      renumerado apunta `fecha_actualizacion` (la campaña de sidecars rehace su registro.json); la colección también.
+      En colecciones el número sigue siendo texto («12 bis»), hasta 20 caracteres; lo demás a `ignorados`. Editar el
+      total de tomos de una obra respeta el mismo tope.
+    · Q-17 · CORREGIDO. En un autor, un año con letras se ignora y se avisa (`avisos`); vacío lo borra. Se admiten
+      años negativos (antes de Cristo).
+    · Q-18 · CORREGIDO. Nombre en blanco: se ignora y se dice en `avisos` (autores, editoriales, colecciones, obras).
+      Un nombre que ya lleva otro (sin distinguir mayúsculas ni tildes) se acepta con aviso. editarAutor devuelve ahora
+      `avisos` cuando los hay (antes solo `{ok:true}`).
+    · Q-15 · CORREGIDO. POST /obras/purgar admite `id` (lo seguro); con una `clave` que casa con varias obras se niega
+      y devuelve `obras` [{_id, titulo, isbn_obra, tomos}]; ejecutar pide la contraseña (`password`). Cada tomo sale
+      por reproceso·eliminarDocumento (carpeta ENTERA a la Papelera y, solo si entró, se borra la ficha; si una no
+      entra, se para y lo dice); antes reciclaba el primer nivel y borraba con `fs.rm` lo de las subcarpetas. La obra
+      se retira con copia. La simulación devuelve `obra._id`. El panel antiguo pide la contraseña y deja elegir.
+    · Q-19 · CORREGIDO. Deshacer una colección (y sacar de ella) quita también `coleccion_numero_auto`.
+    LA RESPUESTA NO DICE LO QUE HA PASADO
+    · Q-8 · CORREGIDO. El informe trae los libros de cada cambio (`transiciones[].libros` y `eliminados[].libros`,
+      [{_id, titulo}], hasta 500 por cambio). Cada previsualización tiene `id` (y `lanzado_por`), que devuelven el
+      lanzamiento y el estado; POST /editoriales/reclasificar/aplicar exige `{id}` y solo aplica ese (otro → `ok:false`
+      con `id_actual`). Al aplicar, reindexa y recuenta.
+    · Q-9 · YA ESTABA (encargo 15, P-13): /editoriales/reclasificar/estado es solo de administradores.
+    · Q-10 · CORREGIDO. Renombrar un autor o una editorial, fusionar, quitar, pasar libros, cambiar rol y reclasificar
+      reindexan los libros tocados (indice-busqueda·reindexarDocs: los primeros 500 antes de contestar, el resto en
+      segundo plano).
+    · Q-14 · CORREGIDO. GET /editoriales/:id añade `colecciones` [{_id, nombre, tipo}] y `obras` [{_id, titulo}] (hasta
+      500; a un invitado sin permiso, sin las marcadas NSFW).
+    · «Ninguna de estas rutas tiene tope»: las de /autores y /editoriales con `ids` ya tienen el común (LOTE_ACCION_MAX,
+      413). Fusionar obras/colecciones sigue moviendo las carpetas dentro de la petición: sin tocar.
+    REPASO de lo que ya esté colgando (Q-1): no hay script todavía. Lo que quedó apuntando a obras/colecciones que ya
+    no existen (fichas de lectura, obras.coleccion, fichas archivadas) se puede contar y soltar con un script de solo
+    lectura + `--ejecutar`; lo hago si el propietario lo quiere.
+    QUÉ CAMBIA PARA UN CLIENTE
+    · /autores/:id/quitar y /autores/:id/rol y /editoriales/:id/quitar: sin `ids` → `ok:false`; para todos, `todos:true`.
+      Pueden traer `autorConservado` / `editorialConservada`.
+    · /autores/:id/reasignar: destino inexistente → `ok:false`.
+    · /autores/:id/editar: puede traer `avisos`. /editoriales/:id/editar, colecciones y obras: más `avisos`.
+    · /autores/:id/enriquecer: `soloPropuesta`, `propuesta`, `coincidencias`, `avisos`.
+    · /colecciones/fusionar: `ok:false` + `distintas` con tipos distintos; `rellenados`, `avisos`. /obras/fusionar:
+      `rellenados`; `fusionadas` cuenta las retiradas de verdad. /colecciones|obras/explotar: puede traer `aviso`.
+    · Fichas de lectura: pueden traer `huerfana {fecha, motivo}`.
+    · /obras/requery: `soloPropuesta`, `propuesta`, `actual`, `tomos`, `tomos_actualizados`.
+    · /obras/:id/numerar y /colecciones/:id/numerar: `ignorados`.
+    · /obras/purgar: `id`, `password` al ejecutar, `obras` si es ambiguo, `obra._id`.
+    · /ubicaciones/renombrar|mover: `ok:false` + `existe:true` si choca; renombrar|explotar|eliminar con `estanteria`
+      vacía → `ok:false`.
+    · /editoriales/reclasificar(+/estado): `id`, `lanzado_por`, `libros` por cambio; /aplicar exige `{id}`.
+    · GET /editoriales/:id: `colecciones`, `obras`.
