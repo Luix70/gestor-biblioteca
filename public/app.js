@@ -11727,6 +11727,8 @@ $('#logClear').onclick = () => {
 
 // ── integridad ──
 function loadInteg() {
+  // Integridad y el índice de búsqueda son diagnósticos de administrador (encargo 18, S-2): el servidor contesta 403
+  // a un invitado y sus tarjetas van ocultas (admin-only); no se piden.
   $('#integDiag').onclick = () => correrIntegridad(false);
   if ($('#integFix')) $('#integFix').onclick = () => correrIntegridad(true);
   if ($('#sanDiag')) {
@@ -11737,7 +11739,7 @@ function loadInteg() {
     $('#visRefresh').onclick = loadVision;
     loadVision();
   }
-  if ($('#reindexBtn')) {
+  if ($('#reindexBtn') && ROL === 'admin') {
     $('#reindexBtn').onclick = reindexar;
     loadIndice();
   }

@@ -156,6 +156,12 @@ instructions.txt «ENCARGOS I/J/K» y «AUTORES CON EL ROL PEGADO».
   con el alternativo sucio) → `--ejecutar`
 - [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt «ENCARGOS I/J/K»)
 
+### 0.48700 Encargo 18 de BiblioLud: decisiones del propietario (30-dic) — desplegar
+Fichas de lectura de un documento eliminado se conservan y lo dicen (S-1); diagnósticos solo de administrador (S-2);
+solo las guías con estructura parten la carpeta madre (S-3). Detalle: instructions.txt «RESPUESTA AL ENCARGO 18».
+Sin scripts que ejecutar.
+- [ ] Desplegar
+
 ### 0.48699 Encargo 17 de BiblioLud: /recursos con sesión por cookie (30-dic) — desplegar cuando BiblioLud lo sepa
 Cookie `recursos_sesion` (login / yo / logout), 401 sin sesión, 403 a invitados en sidecars, material «solo admin», fichas
 ocultas y notas ajenas; vista compartida con `?s=`; libros HTML por `/recursos-firmado/` (`html_url`). Detalle:

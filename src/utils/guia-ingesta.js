@@ -373,6 +373,27 @@ export function guiaEsSignificativa(g) {
     return false;
 }
 
+/**
+ * ¿La guía da ESTRUCTURA a su carpeta? (encargo 18 de BiblioLud, S-3 — decisión del propietario sobre L-12/L-13.)
+ * Es lo que hace que la carpeta MADRE deje de ir en bloque (vigilante·tieneDescendientesGuiados): una acción distinta
+ * de «normal», grupos, acciones por fichero o patrón, adjuntos o libro + material, o un perfil que decide la
+ * pertenencia (colección, «sin colección», cabecera/ISSN de revista, obra) o que no se catalogue. Las guías que solo
+ * dan PISTAS (idioma, materia, editorial probable, descripción, periodicidad…) no la parten: ya llegan a cada libro
+ * por herencia (perfilHeredado) aunque la madre vaya entera. Antes contaba cualquier guía significativa, y guiar el
+ * idioma de una subcarpeta dejaba los libros sueltos de la madre sin su colección.
+ */
+export function guiaConEstructura(g) {
+    if (!g) return false;
+    if (g.accion && g.accion !== 'normal') return true;
+    if (Array.isArray(g.grupos) && g.grupos.length) return true;
+    if (g.archivos && Object.keys(g.archivos).length) return true;
+    if (g.patron) return true;
+    if (g.adjuntos && Object.keys(g.adjuntos).length) return true;
+    if (g.adjuntar_a || g.libro_material) return true;
+    const p = g.perfil || {};
+    return !!(p.coleccion || p.sin_coleccion === true || p.cabecera || p.issn || p.obra || p.no_catalogable);
+}
+
 /** Lee el `_guia.json` de `carpeta`. Devuelve la guía normalizada, o null si no existe / no se puede leer. */
 export async function leerGuia(carpeta) {
     if (!carpeta) return null;

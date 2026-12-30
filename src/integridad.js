@@ -559,6 +559,12 @@ export async function verificarIntegridad({ reparar = false, onProgress = null }
             if (vecino) conservadas.push({ carpeta: p.ruta_base, motivo: `duplicado por hash con otro documento dentro («${vecino.titulo}»)` });
             else if (p.ruta_base) await reciclarCarpeta(absDe(p.ruta_base), `hashdup-${p.isbn || p._id}`, { aunConFicheros: true });
             await col.deleteOne({ _id: p._id });
+            // Su contenido sigue en el que se conserva (byte a byte): sus fichas de lectura y sus selecciones pasan a
+            // él (encargo 18, S-1: las fichas de lectura no se pierden con el documento).
+            const queda = grupo[0]._id;
+            await db.collection('fichas_lectura').updateMany({ ambito: 'documento', ref: p._id }, { $set: { ref: queda } }).catch(() => {});
+            await db.collection('selecciones').updateMany({ docs: p._id }, { $addToSet: { docs: queda } }).catch(() => {});
+            await db.collection('selecciones').updateMany({ docs: p._id }, { $pull: { docs: p._id } }).catch(() => {});
             hashEliminados++;
         }
     }

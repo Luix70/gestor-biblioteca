@@ -28,7 +28,7 @@ import { esColeccionAudiolibros, ingestarColeccionAudiolibros } from './utils/co
 import { esAudio } from './utils/lector-audio.js';
 import { esDocumentoLeible } from './utils/criba-material.js';   // fuente ÚNICA de «qué es un documento» // FUENTE ÚNICA de extensiones de audio (ampliada: Audible .aax/.aa, etc.)
 import { leerOPF, opfEsSignificativo } from './utils/lector-opf.js';   // .opf suelto (Calibre): metadatos + portada referenciada
-import { leerGuia, escribirGuia, aplicarPerfilAContexto, guiaEsSignificativa, perfilHeredado, NOMBRE_GUIA } from './utils/guia-ingesta.js';
+import { leerGuia, escribirGuia, aplicarPerfilAContexto, guiaEsSignificativa, guiaConEstructura, perfilHeredado, NOMBRE_GUIA } from './utils/guia-ingesta.js';
 import { prepararCarpeta, carpetaReservada } from './utils/inspeccion-auto.js';   // inspección con IA de las carpetas complejas (de serie)
 import { tituloDeNombre } from './utils/afinar-guias.js';
 import { AVISO_NO_CATALOGABLE, examinarCatalogable, escribirAvisoNoCatalogable } from './utils/no-catalogable.js';
@@ -659,7 +659,8 @@ async function tieneDescendientesGuiados(dir, nivel = 8) {
     for (const e of entradas) {
         if (!e.isDirectory() || ignorarEntrada(e.name)) continue;
         const sub = path.join(dir, e.name);
-        if (guiaEsSignificativa(await leerGuia(sub))) return true;
+        // Solo las guías con ESTRUCTURA (S-3): una que solo da pistas (idioma, materia…) no parte la madre.
+        if (guiaConEstructura(await leerGuia(sub))) return true;
         if (await tieneDescendientesGuiados(sub, nivel - 1)) return true;
     }
     return false;

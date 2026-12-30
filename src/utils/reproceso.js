@@ -19,6 +19,7 @@ import { otroDocEnCarpeta } from './carpeta-en-uso.js';
 import { recontarRefsDeDocs } from './recuentos-entidades.js';
 import { esImagenDeUsuario } from './origen-imagen.js';
 import { escribirGuia } from './guia-ingesta.js'; // folder-drop «libro-material» (el material viaja al reprocesar)
+import { marcarFichasDeDocumentoEliminado } from './fichas-lectura.js'; // S-1: las fichas de lectura se conservan
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ = path.resolve(__dirname, '..', '..');
@@ -69,12 +70,19 @@ async function desvincularYReciclar(db, doc, etiqueta, { vuelveConSuId = false }
         }
     }
 
+    // El título que tenía, para sus fichas de lectura (S-1): quien llama no siempre lo proyecta.
+    const titulo = vuelveConSuId ? null
+        : (doc.titulo ?? (await db.collection('biblioteca').findOne({ _id: doc._id }, { projection: { titulo: 1 } }).catch(() => null))?.titulo);
     await db.collection('biblioteca').deleteOne({ _id: doc._id });
     await desindexarDoc(doc._id);   // quitar del índice de búsqueda (re-ingesta lo re-añade)
     await recontarRefsDeDocs(db, doc); // sus autores/editorial tienen un libro menos (utils/recuentos-entidades.js)
     // Fuera de las SELECCIONES (P-6): la seguían contando. No si vuelve con su mismo _id (reproceso conservador: al
-    // re-catalogarse sigue en ellas). Las fichas de lectura del documento se quedan (decisión pendiente del dueño).
-    if (!vuelveConSuId) await db.collection('selecciones').updateMany({ docs: doc._id }, { $pull: { docs: doc._id } }).catch(() => {});
+    // re-catalogarse sigue en ellas). Las fichas de lectura del documento SE CONSERVAN (decisión del propietario,
+    // encargo 18 S-1) y dicen que su documento se eliminó, con el título que tenía; al reprocesar no cambia nada.
+    if (!vuelveConSuId) {
+        await db.collection('selecciones').updateMany({ docs: doc._id }, { $pull: { docs: doc._id } }).catch(() => {});
+        await marcarFichasDeDocumentoEliminado(db, { _id: doc._id, titulo });
+    }
 
     // Quitar de la cabecera/colección (números) y recalcular su recuento.
     if (doc.coleccion) {

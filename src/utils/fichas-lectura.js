@@ -165,3 +165,46 @@ export async function borrarFicha(db, id, { creadaPor = null } = {}) {
     const r = await db.collection('fichas_lectura').findOneAndDelete({ _id: new ObjectId(id), ...filtroDueno(creadaPor) });
     return r?.value ?? r ?? null; // v6 → documento (o null); v4/5 → {value}
 }
+
+/*
+ * ─── FICHAS DE UN DOCUMENTO ELIMINADO (encargo 18 de BiblioLud, S-1 — decisión del propietario: se conservan) ─────
+ * Son trabajo de su autor y no se borran con el documento. Al eliminarlo (sin que vuelva con su mismo _id, como al
+ * reprocesar), sus fichas guardan `documento_eliminado: true`, el título que tenía (`documento_titulo`) y la fecha
+ * (`documento_eliminado_fecha`). Al LEERLAS se mira además si el documento existe: así lo dicen también las fichas de
+ * documentos eliminados antes de este cambio, y si el documento vuelve con su id (restaurado), deja de decirse.
+ */
+
+/** Marca las fichas de lectura de `doc` (que se va a eliminar). Nunca lanza: borrar el documento no debe fallar por ellas. */
+export async function marcarFichasDeDocumentoEliminado(db, doc) {
+    if (!doc?._id) return 0;
+    const set = { documento_eliminado: true, documento_eliminado_fecha: new Date() };
+    if (doc.titulo) set.documento_titulo = String(doc.titulo).slice(0, 500);
+    const r = await db.collection('fichas_lectura').updateMany({ ambito: 'documento', ref: doc._id }, { $set: set }).catch(() => null);
+    return r?.modifiedCount || 0;
+}
+
+/**
+ * Las fichas, con el estado de su documento: `documento_eliminado` (true si ya no existe; las demás no lo llevan) y,
+ * si existe, sin restos de una marca anterior. Un documento FUNDIDO en otro (redirección) no está eliminado: lleva
+ * `documento_redirigido_a` con el _id del que lo absorbió. Una consulta por cada colección, para toda la lista.
+ */
+export async function conEstadoDocumento(db, fichas) {
+    const lista = Array.isArray(fichas) ? fichas : [];
+    const refs = [...new Set(lista.filter((f) => f?.ambito === 'documento' && f.ref).map((f) => String(f.ref)))]
+        .filter((id) => ObjectId.isValid(id)).map((id) => new ObjectId(id));
+    if (!refs.length) return lista;
+    const [vivos, redirs] = await Promise.all([
+        db.collection('biblioteca').find({ _id: { $in: refs } }, { projection: { _id: 1 } }).toArray(),
+        db.collection('redirecciones').find({ _id: { $in: refs } }, { projection: { a: 1 } }).toArray().catch(() => []),
+    ]);
+    const existe = new Set(vivos.map((d) => String(d._id)));
+    const redirigido = new Map(redirs.map((r) => [String(r._id), r.a ? String(r.a) : null]));
+    return lista.map((f) => {
+        if (f?.ambito !== 'documento' || !f.ref) return f;
+        const id = String(f.ref);
+        const { documento_eliminado: _e, documento_eliminado_fecha: _f, documento_titulo: _t, ...resto } = f;
+        if (existe.has(id)) return resto;
+        if (redirigido.get(id)) return { ...resto, documento_redirigido_a: redirigido.get(id) };
+        return { ...f, documento_eliminado: true };
+    });
+}

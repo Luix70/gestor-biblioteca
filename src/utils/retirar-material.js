@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { carpetaDeDoc } from '../mantenimiento/util-mantenimiento.js';
 import { otroDocEnCarpeta } from './carpeta-en-uso.js';
 import { desindexarDoc } from './indice-busqueda.js';
+import { marcarFichasDeDocumentoEliminado } from './fichas-lectura.js';
 import { eliminarColeccionVacia } from './gestion-grupos.js';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -72,6 +73,7 @@ export async function planRetirada(db, doc, idsRetirando = []) {
 /** Borra la ficha y la saca de su colección y de las selecciones. La colección se borra si queda vacía. */
 export async function borrarFicha(db, doc) {
     await db.collection('biblioteca').deleteOne({ _id: doc._id });
+    await marcarFichasDeDocumentoEliminado(db, doc);   // sus fichas de lectura se conservan (encargo 18, S-1)
     await desindexarDoc(doc._id).catch(() => {});
     await db.collection('selecciones').updateMany({ docs: doc._id }, { $pull: { docs: doc._id } });
     if (doc.coleccion) {

@@ -80,7 +80,7 @@ import { resolverObraPorIsbn } from './utils/obra-autoridad.js';
 import { reconstruirInventarioObra, MAX_TOMOS } from './utils/obras.js';
 import { ultimasLineas, infoLog, purgarLog } from './utils/registro-logs.js';
 import { CATEGORIAS_SCRIPTS, catalogoParaPanel, scriptPorId, construirArgv } from './utils/catalogo-scripts.js';
-import { listarFichas, crearFicha, actualizarFicha, borrarFicha, entidadExiste, COL_POR_AMBITO, conMia, obtenerFicha, contarFichasDe } from './utils/fichas-lectura.js';
+import { listarFichas, crearFicha, actualizarFicha, borrarFicha, entidadExiste, COL_POR_AMBITO, conMia, obtenerFicha, contarFichasDe, conEstadoDocumento } from './utils/fichas-lectura.js';
 import { sanearHtml } from './utils/sanear-html.js';
 import { listarSelecciones, crearSeleccion, editarSeleccion, borrarSeleccion, borrarSelecciones, fusionarSelecciones, seleccionesDeDocs, anadirDocs, quitarDocs, reemplazarDocs,
          fichaSeleccion, docsDeSeleccion, seleccionesDeDoc, conDueno, duenoDeSeleccion, contarSeleccionesDe } from './utils/selecciones.js';
@@ -467,12 +467,16 @@ const LECTURAS_SOLO_ADMIN = new Set([
     '/documentos/reextraer-imagenes/estado', '/documentos/portada-sospechosa/estado', '/documentos/regenerar-hash/estado',
     '/documentos/reidentificar-isbn/estado', '/documentos/fusionar-versiones/estado', '/emparejar-portadas/estado',
     '/editoriales/reclasificar/estado',
+    // Diagnósticos (encargo 18, S-2: «el invitado no necesita ejecutar diagnósticos»): el índice de búsqueda.
+    '/busqueda/estado',
 ]);
 // (Las SELECCIONES no van aquí: cada cuenta lee las suyas y el admin todas — se filtran en sus propias rutas.)
-const PREFIJOS_SOLO_ADMIN = ['/logs', '/inbox', '/cuarentena', '/papelera', '/saneamiento', '/isbn/', '/portadas-artefacto'];
+const PREFIJOS_SOLO_ADMIN = ['/logs', '/inbox', '/cuarentena', '/papelera', '/saneamiento', '/isbn/', '/portadas-artefacto',
+    '/integridad'];   // estado e informe del diagnóstico de Integridad (S-2)
 // Rutas con un id en medio.
 const PATRONES_SOLO_ADMIN = [
     /^\/documentos\/[^/]+\/co-capitulos$/,   // títulos de OTRAS fichas (también de adultos): herramienta de admin (M-8)
+    /^\/documentos\/[^/]+\/salud$/,          // diagnóstico de mantenimiento de una ficha (S-2; el panel ya la enseñaba solo al admin)
 ];
 
 /** ¿Es esta lectura (GET) solo para el administrador? Pura: la usa el middleware y se puede probar sola. */
@@ -720,7 +724,8 @@ export function rutasPanel() {
     // ── Integridad: proceso PESADO → se ejecuta en 2º plano y el panel sondea el progreso (así un proxy
     //    no corta la petición larga, que daba 405). POST arranca; GET /integridad/estado da fase + informe. ──
     r.post('/integridad', (req, res) => {
-        if (req.usuario?.rol !== 'admin' && req.body?.reparar === true) return res.status(403).json({ ok: false, motivo: 'solo administradores' });
+        // Solo administradores (S-2). La puerta de mutaciones ya no dejaba llegar aquí a un invitado; se dice igual.
+        if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
         res.json(lanzarIntegridad({ reparar: req.body?.reparar === true }));
     });
     r.get('/integridad/estado', (req, res) => res.json(estadoIntegridad()));
@@ -2601,7 +2606,7 @@ export function rutasPanel() {
             const db = await conectarDB();
             const veto = await accesoEntidadFicha(db, req, ambito, ref);
             if (veto) return res.status(veto.status).json({ ok: false, motivo: veto.motivo });
-            const fichas = await listarFichas(db, ambito, ref, { creadaPor: duenoFiltro(req) });
+            const fichas = await conEstadoDocumento(db, await listarFichas(db, ambito, ref, { creadaPor: duenoFiltro(req) }));
             res.json({ ok: true, fichas: fichas.map((f) => conMia(f, req.usuario?.usuario)) });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
@@ -2646,7 +2651,8 @@ export function rutasPanel() {
             if (grande) return res.status(413).json({ ok: false, motivo: grande });
             const ficha = await actualizarFicha(db, req.params.id, req.body || {}, { creadaPor: duenoFiltro(req) });
             if (!ficha) return res.status(404).json({ ok: false, motivo: 'ficha no encontrada' });
-            res.json({ ok: true, ficha: conMia(ficha, req.usuario?.usuario) });
+            const [conEstado] = await conEstadoDocumento(db, [ficha]);   // S-1: ¿sigue existiendo su documento?
+            res.json({ ok: true, ficha: conMia(conEstado, req.usuario?.usuario) });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     // BORRAR una ficha (y reciclar su carpeta de imágenes a la Papelera, nunca borrado duro).

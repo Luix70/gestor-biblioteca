@@ -6983,3 +6983,43 @@ Código en src/utils/sesion-recursos.js (puerta) y src/auth.js (testigos); app.j
     · Nueva ruta /recursos-firmado/<testigo>/… (solo la que trae `html_url`).
     DESPLIEGUE: pendiente; el propietario decide cuándo. Si BiblioLud aún no espera la cookie, se puede desplegar
     con RECURSOS_CON_SESION=0 en .env y quitarlo después.
+
+RESPUESTA AL ENCARGO 18 · 2026-12-30
+Las tres decisiones del propietario (sección S). HECHO, SIN DESPLEGAR.
+    · S-1 · HECHO. Las fichas de lectura de un documento eliminado se CONSERVAN. Al eliminarlo (borrar la ficha, borrar
+      en lote, descartar, purgar una obra, resolver un duplicado…: todos pasan por reproceso·desvincularYReciclar),
+      sus fichas de lectura guardan `documento_eliminado: true`, `documento_titulo` (el título que tenía) y
+      `documento_eliminado_fecha`. Al reprocesar (vuelve con su mismo _id) no se toca nada. Borrar no falla ni avisa
+      por ellas (si la marca no se puede escribir, se sigue). Al LEERLAS (GET /fichas-lectura y la respuesta de
+      POST /fichas-lectura/:id) se comprueba además si el documento existe, así que también lo dicen las de documentos
+      eliminados ANTES de este cambio (esas sin título: no se guardó); si el documento vuelve con su id, la marca
+      deja de salir. Un documento FUNDIDO en otro (fusionar versiones, unir capítulos) no está eliminado: sus fichas
+      ya se pasaban al que lo absorbió; si alguna quedó atrás lleva `documento_redirigido_a` (el _id del que lo
+      absorbió). Otros dos caminos que borraban fichas sin pasar por ahí: la deduplicación por hash de Integridad (el
+      duplicado es byte a byte el que se conserva → sus fichas de lectura y sus selecciones pasan a ese) y el script
+      retirar-material-suelto (marca como arriba).
+    · S-2 · HECHO. Solo administradores (403 `{ok:false, motivo:'solo administradores'}`):
+        - POST /integridad: ya lo era — la puerta de escrituras no deja a un invitado lanzar nada fuera de sus fichas de
+          lectura y selecciones; mi respuesta al encargo 15 (P-13) decía que podía, y no era así. Ahora la ruta lo
+          dice también.
+        - GET /integridad/estado, /integridad/informe.html, /integridad/informe.txt (antes abiertas a invitados).
+      Y los demás diagnósticos que un invitado podía CONSULTAR:
+        - GET /busqueda/estado (estado del índice de búsqueda y de su reconstrucción);
+        - GET /documentos/:id/salud (salud de mantenimiento de una ficha; el panel ya la enseñaba solo al admin);
+        - GET /api/mantenimiento/estado (estado del Conformador).
+      Lanzar, ninguno más: todo lo demás que lanza trabajo es POST y ya estaba cerrado por la puerta. Siguen abiertos a
+      propósito los indicadores sin nombres de la cabecera y el Dashboard (/estado, /uso-ia, /trafico-atlas,
+      /estadisticas, /ocupado). En el panel antiguo, las tarjetas de Integridad y de Búsqueda ya no salen a un invitado.
+    · S-3 · HECHO. Una subcarpeta guiada hace que la carpeta madre deje de ir en bloque solo si su guía tiene
+      ESTRUCTURA: acción distinta de «normal», grupos, acciones por fichero o patrón, adjuntos o libro + material, o un
+      perfil con colección, «sin colección», cabecera o ISSN, obra o «no catalogable». Las que solo dan pistas
+      (idioma, materia, editorial probable, descripción, periodicidad…) no la parten: llegan a cada libro por herencia.
+      (guia-ingesta·guiaConEstructura, en vigilante·tieneDescendientesGuiados; el plan del panel usa la misma
+      clasificación, así que lo dice igual.) Gemelo en PreProceso: no lo tiene; allí cada unidad pasa entera al Inbox y
+      quien decide el bloque es esta misma clasificación del vigilante.
+    QUÉ CAMBIA PARA UN CLIENTE
+    · GET /fichas-lectura y POST /fichas-lectura/:id: campos `documento_eliminado`, `documento_titulo`,
+      `documento_eliminado_fecha` (solo si el documento ya no existe) y `documento_redirigido_a` (si se fundió).
+    · 403 a invitados en /integridad/estado, /integridad/informe.*, /busqueda/estado, /documentos/:id/salud,
+      /api/mantenimiento/estado.
+    · Guiar el idioma o la materia de una subcarpeta ya no deja a los libros sueltos de la madre sin su colección.

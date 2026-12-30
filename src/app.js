@@ -629,6 +629,8 @@ app.post('/api/mantenimiento/detener', (req, res) => {
 
 // Estado actual del Conformador: modo, si está dormido, cuándo expira un apagado, última revisión.
 app.get('/api/mantenimiento/estado', (req, res) => {
+    // Estado del mantenimiento: solo administradores (encargo 18, S-2).
+    if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
     res.json(estadoConformador());
 });
 
