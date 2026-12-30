@@ -114,7 +114,8 @@ async function reIngerirEnSitio(db, doc) {
     const staged = path.join(tmp, doc.nombre_archivo);
     try {
         await fs.copyFile(file, staged);                       // copia ANTES de tocar nada
-        await eliminarDocumento(db, doc);                       // borra doc + desvincula + recicla carpeta vieja (Papelera)
+        const el = await eliminarDocumento(db, doc);            // recicla la carpeta vieja (Papelera) + borra doc + desvincula
+        if (el?.ok === false) return { ok: false, motivo: el.motivo };   // la carpeta no salió: la ficha sigue, no se re-ingiere
         const r = await ingestarRecurso({ rutas: [staged], contexto: {} }); // re-cataloga limpio
         return { ok: !!r && !r.error };
     } finally {

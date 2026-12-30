@@ -109,7 +109,10 @@ export async function adjuntarMaterial(db, id, { items = [], soloAdmin = false }
     for (const nombre of topNuevos) {
         let tipo = 'fichero', bytes = 0;
         try { const st = await fs.stat(path.join(carpeta, nombre)); tipo = st.isDirectory() ? 'carpeta' : 'fichero'; bytes = st.isDirectory() ? 0 : st.size; } catch { /* recién copiado */ }
-        porNombre.set(nombre, { nombre, tipo, soloAdmin: !!soloAdmin, bytes, fecha: new Date() });
+        // Añadir a un elemento que YA existía y estaba reservado no lo abre: «solo admin» se conserva (M-5). Lo
+        // reservado se quita a mano, con su botón, nunca de paso al subir algo.
+        const previo = porNombre.get(nombre);
+        porNombre.set(nombre, { ...(previo || {}), nombre, tipo, soloAdmin: !!soloAdmin || !!previo?.soloAdmin, bytes, fecha: new Date() });
     }
     const adjuntos = [...porNombre.values()];
 
@@ -146,10 +149,19 @@ export async function reemplazarAdjunto(db, id, { nombre, rutaTmp } = {}) {
     if (destino !== raiz && !destino.startsWith(raiz + path.sep)) return { ok: false, motivo: 'ruta no permitida' };
 
     // Reciclar la versión vieja (si está en disco) a la Papelera y colocar la nueva con el MISMO nombre.
+    // Si la Papelera no lo admite, `reciclar` lo CONSERVA en su sitio: entonces no se sigue, o el copyFile lo pisaría
+    // y la versión vieja se perdería (M-6).
     if (await fs.access(destino).then(() => true, () => false)) {
-        await reciclar([destino], `adjunto-reemplazado-${doc.titulo || doc._id}`).catch(() => { /* best-effort */ });
+        await reciclar([destino], `adjunto-reemplazado-${doc.titulo || doc._id}`).catch(() => null);
+        if (await fs.access(destino).then(() => true, () => false)) {
+            return { ok: false, motivo: 'la Papelera no admitió la versión anterior del adjunto: no se ha cambiado nada' };
+        }
     }
-    await fs.copyFile(rutaTmp, destino);
+    try {
+        await fs.copyFile(rutaTmp, destino);
+    } catch (e) {
+        return { ok: false, motivo: `no se pudo colocar el fichero nuevo (${e.message}); la versión anterior está en la Papelera` };
+    }
     let bytes = 0; try { bytes = (await fs.stat(destino)).size; } catch { /* recién copiado */ }
 
     // Actualizar SOLO esta entrada de adjuntos[] (bytes + fecha); conservar soloAdmin y el resto.
@@ -222,9 +234,10 @@ export async function completarDoc(db, id, { ficheros = [], naturaleza = null } 
     // Destino elegido en el diálogo: el audio puede o no convertir la obra en audiolibro (un manual con audio
     // de apoyo NO es un audiolibro; una novela leída sí). Si no se pide nada, la naturaleza no se toca.
     if (naturaleza === 'audiolibro') set.naturaleza = 'audiolibro';
-    else if (naturaleza === 'libro' && doc.naturaleza === 'audiolibro') set.naturaleza = null;
+    const quitar = naturaleza === 'libro' && doc.naturaleza === 'audiolibro';   // deja de ser audiolibro
 
-    await bib.updateOne({ _id: doc._id }, { $set: set });
+    // `$unset` y no `naturaleza: null`: el esquema lo admite, pero la regla de la casa es no guardar nulos.
+    await bib.updateOne({ _id: doc._id }, quitar ? { $set: set, $unset: { naturaleza: '' } } : { $set: set });
     // Marcador del árbol preservado: el explorador de la ficha sube hasta él y muestra TODO lo adjuntado, e
     // Integridad deja de considerar «huérfanos» los ficheros nuevos de la carpeta.
     await fs.writeFile(path.join(carpeta, MARCA_RUTA_FIJA), `completado: ${doc.titulo || doc._id}\n`).catch(() => {});
@@ -233,6 +246,6 @@ export async function completarDoc(db, id, { ficheros = [], naturaleza = null } 
     return {
         ok: true, _id: String(doc._id), anadidos,
         audios: audios.length, textos: textos.length, formatos: [...formatos],
-        naturaleza: set.naturaleza !== undefined ? set.naturaleza : (doc.naturaleza || null),
+        naturaleza: quitar ? null : (set.naturaleza !== undefined ? set.naturaleza : (doc.naturaleza || null)),
     };
 }

@@ -5151,8 +5151,10 @@ function modalCambiarTipo(n) {
     $('#pwOk').onclick = () => {
       if (!input.value) { $('#pwErr').textContent = 'Escribe la contraseña'; input.focus(); return; }
       const v = (($('#cmpModal input[name="ctTipo"]:checked') || {}).value) || 'libro';
-      // 'comic' es una NATURALEZA sobre 'libro'; el resto son tipo_recurso directos.
-      cerrarCon({ tipo: v === 'comic' ? 'libro' : v, comic: v === 'comic', password: input.value });
+      // 'comic' es una NATURALEZA sobre 'libro'; el resto son tipo_recurso directos. Elegir «Libro» QUITA la marca de
+      // cómic (comic:false); los demás tipos no la tocan (sin `comic`).
+      const comic = v === 'comic' ? true : v === 'libro' ? false : undefined;
+      cerrarCon({ tipo: v === 'comic' ? 'libro' : v, comic, password: input.value });
     };
     input.onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); $('#pwOk').click(); } else if (ev.key === 'Escape') cerrarCon(null); };
   });

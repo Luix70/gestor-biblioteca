@@ -207,6 +207,9 @@ export const AJUSTES = {
 
     // --- Descargas desde la ficha ---
     DESCARGA_FIRMADA_MIN: 30,                  // minutos que vale su enlace firmado (`descarga_url`, `&s=`; auth·firmarDescarga)
+
+    // --- Acciones por lotes de la ficha ---
+    CAMBIAR_TIPO_MAX: 5000,                    // tope de fichas por llamada a «🔀 Cambiar tipo» (413 por encima)
 };
 
 // Siembra process.env con los valores de AJUSTES que .env NO haya definido (env > config).

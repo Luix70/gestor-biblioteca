@@ -289,15 +289,6 @@ async function nombreLibre(dir, nombre) {
     return `${base} (${Date.now()})${ext}`;
 }
 
-/** Mueve un fichero (rename; entre volúmenes, copia verificada + borrado). */
-async function mover(origen, destino) {
-    try { await fs.rename(origen, destino); return; } catch (e) { if (e.code !== 'EXDEV') throw e; }
-    await fs.copyFile(origen, destino);
-    const [a, b] = await Promise.all([fs.stat(origen), fs.stat(destino)]);
-    if (a.size !== b.size) throw new Error('copia incompleta');
-    await fs.rm(origen, { force: true });
-}
-
 /** Nombre de fichero válido en Windows y Linux para el PDF cosido. */
 const nombreSeguro = (t) => String(t || 'Libro').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150) || 'Libro';
 
@@ -325,6 +316,20 @@ function huecosNumeracion(docs) {
     for (let n = nums[0]; n < nums[nums.length - 1] && faltan.length < 50; n++) if (!nums.includes(n)) faltan.push(n);
     // Si no empieza en 1 (ni en 0), también faltan los primeros.
     return { presentes: nums, faltan, empiezaTarde: nums[0] > 1 };
+}
+
+/**
+ * Lo que una ficha tiene ADEMÁS de su PDF: versiones, otros textos, audio, material. Si se retirase, eso se quedaría en
+ * una carpeta camino de la Papelera sin que nada lo nombrase (encargo 13 de BiblioLud, M-15).
+ */
+function masQueSuPdf(d) {
+    const l = [];
+    const nv = (d.versiones || []).filter((v) => v?.nombre_archivo).length;
+    if (nv) l.push(`${nv} versión(es)`);
+    if ((d.textos || []).length > 1) l.push(`${d.textos.length} textos`);
+    if ((d.audios || []).length) l.push(`${d.audios.length} audio(s)`);
+    if ((d.adjuntos || []).length || d.material_adjunto) l.push('material adjunto');
+    return l;
 }
 
 /**
@@ -366,8 +371,19 @@ export async function unirCapitulos(db, ids, { aplicar = true, titulo = null, fo
     }
     const orden = ordenarPartesLibro([...clave.keys()]).map((n) => clave.get(n));
 
-    const principal = [...docs].sort((a, b) => puntosPrincipal(b) - puntosPrincipal(a)
+    // Una ficha con algo más que su PDF (versiones, textos, audio, material) no se puede RETIRAR: eso se perdería de
+    // vista (M-15). Si es una sola, se queda ella como principal y lo conserva; si son varias, no se une.
+    const conMas = docs.map((d) => ({ d, que: masQueSuPdf(d) })).filter((x) => x.que.length);
+    if (conMas.length > 1) {
+        return {
+            ok: false,
+            motivo: `${conMas.length} de estas fichas tienen más que su PDF (${conMas.slice(0, 3).map((x) => `«${x.d.titulo}»: ${x.que.join(', ')}`).join('; ')}): al unirlas, lo de todas menos una se quedaría sin ficha. Sepáralo o quítalo antes.`,
+            con_mas_que_pdf: conMas.map((x) => ({ id: String(x.d._id), titulo: x.d.titulo, que: x.que })),
+        };
+    }
+    const principal = conMas.length ? conMas[0].d : [...docs].sort((a, b) => puntosPrincipal(b) - puntosPrincipal(a)
         || new Date(a.fecha_ingreso || 0) - new Date(b.fecha_ingreso || 0))[0];
+    if (conMas.length) avisos.push(`Se queda «${principal.titulo}» como ficha del libro porque tiene ${conMas[0].que.join(', ')}: lo conserva.`);
     const otros = docs.filter((d) => String(d._id) !== String(principal._id));
     // Título del libro: el que digas; si no, el de la obra o el más repetido entre los capítulos.
     const cuenta = new Map();
@@ -412,14 +428,33 @@ export async function unirCapitulos(db, ids, { aplicar = true, titulo = null, fo
     }
     if (capitulos.length && r.paginas && pagina - 1 !== r.paginas) capitulos = [];
 
-    // 5) Los capítulos originales → «Capítulos/» del principal (adjunto). Sus hashes, a hashes_anteriores.
+    // 5) Los capítulos originales se COPIAN a «Capítulos/» del principal (adjunto); los originales solo se retiran al
+    //    final, con la ficha ya guardada (M-9): si algo falla por el camino, cada ficha sigue señalando su fichero.
+    //    Sus hashes, a hashes_anteriores.
     const dirCap = path.join(carpetaP, 'Capítulos');
+    const dirCapExistia = await fs.access(dirCap).then(() => true, () => false);
     await fs.mkdir(dirCap, { recursive: true });
     const hashesAnteriores = [...(principal.hashes_anteriores || [])];
-    for (const d of orden) {
-        const h = d.hash_contenido || await calcularHashArchivo(fichero.get(String(d._id))).catch(() => null);
-        if (h) hashesAnteriores.push({ hash: h, hasta: new Date(), capitulo: d.nombre_archivo, doc_origen: d._id });
-        await mover(fichero.get(String(d._id)), path.join(dirCap, await nombreLibre(dirCap, d.nombre_archivo)));
+    const copias = [];   // { origen, copia } — para deshacer o, al final, retirar el original
+    const deshacerCopias = async () => {
+        for (const c of copias) await fs.rm(c.copia, { force: true }).catch(() => {});
+        if (!dirCapExistia) await fs.rmdir(dirCap).catch(() => {});
+        await fs.rm(destino, { force: true }).catch(() => {});
+    };
+    try {
+        for (const d of orden) {
+            const origen = fichero.get(String(d._id));
+            const h = d.hash_contenido || await calcularHashArchivo(origen).catch(() => null);
+            if (h) hashesAnteriores.push({ hash: h, hasta: new Date(), capitulo: d.nombre_archivo, doc_origen: d._id });
+            const copia = path.join(dirCap, await nombreLibre(dirCap, d.nombre_archivo));
+            await fs.copyFile(origen, copia, fs.constants?.COPYFILE_EXCL ?? 1);
+            copias.push({ origen, copia });
+            const [a, b] = await Promise.all([fs.stat(origen), fs.stat(copia)]);
+            if (a.size !== b.size) throw new Error(`copia incompleta de «${d.nombre_archivo}»`);
+        }
+    } catch (e) {
+        await deshacerCopias();
+        return { ok: false, motivo: `no se pudieron copiar los capítulos a «Capítulos/» (${e.message}): no se ha cambiado nada` };
     }
 
     // 6) Datos: los huecos del principal se rellenan con los de los capítulos; autores y palabras clave se UNEN.
@@ -438,8 +473,11 @@ export async function unirCapitulos(db, ids, { aplicar = true, titulo = null, fo
             if (vacio(principal[k]) && vacio(set[k])) set[k] = v;
         }
         if (o.cdu) cdus.push({ cdu: o.cdu, fuente: fuenteCduDoc(o) });
+        // La copia archivada guarda qué ficheros nombraba (versiones, textos): solo se aligera de lo regenerable.
+        // Lo que esa ficha ya tenía fundido pasa tal cual a la lista del principal (no se anida ni se pierde).
         const ficha = { ...o };
-        for (const k of ['imagenes', 'mantenimiento', 'campanas', 'textos', 'versiones', 'documentos_fusionados']) delete ficha[k];
+        for (const k of ['imagenes', 'mantenimiento', 'campanas', 'documentos_fusionados']) delete ficha[k];
+        for (const f of (o.documentos_fusionados || [])) fusionados.push(f);
         fusionados.push({ _id: o._id, fecha_fusion: new Date(), motivo: 'capítulo unido', ficha });
     }
     if (autores.length > (principal.autores || []).length) set.autores = autores;
@@ -455,7 +493,12 @@ export async function unirCapitulos(db, ids, { aplicar = true, titulo = null, fo
         titulo: tituloLibro,
         tipo_recurso: 'libro',
         nombre_archivo: nombreLibro,
-        formatos: ['pdf'],
+        // El PDF cosido + lo que la ficha conserva (sus versiones en otros formatos, su audio): M-9.
+        formatos: [...new Set(['pdf',
+            ...(principal.versiones || []).map((v) => v?.formato).filter(Boolean),
+            ...((principal.audios || []).length ? ['audio'] : []),
+            ...(principal.formatos || []).filter((f) => f === 'papel'),
+        ])],
         paginas: r.paginas || plan.paginas || null,
         hash_contenido: hash, hash_fecha: new Date(), hash_mtime: st.mtimeMs, hash_tamano: st.size,
         hashes_anteriores: hashesAnteriores,
@@ -471,17 +514,36 @@ export async function unirCapitulos(db, ids, { aplicar = true, titulo = null, fo
     const unset = {};
     const obraId = principal.obra || otros.find((o) => o.obra)?.obra || null;
     for (const k of CAMPOS_TOMO) if (principal[k] !== undefined) unset[k] = '';
-    // Su texto principal es el PDF cosido: el selector de textos viejo apuntaba al capítulo.
-    if (principal.textos) unset.textos = '';
+    // Su texto principal es el PDF cosido: la entrada del selector que apuntaba al capítulo pasa a él; las demás
+    // (sus versiones) se quedan.
+    if (principal.textos) {
+        const rutaCap = `${principal.ruta_base}/${principal.nombre_archivo}`;
+        const resto = principal.textos.filter((t) => t?.ruta !== rutaCap);
+        if (resto.length) {
+            set.textos = [{ ruta: `${principal.ruta_base}/${nombreLibro}`, titulo: path.basename(nombreLibro, '.pdf'), formato: 'pdf', orden: 1 },
+                ...resto.map((t, i) => ({ ...t, orden: i + 2 }))];
+        } else unset.textos = '';
+    }
 
     const update = {
         $set: set,
         $push: { alertas_agente: { $each: [`Unidos ${docs.length} capítulos en un solo PDF («${nombreLibro}», ${r.paginas || '?'} págs.${capitulos.length ? `, índice de ${capitulos.length}` : ''}). Los originales quedan en «Capítulos/»; retirados: ${otros.map((o) => o._id).join(', ')}.`, ...avisos] } },
     };
     if (Object.keys(unset).length) update.$unset = unset;
-    await col.updateOne({ _id: principal._id }, update);
+    try {
+        await col.updateOne({ _id: principal._id }, update);
+    } catch (e) {
+        await deshacerCopias();
+        return { ok: false, motivo: `la base no guardó la ficha unida (${e.message}): no se ha cambiado nada` };
+    }
 
-    // 7) Retirar los demás: referencias al principal, id redirigido, carpeta (ya sin su PDF) a la Papelera.
+    // 7) Ficha guardada: los capítulos originales ya están copiados en «Capítulos/» → se retiran de su sitio. Si uno
+    //    no se puede quitar, queda duplicado (nunca perdido) y se avisa.
+    for (const c of copias) {
+        await fs.rm(c.origen, { force: true }).catch((e) => console.warn(`  ⚠️  «${path.basename(c.origen)}» no se pudo quitar de su sitio (${e.message}): queda duplicado en «Capítulos/».`));
+    }
+
+    // 7b) Retirar los demás: referencias al principal, id redirigido, carpeta (ya sin su PDF) a la Papelera.
     for (const o of otros) {
         await db.collection('selecciones').updateMany({ docs: o._id }, { $addToSet: { docs: principal._id } });
         await db.collection('selecciones').updateMany({ docs: o._id }, { $pull: { docs: o._id } });
@@ -548,7 +610,8 @@ export function lanzarUnirCapitulos({ ids, titulo = null, forzar = false } = {})
     if (trabajo.en_curso) return { ok: false, motivo: 'ya hay una unión en curso' };
     const lista = (Array.isArray(ids) ? ids : String(ids || '').split(',')).map((x) => String(x).trim()).filter((x) => ObjectId.isValid(x));
     if (lista.length < 2) return { ok: false, motivo: 'elige al menos dos documentos' };
-    trabajo = { en_curso: true, fase: 'cosiendo', resultado: null, error: null };
+    // `ids` y `titulo` en el estado: de qué fichas es la unión en curso (M-9).
+    trabajo = { en_curso: true, fase: 'cosiendo', ids: lista, titulo: titulo || null, inicio: new Date(), resultado: null, error: null };
     (async () => {
         try { trabajo.resultado = await unirCapitulos(await conectarDB(), lista, { titulo, forzar }); }
         catch (e) { trabajo.error = e.message; }

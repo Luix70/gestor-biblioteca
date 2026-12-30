@@ -179,6 +179,9 @@ function aplicarOverride(datosBase, override) {
     if (override.orden_estanteria != null) datosBase.orden_estanteria = override.orden_estanteria; // posición en la balda
     if (override.valoracion != null) datosBase.valoracion = override.valoracion;
     if (override.nsfw != null) datosBase.nsfw = override.nsfw;
+    // Marcas personales del administrador (👍/👎 y progreso de lectura 1..5) que el reproceso guarda (M-1).
+    if (override.like === 'up' || override.like === 'down') datosBase.like = override.like;
+    { const l = Math.round(Number(override.leido)); if (l >= 1 && l <= 5) datosBase.leido = l; }
     if (override.nfc) {
         // El sidecar es JSON: las FECHAS viajan como string. Hay que REVIVIRLAS a Date o el $jsonSchema
         // (nfc.fecha_vinculacion es 'date') rechaza el documento y lo manda a Cuarentena.

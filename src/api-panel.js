@@ -452,14 +452,20 @@ export function fusionarArchivosGuia(actuales, entrantes) {
 // Se quedan abiertas a invitados las lecturas del CATÁLOGO (que ya filtran NSFW) y los indicadores agregados
 // sin nombres que el panel les enseña a propósito (cabecera /estado, Dashboard, tráfico de Atlas, uso de IA).
 //  · exactas: la ruta tal cual;  · prefijos: la ruta y todo lo que cuelga de ella («/cuarentena/…»).
+// Tipos de documento que admite el $jsonSchema de `biblioteca` (tipo_recurso): «🔀 Cambiar tipo» no guarda otro.
+const TIPOS_RECURSO = ['libro', 'revista', 'articulo', 'apuntes', 'capitulo', 'software'];
+
 const LECTURAS_SOLO_ADMIN = new Set([
     '/documentos/completar-sinopsis/estado', '/documentos/eliminar-lote/estado', '/isbn/lote/estado',
     '/sanear/estado', '/busqueda/reindexar/estado', '/campanas',
+    '/documentos/unir-capitulos/estado',   // título e ids de la última unión (encargo 13, M-8)
 ]);
 // (Las SELECCIONES no van aquí: cada cuenta lee las suyas y el admin todas — se filtran en sus propias rutas.)
 const PREFIJOS_SOLO_ADMIN = ['/logs', '/inbox', '/cuarentena', '/papelera', '/saneamiento', '/isbn/'];
-// Rutas con un id en medio (ninguna por ahora: el mecanismo se queda para la próxima).
-const PATRONES_SOLO_ADMIN = [];
+// Rutas con un id en medio.
+const PATRONES_SOLO_ADMIN = [
+    /^\/documentos\/[^/]+\/co-capitulos$/,   // títulos de OTRAS fichas (también de adultos): herramienta de admin (M-8)
+];
 
 /** ¿Es esta lectura (GET) solo para el administrador? Pura: la usa el middleware y se puede probar sola. */
 export function lecturaSoloAdmin(ruta) {
@@ -2436,8 +2442,11 @@ export function rutasPanel() {
             // A la PAPELERA (nunca borrar): reciclar el fichero/carpeta del adjunto.
             const conta = await stat(abs).then((s) => s.isDirectory(), () => null);
             if (conta === null) { /* ya no está en disco: solo se quita del registro */ }
-            else if (conta) await reciclarCarpeta(abs, `adjunto-borrado-${doc.titulo || doc._id}`).catch(() => {});
-            else await reciclar([abs], `adjunto-borrado-${doc.titulo || doc._id}`).catch(() => {});
+            else if (conta) await reciclarCarpeta(abs, `adjunto-borrado-${doc.titulo || doc._id}`).catch(() => null);
+            else await reciclar([abs], `adjunto-borrado-${doc.titulo || doc._id}`).catch(() => null);
+            // Si la Papelera no lo admitió, sigue en la carpeta: la ficha no deja de nombrarlo (M-7).
+            if (conta !== null && await stat(abs).then(() => true, () => false))
+                return res.status(500).json({ ok: false, motivo: 'la Papelera no admitió el adjunto: sigue en su carpeta y en la ficha' });
             const adjuntos = (doc.adjuntos || []).filter((a) => a.nombre !== nombre);
             await db.collection('biblioteca').updateOne({ _id: doc._id }, { $set: { adjuntos, material_adjunto: adjuntos.length, fecha_actualizacion: new Date() } });
             res.json({ ok: true, nombre, material_adjunto: adjuntos.length });
@@ -2769,22 +2778,44 @@ export function rutasPanel() {
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
 
-    // CAMBIAR TIPO (individual o LOTE): reclasifica a mano el tipo_recurso (libro/revista) y/o marca cómic
-    // (naturaleza). Rápido y fiable cuando el usuario SABE lo que es (p. ej. una serie de libros Apress con
-    // ISSN que la ingesta temprana marcó revista). NO re-aloja el fichero por sí solo (la Integridad/Conformador
-    // ajustan ruta_base luego, o un reproceso lo re-archiva en libros/). Solo admin.
+    // CAMBIAR TIPO (individual o LOTE): reclasifica a mano el tipo_recurso y/o la marca de cómic (naturaleza). Rápido
+    // y fiable cuando el usuario SABE lo que es (p. ej. una serie de libros Apress con ISSN que la ingesta temprana
+    // marcó revista). NO re-aloja el fichero por sí solo (la Integridad/Conformador ajustan ruta_base luego, o un
+    // reproceso lo re-archiva en libros/). Solo admin.
+    //   · `tipo`: uno de TIPOS_RECURSO (los del $jsonSchema). Otro valor → 400; antes se guardaba «libro» sin decirlo,
+    //     y «Capítulo»/«Software» del diálogo convertían la ficha en libro (encargo 13 de BiblioLud, M-4). Sin `tipo`
+    //     y con `comic:true` vale «libro», como siempre.
+    //   · `comic`: true marca cómic; false QUITA la marca (solo si la ficha es 'comic'); ausente no la toca.
     r.post('/documentos/cambiar-tipo', async (req, res) => {
         try {
             if (!(await verificarPasswordAdmin(req.body?.password))) return res.status(403).json({ ok: false, motivo: 'contraseña de administrador incorrecta' });
             const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).filter((id) => ObjectId.isValid(id)).map((id) => new ObjectId(id));
-            const tipo = ['libro', 'revista', 'articulo', 'apuntes'].includes(req.body?.tipo) ? req.body.tipo : 'libro'; // libro por defecto
-            const comic = !!req.body?.comic;
             if (!ids.length) return res.status(400).json({ ok: false, motivo: 'sin documentos' });
+            const maximo = Number(process.env.CAMBIAR_TIPO_MAX) || 5000;
+            if (ids.length > maximo) return res.status(413).json({ ok: false, motivo: `demasiados documentos de una vez (${ids.length}; máximo ${maximo})` });
+            const pedido = req.body?.tipo;
+            const comicPedido = req.body?.comic;
+            let tipo;
+            if (pedido == null || pedido === '') {
+                if (comicPedido !== true) return res.status(400).json({ ok: false, motivo: `falta el tipo (${TIPOS_RECURSO.join(', ')})` });
+                tipo = 'libro';
+            } else if (TIPOS_RECURSO.includes(pedido)) {
+                tipo = pedido;
+            } else {
+                return res.status(400).json({ ok: false, motivo: `tipo desconocido «${String(pedido).slice(0, 40)}» (admitidos: ${TIPOS_RECURSO.join(', ')})` });
+            }
+            const comic = comicPedido === true;
             const db = await conectarDB();
+            const bib = db.collection('biblioteca');
             const set = { tipo_recurso: tipo, fecha_actualizacion: new Date() };
             if (comic) set.naturaleza = 'comic';
-            const r2 = await db.collection('biblioteca').updateMany({ _id: { $in: ids } }, { $set: set });
-            res.json({ ok: true, modificados: r2.modifiedCount, tipo, comic });
+            const r2 = await bib.updateMany({ _id: { $in: ids } }, { $set: set });
+            let sinComic = 0;
+            if (comicPedido === false) {
+                const r3 = await bib.updateMany({ _id: { $in: ids }, naturaleza: 'comic' }, { $unset: { naturaleza: '' }, $set: { fecha_actualizacion: new Date() } });
+                sinComic = r3.modifiedCount;
+            }
+            res.json({ ok: true, modificados: r2.modifiedCount, tipo, comic, ...(sinComic ? { sin_comic: sinComic } : {}) });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
 

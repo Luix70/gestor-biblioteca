@@ -22,8 +22,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ObjectId } from 'mongodb';
-import { carpetaDeDoc, EXT_DOC, numeroPaginasPdf } from '../mantenimiento/util-mantenimiento.js';
-import { ficheroDelDoc } from './hash-doc.js';
+import { carpetaDeDoc, EXT_DOC, numeroPaginasPdf, nombreEnDisco } from '../mantenimiento/util-mantenimiento.js';
 import { calcularHashArchivo } from './hash-archivo.js';
 import { reciclar } from './papelera.js';
 import { cabecera, firmaValida } from './saneamiento.js';
@@ -75,6 +74,55 @@ async function moverFichero(origen, destino) {
     await fs.rm(origen);
 }
 
+/** ¿La ruta web de `textos[]` nombra el fichero `nombre`? (misma forma Unicode o no). */
+function nombraFichero(ruta, nombre) {
+    if (!ruta || !nombre) return false;
+    const a = path.basename(String(ruta)).normalize('NFC');
+    const b = path.basename(String(nombre)).normalize('NFC');
+    return a === b;
+}
+
+/**
+ * Lleva el fichero anterior (apartado como «.saliente-*» en su carpeta) a su destino, con su nombre de antes.
+ * @returns {Promise<string>} dónde ha quedado
+ */
+async function sacarFicheroAnterior(apartado, nombreAnterior, actual, doc) {
+    if (actual === 'papelera') {
+        // Se le devuelve su nombre en un temporal hermano para que en la Papelera se llame como se llamaba.
+        const conNombre = path.join(path.dirname(apartado), `.saliente-${Date.now()}`, nombreAnterior);
+        await fs.mkdir(path.dirname(conNombre), { recursive: true });
+        await fs.rename(apartado, conNombre);
+        const sub = await reciclar([conNombre], `fichero-sustituido-${nombreSeguro(doc.titulo)}`);
+        if (!sub || (await existe(conNombre))) {
+            // reciclar CONSERVA el original si no pudo copiarlo: se devuelve a su apartado y lo trata quien llama.
+            await fs.rename(conNombre, apartado).catch(() => {});
+            await fs.rm(path.dirname(conNombre), { recursive: true, force: true }).catch(() => {});
+            throw new Error('la Papelera no lo admitió');
+        }
+        await fs.rm(path.dirname(conNombre), { recursive: true, force: true }).catch(() => {});
+        return path.join(sub, nombreAnterior);
+    }
+    if (actual === 'reingestar') {
+        const destino = await rutaLibre(path.join(DIR_INBOX, nombreAnterior));
+        await moverFichero(apartado, destino);
+        return destino;
+    }
+    const dep = await rutaLibre(path.join(DIR_CUARENTENA, CATEGORIA_REVISION, `${nombreSeguro(doc.titulo)}-${String(doc._id).slice(-6)}`));
+    await fs.mkdir(dep, { recursive: true });
+    const destino = path.join(dep, nombreAnterior);
+    await moverFichero(apartado, destino);
+    // Lo que el panel de Cuarentena enseña de un depósito (título + motivo).
+    await fs.writeFile(path.join(dep, 'estado.json'), JSON.stringify({
+        titulo: `Retirado de «${doc.titulo}»`,
+        error: { tipo: 'revision', mensaje: `Fichero sustituido en la ficha ${doc._id}: revisar qué es antes de reingestarlo o descartarlo.` },
+        fecha: new Date().toISOString(),
+        doc_id: String(doc._id),
+        ruta_base: doc.ruta_base || null,
+        hash: doc.hash_contenido || null,
+    }, null, 2), 'utf8');
+    return destino;
+}
+
 /**
  * @param {object} opciones
  * @param {string} opciones.rutaTmp         el fichero subido (temporal de multer)
@@ -107,60 +155,54 @@ export async function reemplazarFicheroDoc(db, id, { rutaTmp, nombreOriginal, ac
     const otro = await bib.findOne({ $or: [{ hash_contenido: hash }, { 'hashes_anteriores.hash': hash }], _id: { $ne: doc._id } }, { projection: { titulo: 1 } });
     if (otro) return { ok: false, motivo: `ese fichero ya está en la biblioteca: «${otro.titulo}» (${otro._id})`, duplicadoDe: String(otro._id) };
 
-    // 2) El fichero actual (puede faltar en disco: entonces solo se coloca el nuevo).
-    const abs = await ficheroDelDoc(doc).catch(() => null);
+    // 2) El fichero actual: SOLO el que nombra la ficha (`nombre_archivo`, tolerando otra forma Unicode). Si no está,
+    //    no se toma «el único documento de la carpeta»: podría ser una versión o un adjunto, y saldría de la carpeta
+    //    sin que nada lo dijera (encargo 13 de BiblioLud, M-12). Sin él, solo se coloca el nuevo y no se toca nada más.
+    let entradas = [];
+    try { entradas = await fs.readdir(carpeta); } catch { /* carpeta aún no existe */ }
+    const realActual = doc.nombre_archivo ? nombreEnDisco(entradas, path.basename(String(doc.nombre_archivo))) : null;
+    const abs = realActual ? path.join(carpeta, realActual) : null;
 
-    // 3) Colocar el nuevo en la carpeta. Si se llama igual que el actual, el actual sale antes (paso 4) y el nuevo
-    //    entra con su nombre; para eso se deja primero en un temporal de la propia carpeta.
+    // 3) El nuevo entra primero en un temporal de la propia carpeta (por si se llama igual que el actual).
     await fs.mkdir(carpeta, { recursive: true });
-    const temporal = path.join(carpeta, `.entrante-${Date.now()}${ext}`);
-    await fs.copyFile(rutaTmp, temporal);
-    if ((await fs.stat(temporal)).size !== st.size) {
+    const marca = Date.now();
+    const temporal = path.join(carpeta, `.entrante-${marca}${ext}`);
+    // El actual se APARTA dentro de su carpeta (rename: instantáneo y reversible) y solo sale hacia su destino
+    // DESPUÉS de guardar la ficha (M-2 bis): si algo falla antes, todo vuelve a como estaba; y un fichero que va al
+    // Inbox no llega allí mientras la base aún lo tiene como el fichero de esta ficha.
+    const apartado = abs ? path.join(carpeta, `.saliente-${marca}${path.extname(abs)}`) : null;
+    let final = null;
+    const deshacer = async () => {
+        if (final && (await existe(final)) && !(await existe(temporal))) await fs.rename(final, temporal).catch(() => {});
         await fs.rm(temporal, { force: true }).catch(() => {});
-        return { ok: false, motivo: 'la copia del fichero nuevo a su carpeta salió incompleta: no se ha cambiado nada' };
+        if (apartado && (await existe(apartado)) && !(await existe(abs))) await fs.rename(apartado, abs).catch(() => {});
+    };
+    try {
+        await fs.copyFile(rutaTmp, temporal);
+        if ((await fs.stat(temporal)).size !== st.size) throw new Error('la copia del fichero nuevo a su carpeta salió incompleta');
+        if (abs) await fs.rename(abs, apartado);
+        final = await rutaLibre(path.join(carpeta, nombre));
+        await fs.rename(temporal, final);
+    } catch (e) {
+        await deshacer();
+        return { ok: false, motivo: `${e.message}: no se ha cambiado nada` };
     }
 
-    // 4) Retirar el actual a donde se eligió.
-    let destinoActual = null;
-    if (abs) {
-        try {
-            if (actual === 'papelera') {
-                const sub = await reciclar([abs], `fichero-sustituido-${nombreSeguro(doc.titulo)}`);
-                // reciclar CONSERVA el original si no pudo copiarlo: entonces no se sigue.
-                if (!sub || (await existe(abs))) throw new Error('la Papelera no lo admitió');
-                destinoActual = path.join(sub, path.basename(abs));
-            } else if (actual === 'reingestar') {
-                destinoActual = await rutaLibre(path.join(DIR_INBOX, path.basename(abs)));
-                await moverFichero(abs, destinoActual);
-            } else {
-                const dep = await rutaLibre(path.join(DIR_CUARENTENA, CATEGORIA_REVISION, `${nombreSeguro(doc.titulo)}-${String(doc._id).slice(-6)}`));
-                await fs.mkdir(dep, { recursive: true });
-                destinoActual = path.join(dep, path.basename(abs));
-                await moverFichero(abs, destinoActual);
-                // Lo que el panel de Cuarentena enseña de un depósito (título + motivo).
-                await fs.writeFile(path.join(dep, 'estado.json'), JSON.stringify({
-                    titulo: `Retirado de «${doc.titulo}»`,
-                    error: { tipo: 'revision', mensaje: `Fichero sustituido en la ficha ${doc._id}: revisar qué es antes de reingestarlo o descartarlo.` },
-                    fecha: new Date().toISOString(),
-                    doc_id: String(doc._id),
-                    ruta_base: doc.ruta_base || null,
-                    hash: doc.hash_contenido || null,
-                }, null, 2), 'utf8');
-            }
-        } catch (e) {
-            // El actual sigue en su sitio: se deshace la entrada del nuevo y no se toca la ficha.
-            await fs.rm(temporal, { force: true }).catch(() => {});
-            return { ok: false, motivo: `no se pudo retirar el fichero actual (${e.message}): no se ha cambiado nada` };
-        }
-    }
-    const final = await rutaLibre(path.join(carpeta, nombre));
-    await fs.rename(temporal, final);
-
-    // 5) La ficha: mismo todo; nuevo fichero, hash, formato, páginas.
+    // 4) La ficha: mismo todo; nuevo fichero, hash, formato, páginas. Lo que describía al fichero ANTERIOR se pone
+    //    al día (M-2): la entrada de `textos[]` que lo nombraba (el selector del lector), el índice de capítulos (era
+    //    del PDF anterior) e `isbn_fichero` (el ISBN de aquel fichero, no del nuevo).
     const stFinal = await fs.stat(final);
     const fmtNuevo = FORMATO_POR_EXT[ext];
     const fmtViejo = doc.nombre_archivo ? FORMATO_POR_EXT[path.extname(doc.nombre_archivo).toLowerCase()] : null;
-    const formatos = [...new Set([...(doc.formatos || []).filter((f) => f !== fmtViejo), fmtNuevo].filter(Boolean))];
+    // Otro texto del mismo formato (una versión) mantiene ese formato en la ficha.
+    const otrosFormatos = new Set([
+        ...(doc.versiones || []).map((v) => v.formato),
+        ...(doc.textos || []).filter((t) => !nombraFichero(t.ruta, doc.nombre_archivo)).map((t) => t.formato),
+    ].filter(Boolean));
+    const formatos = [...new Set([
+        ...(doc.formatos || []).filter((f) => f !== fmtViejo || otrosFormatos.has(f)),
+        fmtNuevo,
+    ].filter(Boolean))];
     const ahora = new Date();
     const set = {
         nombre_archivo: path.basename(final),
@@ -169,13 +211,22 @@ export async function reemplazarFicheroDoc(db, id, { rutaTmp, nombreOriginal, ac
         fecha_actualizacion: ahora,
     };
     if (doc.tamanos) set['tamanos.principal'] = stFinal.size;
+    if (Array.isArray(doc.textos) && doc.textos.some((t) => nombraFichero(t.ruta, doc.nombre_archivo))) {
+        set.textos = doc.textos.map((t) => (nombraFichero(t.ruta, doc.nombre_archivo)
+            ? { ...t, ruta: `${doc.ruta_base}/${path.basename(final)}`, titulo: path.basename(final, ext), formato: fmtNuevo || t.formato }
+            : t));
+    }
     const unset = {};
     if (ext === '.pdf') {
         const n = await numeroPaginasPdf(final).catch(() => 0);
         if (n) set.paginas = n;
+        else if (doc.paginas) unset.paginas = '';
     } else if (doc.paginas) {
         unset.paginas = '';   // las páginas eran las del fichero anterior
     }
+    if (doc.capitulos) unset.capitulos = '';
+    if (doc.capitulos_incompleto) unset.capitulos_incompleto = '';
+    if (doc.isbn_fichero) unset.isbn_fichero = '';
     const destinoLegible = { papelera: 'a la Papelera', reingestar: 'al Inbox (se catalogará aparte)', revision: 'a Cuarentena/revision' }[actual];
     const update = {
         $set: set,
@@ -185,7 +236,29 @@ export async function reemplazarFicheroDoc(db, id, { rutaTmp, nombreOriginal, ac
     // reingestarse o a revisión no: la ingesta lo tomaría por esta ficha y lo reciclaría sin catalogarlo.
     if (actual === 'papelera' && doc.hash_contenido) update.$push.hashes_anteriores = { hash: doc.hash_contenido, hasta: ahora };
     if (Object.keys(unset).length) update.$unset = unset;
-    await bib.updateOne({ _id: doc._id }, update);
+    try {
+        await bib.updateOne({ _id: doc._id }, update);
+    } catch (e) {
+        await deshacer();
+        return { ok: false, motivo: `no se pudo guardar la ficha (${e.message}): no se ha cambiado nada` };
+    }
+
+    // 5) Ficha guardada: ahora sí, el anterior sale hacia donde se eligió. Si no puede salir, se queda en la carpeta
+    //    con su nombre (o «… (anterior)») y se avisa: nunca se pierde.
+    let destinoActual = null;
+    let avisoActual = null;
+    if (abs) {
+        try {
+            destinoActual = await sacarFicheroAnterior(apartado, path.basename(abs), actual, doc);
+        } catch (e) {
+            const queda = await rutaLibre(path.join(carpeta, realActual === path.basename(final)
+                ? `${path.basename(realActual, path.extname(realActual))} (anterior)${path.extname(realActual)}`
+                : realActual));
+            await fs.rename(apartado, queda).catch(() => {});
+            avisoActual = `el fichero anterior no pudo ir ${destinoLegible} (${e.message}): se ha quedado en la carpeta como «${path.basename(queda)}»`;
+            await bib.updateOne({ _id: doc._id }, { $push: { alertas_agente: `⚠️ ${avisoActual}.` } }).catch(() => {});
+        }
+    }
 
     // 6) Las imágenes salían del fichero anterior: se vuelven a extraer del nuevo (las manuales se conservan).
     const actualizado = await bib.findOne({ _id: doc._id });
@@ -199,5 +272,6 @@ export async function reemplazarFicheroDoc(db, id, { rutaTmp, nombreOriginal, ac
         destinoActual: destinoActual ? path.relative(RAIZ, String(destinoActual)) : null,
         imagenes: img.ok ? img.n : 0,
         avisoImagenes: img.ok ? null : img.motivo,
+        ...(avisoActual ? { avisoActual } : {}),
     };
 }

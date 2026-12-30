@@ -6604,3 +6604,84 @@ RESPUESTA AL ENCARGO 12 · 2026-12-30
       POST /inbox/inspeccion: 409 con `propuesta_pendiente` si hay otra sin revisar; acepta `descartarAnterior`.
       GET /inbox/inspeccion/estado: `acabo`, `reservada_hasta`. POST /inbox/inspeccion/aplicar: 409 con `faltan`.
       Empaquetar: lo que no son láminas se queda en la carpeta, y con documentos sobrantes la carpeta queda «omitir».
+
+RESPUESTA AL ENCARGO 13 · 2026-12-30
+    Ficha de trabajo II (sección M). Cada punto comprobado en el código antes de tocarlo. Estado: en el CÓDIGO (commit
+    de este día), NO desplegado aún en el NAS. Sin scripts que ejecutar: son arreglos de cómo actúan las acciones, no
+    de datos ya guardados.
+    SE PERDÍA ALGO
+    · M-1 · CORREGIDO. Reprocesar mira ANTES qué hay en la carpeta. Con fichero-documento, TODO lo que no es el libro,
+      sus versiones ni lo regenerable (registro.json/.marc.xml, *.meta.json, .ruta_fija, imágenes sueltas de la raíz,
+      que se re-extraen) viaja con él en la carpeta «libro-material» del Inbox: los `adjuntos[]`, el material antiguo
+      sin `adjuntos[]`, el audio y los textos añadidos después, «Capítulos/»… («solo admin» se conserva de los
+      adjuntos que lo tenían). Las versiones viajan sueltas al Inbox también en ese camino (antes solo en el otro).
+      El sidecar guarda `like` y `leido`, y la ingesta los vuelve a poner.
+      Lo que NO viaja como material: el audio y los textos vuelven como material de la ficha, no como reproductor
+      ni como textos del selector (la ingesta «libro-material» no los reconoce); hay que volver a añadirlos con
+      «Completar» si se quieren en el reproductor. Nada se pierde, pero se pierde ese enlace.
+    · M-11 · CORREGIDO (con `ok:false`). Un documento que no es un solo fichero ni un escaneo (audiolibro de pistas,
+      libro HTML, software…) y un escaneo que tiene más ficheros que sus imágenes ya no se reprocesan: contesta
+      `ok:false` con `motivo`, `quedarian` (hasta 50 rutas relativas) y `n_quedarian`, antes de tocar nada.
+      Con fichero-documento, la carpeta entera viaja (M-1). Si la carpeta es COMPARTIDA con otra ficha no se recicla,
+      así que no se comprueba (y solo viajan sus `adjuntos[]`, como antes: lo demás puede ser de la otra).
+    · M-1 bis · CORREGIDO. Primero se recicla la carpeta y después se borra la ficha. Si la Papelera no la admite,
+      la ficha se queda y se contesta `ok:false`; al reprocesar se deshace además lo que ya se había dejado en el
+      Inbox. Vale también para «Eliminar», el descarte de un alta y el borrado por lotes (ese ya contaba `ok:false`
+      como fallido). Lo que va al Inbox se escribe con nombre oculto («.…») y se renombra al acabar: el vigilante no
+      ve una carpeta o un zip a medias.
+    · M-12 · CORREGIDO en parte. Sustituir el fichero ya no toma «el único documento de la carpeta»: solo el que
+      nombra `nombre_archivo` (tolerando otra forma Unicode). DESCARTADO contestar `ok:false` cuando falta: se
+      coloca el nuevo y no se toca nada más (es justo el uso de reparar una ficha cuyo fichero se perdió). El
+      `ficheroDelDoc` tolerante sigue para el hash y el cotejo de contenido, que no mueven ficheros.
+    · M-15 · CORREGIDO. Si una de las fichas tiene más que su PDF (versiones, más de un texto, audio, material), se
+      queda ELLA como ficha del libro y lo conserva (aviso en el plan). Si son dos o más, no se une: el plan y la
+      unión contestan `ok:false` con `motivo` y `con_mas_que_pdf` ([{id, titulo, que}]). La copia archivada en
+      `documentos_fusionados` conserva ya `versiones` y `textos`, y lo que esa ficha tuviera fundido pasa a la lista
+      del principal en vez de borrarse.
+    · M-3 · CORREGIDO. La ficha separada no hereda `adjuntos`, `material_adjunto`, `audios`, `capitulos`,
+      `capitulos_incompleto`, `ruta_fija` ni `documentos_fusionados`; la copia (sin ficha archivada) tampoco `like` ni
+      `leido`. Una ficha restaurada del archivo conserva sus propias marcas.
+    · M-6 · CORREGIDO. Reemplazar un adjunto: si la Papelera no admite el viejo, `ok:false` y no se pisa.
+    · M-7 · CORREGIDO. Borrar un adjunto: si sigue en la carpeta, 500 con `ok:false` y la ficha lo sigue nombrando.
+    · M-2 · CORREGIDO. Sustituir pone al día la entrada de `textos[]` que nombraba el fichero viejo y quita
+      `capitulos`, `capitulos_incompleto` e `isbn_fichero` (eran del fichero anterior); el formato viejo se queda si
+      una versión lo tiene. M-2 bis: el viejo se aparta dentro de su carpeta y solo sale hacia su destino (Papelera,
+      Inbox, revisión) DESPUÉS de guardar la ficha; si algo falla antes, todo vuelve a como estaba y no queda ningún
+      «.entrante-*». Si ya guardada no puede salir, se queda en la carpeta («… (anterior)» si choca) y la respuesta
+      añade `avisoActual`.
+    · M-9 · CORREGIDO en parte. Los capítulos se COPIAN a «Capítulos/», se guarda la ficha y solo entonces se
+      quitan los originales; si falla antes, se deshacen las copias y el PDF cosido. `formatos` = pdf + los de sus
+      versiones (+ audio, papel); los textos de sus versiones se quedan en el selector. El estado lleva `ids`,
+      `titulo` e `inicio`. PENDIENTE: el estado sigue en memoria (se pierde al reiniciar) y no hay ruta que deshaga
+      una unión.
+    PRIVACIDAD
+    · M-5 · CORREGIDO. Añadir a un elemento ya reservado conserva «solo admin»; se quita solo con su botón.
+    · M-8 · CORREGIDO. GET /documentos/:id/co-capitulos y GET /documentos/unir-capitulos/estado son solo de
+      administrador (403 «solo administradores», como el resto de lecturas de admin).
+    LO DEMÁS
+    · M-4 · CORREGIDO. Se admiten los seis tipos del esquema (libro, revista, articulo, apuntes, capitulo, software);
+      otro → 400. Sin `tipo` solo vale con `comic:true` (libro, como antes). `comic:false` QUITA la marca de cómic
+      (la respuesta añade `sin_comic` con cuántas); sin `comic` no se toca. Tope `CAMBIAR_TIPO_MAX` (5000) → 413.
+      El panel antiguo: elegir «Libro» quita la marca de cómic; Revista/Artículo/… no la tocan.
+    · M-10 · CORREGIDO. «Ninguna»: si el ISBN puesto es uno de los rechazados, se quitan `isbn`, `isbn_provisional`,
+      `isbn_dudoso` (e `isbn_candidatos`), con entrada en `deshacer`; la respuesta añade `isbn_quitado`. Un ISBN que
+      no era candidato (del fichero, a mano) se queda.
+    · M-13 · CORREGIDO. Confirmar a mano el ISBN (o elegir la candidata que ya estaba puesta) quita
+      `isbn_provisional`, `isbn_dudoso`, las candidatas e `isbn_probable` aunque la autoridad no aporte nada, y
+      contesta `aplicado` (en «elegir-edicion», `ok:true`).
+    · M-14 · CORREGIDO. Eliminar versiones exige que alguno de los que se quedan esté en el disco; si no, `ok:false`
+      sin tocar nada. Si se va el principal, pasa a principal la primera versión que SÍ está.
+    · Por comprobar (completar-doc, `naturaleza: null`): DESCARTADO como fallo — el $jsonSchema vivo de `biblioteca`
+      no restringe `naturaleza`, así que no se rechazaba. Aun así ahora se hace `$unset` (no se guardan nulos).
+    QUÉ CAMBIA PARA UN CLIENTE (todo son campos nuevos o `ok:false` nuevos; ningún campo cambia de nombre)
+    · POST /documentos/:id/reprocesar: `ok:false` + `quedarian`/`n_quedarian` (M-11) o + motivo de la Papelera
+      (M-1 bis); en éxito, la respuesta del camino con material añade `versiones`; la de escaneo, `versiones` si hubo.
+    · POST /documentos/:id/eliminar, /descartar: pueden contestar `ok:false` (la Papelera no admitió la carpeta).
+    · POST /api/documentos/:id/fichero/reemplazar: `avisoActual` opcional.
+    · POST /documentos/unir-capitulos/plan y /unir-capitulos: `ok:false` + `con_mas_que_pdf`.
+      GET /documentos/unir-capitulos/estado: solo admin; añade `ids`, `titulo`, `inicio`.
+    · GET /documentos/:id/co-capitulos: solo admin.
+    · POST /documentos/cambiar-tipo: 400 con tipo desconocido; 413 por encima del tope; `sin_comic` opcional.
+    · POST /documentos/:id/elegir-edicion con «ninguna»: `isbn_quitado` opcional.
+    · POST …/adjuntos/borrar: 500 `ok:false` si la Papelera no lo admitió; …/adjuntos/reemplazar: `ok:false` igual.
+    · POST …/versiones/eliminar: `ok:false` si los que quedan no están en el disco.

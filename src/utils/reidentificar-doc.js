@@ -347,12 +347,27 @@ export async function elegirEdicion(db, id, { isbn = null, ninguna = false } = {
     const doc = await db.collection('biblioteca').findOne({ _id });
     if (!doc) return { ok: false, motivo: 'documento no encontrado' };
     if (ninguna) {
-        await db.collection('biblioteca').updateOne({ _id }, {
-            $unset: { ediciones_candidatas: '', ediciones_candidatas_fecha: '', isbn_probable: '' },
-            $set: { edicion_descartada: true },
-            $push: { alertas_agente: 'Ediciones candidatas descartadas a mano: ninguna era la de este ejemplar.' },
-        });
-        return { ok: true, descartadas: true };
+        // Si el ISBN puesto es UNO DE LOS RECHAZADOS (el provisional o dudoso que se asignó entre esas candidatas), se
+        // quita también: no es el de este ejemplar (M-10). Un ISBN que no era candidato (del fichero, puesto a mano)
+        // se queda. Lo que se quita queda en `deshacer`.
+        const rechazados = new Set((doc.ediciones_candidatas || []).flatMap((c) => variantesISBN(c.isbn)));
+        const isbnRechazado = doc.isbn && variantesISBN(doc.isbn).some((v) => rechazados.has(v));
+        const unset = { ediciones_candidatas: '', ediciones_candidatas_fecha: '', isbn_probable: '' };
+        const antes = {};
+        if (isbnRechazado) {
+            Object.assign(unset, { isbn: '', isbn_provisional: '', isbn_dudoso: '' });
+            for (const k of ['isbn', 'isbn_provisional', 'isbn_dudoso', 'isbn_candidatos']) if (doc[k] !== undefined) antes[k] = doc[k];
+            if (doc.isbn_candidatos) unset.isbn_candidatos = '';
+        }
+        const update = {
+            $unset: unset,
+            $set: { edicion_descartada: true, fecha_actualizacion: new Date() },
+            $push: { alertas_agente: `Ediciones candidatas descartadas a mano: ninguna era la de este ejemplar.${isbnRechazado ? ` Se quita el ISBN ${doc.isbn}, que era una de ellas.` : ''}` },
+        };
+        if (isbnRechazado) update.$push.deshacer = { fecha: new Date(), origen: 'elegir-edicion-ninguna', antes };
+        await db.collection('biblioteca').updateOne({ _id }, update);
+        if (isbnRechazado) await indexarDoc(db, _id).catch(() => {});
+        return { ok: true, descartadas: true, ...(isbnRechazado ? { isbn_quitado: doc.isbn } : {}) };
     }
     const elegido = validarISBN(isbn);
     const esCandidata = (doc.ediciones_candidatas || []).some((c) => variantesISBN(c.isbn).includes(elegido));
@@ -809,6 +824,26 @@ export async function reidentificarDoc(db, doc, { aplicar = false, usarApis = tr
     const textoPortadas = !portadas ? ''
         : portadas.aplicada ? ` · portada nueva (${portadas.aplicada.fuente}, ${portadas.aplicada.ancho}×${portadas.aplicada.alto}: ${portadas.aplicada.motivo})`
         : portadas.candidatas.length ? ` · ${portadas.candidatas.length} portada(s) candidata(s) en la ficha` : '';
+
+    // CONFIRMAR A MANO el ISBN que ya tenía (provisional o dudoso, o elegir la candidata que ya estaba puesta) es ya un
+    // cambio aunque la autoridad no aporte nada: se quitan las marcas de duda y las candidatas (encargo 13 de
+    // BiblioLud, M-13). Antes salía «no aportó nada nuevo» (ok:false en «¿Cuál es tu edición?») sin confirmar nada.
+    const marcasDeDuda = ['isbn_provisional', 'isbn_dudoso', 'ediciones_candidatas', 'ediciones_candidatas_fecha', 'isbn_probable']
+        .filter((k) => doc[k] !== undefined);
+    if (aplicar && manual && !dudoso && !provisional && Object.keys(set).length === 0 && marcasDeDuda.length) {
+        const antes = Object.fromEntries(marcasDeDuda.map((k) => [k, doc[k]]));
+        await db.collection('biblioteca').updateOne({ _id: doc._id }, {
+            $unset: Object.fromEntries(marcasDeDuda.map((k) => [k, ''])),
+            $set: { fecha_actualizacion: new Date() },
+            $push: {
+                alertas_agente: `ISBN ${isbn} confirmado a mano: deja de ser provisional/dudoso.`,
+                deshacer: { fecha: new Date(), origen: 'reidentificar', isbn, via, antes },
+            },
+        });
+        await indexarDoc(db, doc._id).catch(() => {});
+        await regenerarSidecarsDoc(db, doc, carpeta).catch(() => {});
+        return { estado: 'aplicado', isbn, via, titulo: doc.titulo, resumen: `isbn=${isbn} confirmado a mano${textoPortadas}`, set: {} };
+    }
 
     if (Object.keys(set).length === 0) {
         if (portadas?.aplicada) {

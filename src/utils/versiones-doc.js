@@ -113,9 +113,12 @@ export async function versionesDeDoc(db, id) {
 // ── Separar ───────────────────────────────────────────────────────────────────────────────────────────────
 
 // Lo que NO pasa a la ficha separada: es de la principal (sus versiones, sus imágenes, su estado interno) o se
-// rehace (portada, sidecars, mantenimiento).
+// rehace (portada, sidecars, mantenimiento). Tampoco lo que nombra FICHEROS que se quedan en la carpeta de la
+// principal —material, audio, índice de capítulos, árbol fijo, capítulos unidos—: la separada solo se lleva su
+// fichero, y heredarlos la haría señalar cosas que no están en la suya (encargo 13 de BiblioLud, M-3).
 const NO_PASA = ['versiones', 'textos', 'imagenes', 'portada', 'sidecars_fecha', 'mantenimiento', 'mantenimiento_firma',
-    'campanas', 'colecciones_adicionales', 'cdus_alternativas', 'nfc', 'ruta_base', 'portadas_candidatas'];
+    'campanas', 'colecciones_adicionales', 'cdus_alternativas', 'nfc', 'ruta_base', 'portadas_candidatas',
+    'adjuntos', 'material_adjunto', 'audios', 'capitulos', 'capitulos_incompleto', 'ruta_fija', 'documentos_fusionados'];
 
 /**
  * Saca la versión `nombre` de la ficha `id` a su propia ficha. Devuelve `{ ok, id, restaurada }` (`restaurada` = se
@@ -147,7 +150,7 @@ export async function separarVersion(db, id, nombre) {
         if (v.isbn) nueva.isbn = v.isbn;
         delete nueva.isbn_fichero;
         // Una copia NO hereda lo que es tuyo de la principal (valoración, lectura) ni su historial.
-        for (const k of ['valoracion', 'hashes_anteriores', 'alertas_agente', 'fecha_actualizacion']) delete nueva[k];
+        for (const k of ['valoracion', 'like', 'leido', 'hashes_anteriores', 'alertas_agente', 'fecha_actualizacion']) delete nueva[k];
     }
     for (const k of NO_PASA) delete nueva[k];
     const ahora = new Date();
@@ -232,6 +235,14 @@ export async function eliminarFicherosDeDoc(db, id, nombres) {
     const quitar = [...new Set((nombres || []).filter((n) => todos.includes(n)))];
     if (!quitar.length) return { ok: false, motivo: 'ninguno de esos ficheros es de esta ficha' };
     if (quitar.length === todos.length) return { ok: false, todos: true, motivo: 'son todos sus ficheros: eso es eliminar el documento entero' };
+    // «Nunca todos» se decide también por el DISCO (M-14): si los que se quedarían no están en su carpeta, la ficha
+    // se quedaría sin ningún fichero. El nuevo principal será el primero que quede y SÍ esté.
+    const carpetaDoc = carpetaDeDoc(doc);
+    const quedanEnDisco = [];
+    for (const n of todos) if (!quitar.includes(n) && (await existe(path.join(carpetaDoc, n)))) quedanEnDisco.push(n);
+    if (!quedanEnDisco.length) {
+        return { ok: false, motivo: `los ficheros que se quedarían (${todos.filter((n) => !quitar.includes(n)).join(', ')}) no están en su carpeta: la ficha se quedaría sin ningún fichero. No se ha tocado nada.` };
+    }
 
     // 1) A la Papelera. `reciclar` copia, verifica y borra; lo que no consigue mover lo CONSERVA, así que la ficha solo
     //    deja de apuntar a los ficheros que de verdad ya no están.
@@ -254,7 +265,8 @@ export async function eliminarFicherosDeDoc(db, id, nombres) {
     const unset = {};
     let nuevoPrincipal = null;
     if (fuera.has(doc.nombre_archivo)) {
-        nuevoPrincipal = versiones.shift();
+        const i = versiones.findIndex((v) => quedanEnDisco.includes(v?.nombre_archivo));
+        nuevoPrincipal = versiones.splice(i < 0 ? 0 : i, 1)[0];
         Object.assign(set, { nombre_archivo: nuevoPrincipal.nombre_archivo, hash_fecha: ahora });
         if (nuevoPrincipal.hash_contenido) set.hash_contenido = nuevoPrincipal.hash_contenido; else unset.hash_contenido = '';
         if (nuevoPrincipal.tamano) set.hash_tamano = nuevoPrincipal.tamano; else unset.hash_tamano = '';

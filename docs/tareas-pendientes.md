@@ -156,6 +156,14 @@ instructions.txt «ENCARGOS I/J/K» y «AUTORES CON EL ROL PEGADO».
   con el alternativo sucio) → `--ejecutar`
 - [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt «ENCARGOS I/J/K»)
 
+### 0.4869 Encargo 13 de BiblioLud: lo que se quedaba por el camino (30-dic) — desplegar
+Reprocesar, sustituir fichero, separar/eliminar versiones y unir capítulos ya no dejan nada solo en la Papelera
+(M-1, M-2, M-3, M-11, M-12, M-14, M-15). Detalle: instructions.txt «RESPUESTA AL ENCARGO 13». Sin scripts que ejecutar.
+- [ ] Desplegar
+- [ ] Pendiente (M-9): el estado de «Unir capítulos» vive en memoria (se pierde al reiniciar) y no hay forma de deshacer
+  una unión
+- [ ] Pendiente (M-1): el audio y los textos que viajan al reprocesar vuelven como material, no al reproductor/selector
+
 ### 0.4868 Encargo 12 de BiblioLud: guiar la ingesta (30-dic) — desplegar
 El «📋 Informe del plan» movía ficheros (L-1/L-2) y «empaquetar» reciclaba documentos que no eran láminas (L-15/L-16).
 Detalle: instructions.txt «RESPUESTA AL ENCARGO 12». Sin scripts que ejecutar.
