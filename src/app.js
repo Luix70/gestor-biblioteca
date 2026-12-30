@@ -36,6 +36,7 @@ import { conectarDB } from './database.js';
 import { cargarAjustesIngesta } from './utils/ajustes-ingesta.js';
 import { login, logout, validar, autenticar, tokenDe, listarUsuarios, loginBasic, verificarPasswordAdmin } from './auth.js';
 import { cabecerasRecursos } from './utils/cabeceras-recursos.js';
+import { crearPuertaRecursos, crearPuertaRecursosFirmado, ponerCookieRecursos, quitarCookieRecursos, recursosConSesion } from './utils/sesion-recursos.js';
 import { registrar, ipDe } from './utils/registro-actividad.js';
 import { ObjectId } from 'mongodb';
 
@@ -134,7 +135,10 @@ app.use(async (req, res, next) => {
 // Forzamos Content-Disposition: inline en los formatos que el navegador sabe mostrar (PDF, imágenes)
 // para que los PREVISUALICE en lugar de descargarlos (algunos navegadores de escritorio, sin esta
 // cabecera, descargan el PDF embebido). Los demás formatos se sirven tal cual (el front ofrece descarga).
-app.use('/recursos', express.static(DIR_CDU, {
+// CON SESIÓN (encargo 17 de BiblioLud): la puerta exige la cookie `recursos_sesion` (o el testigo `s` de un enlace
+// compartido) y, a un invitado, le niega sidecars, material «solo admin», fichas ocultas y notas ajenas. Ver
+// utils/sesion-recursos.js. `RECURSOS_CON_SESION=0` la abre como antes.
+const estaticoRecursos = express.static(DIR_CDU, {
     // `dotfiles:'allow'` sirve rutas con carpetas/archivos que empiezan por punto — necesario para las
     // portadas derivadas de las colecciones transmedia, que viven en «<colección>/.portadas/» (oculta a
     // propósito para que la verificación de copia la ignore). Por defecto express.static las 404. Aquí no
@@ -143,7 +147,10 @@ app.use('/recursos', express.static(DIR_CDU, {
     // Inline para PDF/imágenes y, salvo en el PDF, `CSP: sandbox` en TODO (origen opaco: un HTML/XHTML/SVG/XML del
     // árbol no puede leer el token del panel). Ver utils/cabeceras-recursos.js.
     setHeaders: cabecerasRecursos,
-}));
+});
+app.use('/recursos', crearPuertaRecursos({ conectarDB, puedeNsfw: usuarioPuedeNsfw }), estaticoRecursos);
+// Libros HTML: el testigo va en la ruta (origen opaco → la cookie Lax no viaja en sus imágenes y estilos).
+app.use('/recursos-firmado', crearPuertaRecursosFirmado({ estatico: estaticoRecursos, conectarDB }));
 
 // Panel de control (estático). La página y el login son públicos; los datos van por /api (protegido).
 app.use(express.static(DIR_PUBLIC, {
@@ -166,24 +173,37 @@ app.post('/api/login', async (req, res) => {
         return res.status(401).json({ ok: false, motivo: 'usuario o contraseña incorrectos' });
     }
     registrar({ tipo: 'acceso', usuario: r.usuario, rol: r.rol, ip, detalle: { via: 'form' } });
+    ponerCookieRecursos(req, res, r.token);   // R-1: las imágenes de /recursos van con esta cookie
     res.json({ ok: true, ...r });
 });
 // Sesión actual + permiso NSFW efectivo (admin siempre; invitado según su credencial) para que el cliente
 // muestre —o no— el filtro 🔞; y `nsfw_defecto` (ajuste global) = estado inicial de la casilla para quien
 // tiene permiso.
 app.get('/api/yo', async (req, res) => {
-    const sess = validar(tokenDe(req));
-    if (!sess) return res.json({ rol: null });
+    const token = tokenDe(req);
+    const sess = validar(token);
+    const recursos_con_sesion = recursosConSesion();   // R-6
+    if (!sess) {
+        // Testigo presentado pero caducado o cerrado: su cookie de /recursos tampoco vale ya.
+        if (token) quitarCookieRecursos(req, res);
+        return res.json({ rol: null, recursos_con_sesion });
+    }
+    // R-2: con la sesión ya abierta (de antes del despliegue, o al cambiar de persona) pone o renueva la cookie.
+    ponerCookieRecursos(req, res, token);
     const nsfw = sess.rol === 'admin' ? true : await usuarioPuedeNsfw(sess.usuario).catch(() => false);
     const nsfw_defecto = nsfw ? await nsfwPorDefecto().catch(() => false) : false;
-    res.json({ ...sess, nsfw, nsfw_defecto });
+    res.json({ ...sess, nsfw, nsfw_defecto, recursos_con_sesion });
 });
-app.post('/api/logout', (req, res) => { logout(tokenDe(req)); res.json({ ok: true }); });
+app.post('/api/logout', (req, res) => {
+    logout(tokenDe(req));
+    quitarCookieRecursos(req, res);   // R-1
+    res.json({ ok: true });
+});
 // Lista de usuarios (SIN contraseñas) para el desplegable del login. Público (antes de la puerta).
 app.get('/api/usuarios', (req, res) => res.json({ usuarios: listarUsuarios() }));
 // Versión desplegada («v1.<serie>»): PÚBLICA (antes de la puerta) para poder mostrarla en el pie del menú
 // incluso antes del login. Sin datos sensibles (solo etiqueta/commit/rama).
-app.get('/api/version', (req, res) => res.json({ ok: true, ...versionApp() }));
+app.get('/api/version', (req, res) => res.json({ ok: true, ...versionApp(), recursos_con_sesion: recursosConSesion() }));
 // ¿ESTÁ OCUPADO? Semáforo para la COPIA DE SEGURIDAD (`scripts/sincronizar-copia.sh`, lanzado por el
 // Programador de tareas de DSM FUERA del contenedor). El script pregunta antes de arrancar el rsync y se
 // vuelve a dormir si la casa está trabajando — no por corrección (la ingesta escribe a `.tmp-…` y solo hace
@@ -521,8 +541,8 @@ app.post('/api/documentos/:id/fichero/reemplazar', upload.single('file'), async 
 // (DIR_CDU/_fichas-lectura/<id>/) y NUNCA en base64 (evitamos inflar Mongo). Devuelve su URL /recursos/…,
 // que es la única forma de `src` que el saneador de notas (utils/sanear-html.js) admite. El administrador sube a
 // cualquier ficha; un invitado (la puerta `autenticar` le deja pasar SOLO esta ruta y las de su CRUD) solo a una
-// ficha SUYA, con topes propios de tamaño y de nº de imágenes por ficha. Como /recursos se sirve sin sesión, el
-// nombre lleva una parte ALEATORIA: no se puede adivinar la URL de la imagen de otra ficha.
+// ficha SUYA, con topes propios de tamaño y de nº de imágenes por ficha. El nombre lleva una parte ALEATORIA
+// (no se adivina la URL de la imagen de otra ficha) y, con /recursos con sesión, solo su dueño la abre (sesion-recursos).
 const FIRMAS_IMG = [
     { ext: '.jpg', bytes: [0xff, 0xd8, 0xff] },
     { ext: '.png', bytes: [0x89, 0x50, 0x4e, 0x47] },

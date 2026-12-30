@@ -208,6 +208,10 @@ export const AJUSTES = {
     // --- Descargas desde la ficha ---
     DESCARGA_FIRMADA_MIN: 30,                  // minutos que vale su enlace firmado (`descarga_url`, `&s=`; auth·firmarDescarga)
 
+    // --- /recursos con sesión (encargo 17 de BiblioLud; utils/sesion-recursos.js) ---
+    RECURSOS_CON_SESION: 1,                    // 1 = /recursos exige la cookie `recursos_sesion` (o el testigo `s` de un enlace compartido); 0 = público como antes
+    RECURSOS_FIRMADO_H: 12,                    // horas que vale la dirección firmada de un libro HTML (`html_url` de la ficha)
+
     // --- Acciones por lotes de la ficha ---
     CAMBIAR_TIPO_MAX: 5000,                    // tope de fichas por llamada a «🔀 Cambiar tipo» (413 por encima)
     LOTE_ACCION_MAX: 5000,                     // tope de `ids` en cualquier POST /documentos|autores|editoriales/… (413 por encima)

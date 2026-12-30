@@ -91,7 +91,8 @@ export async function loginBasic(authHeader) {
     return i < 0 ? null : login(dec.slice(0, i), dec.slice(i + 1));
 }
 
-export function validar(token) {
+// Datos de un testigo de SESIÓN válido, con su caducidad (la usa la cookie de /recursos para durar lo mismo).
+function datosSesion(token) {
     if (!token || typeof token !== 'string' || revocados.has(token)) return null;
     const i = token.lastIndexOf('.');
     if (i < 0) return null;
@@ -101,10 +102,78 @@ export function validar(token) {
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;   // firma inválida
     let data; try { data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')); } catch { return null; }
     if (!data || !data.u || !data.exp || Date.now() > data.exp) return null;   // expirado / corrupto
-    return { usuario: data.u, rol: data.r };
+    return { usuario: data.u, rol: data.r, exp: data.exp };
 }
 
-export function logout(token) { if (token) revocados.add(token); }
+export function validar(token) {
+    const d = datosSesion(token);
+    return d ? { usuario: d.usuario, rol: d.rol } : null;
+}
+
+export function logout(token) {
+    if (!token) return;
+    revocados.add(token);
+    revocadosRecursos.add(huellaSesion(token));   // y la cookie de /recursos que salió de ella
+}
+
+/*
+ * ─── COOKIE DE /recursos (encargo 17 de BiblioLud, 30-dic) ───────────────────────────────────────────────────────
+ * Un <img>, un <audio> o el lector de PDF no pueden mandar `Authorization`, así que /recursos se abre con una cookie.
+ * La cookie NO lleva el testigo de sesión: lleva uno DERIVADO, firmado con OTRA clave (SECRET + «|recursos»), con la
+ * cuenta, el rol, la misma caducidad y la huella de la sesión de la que sale. Así:
+ *   · no vale para la API (validar() la rechaza: otra firma) — una página ajena no puede escribir con ella;
+ *   · el logout la anula aunque el navegador la conserve (revocadosRecursos, por la huella; en memoria, como el resto).
+ */
+const SECRET_RECURSOS = crypto.createHash('sha256').update(SECRET + '|recursos').digest('hex');
+const revocadosRecursos = new Set();
+const huellaSesion = (token) => crypto.createHash('sha256').update(String(token)).digest('base64url').slice(0, 16);
+
+function firmarCon(clave, datos) {
+    const payload = Buffer.from(JSON.stringify(datos)).toString('base64url');
+    return payload + '.' + crypto.createHmac('sha256', clave).update(payload).digest('base64url');
+}
+function leerFirmado(clave, token) {
+    if (!token || typeof token !== 'string') return null;
+    const i = token.lastIndexOf('.');
+    if (i < 0) return null;
+    const payload = token.slice(0, i), sig = token.slice(i + 1);
+    const a = Buffer.from(sig), b = Buffer.from(crypto.createHmac('sha256', clave).update(payload).digest('base64url'));
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    try { return JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')); } catch { return null; }
+}
+
+/** Valor de la cookie de /recursos para un testigo de sesión válido → { valor, exp } (o null si no es válido). */
+export function testigoRecursos(tokenSesion) {
+    const s = datosSesion(tokenSesion);
+    if (!s) return null;
+    return { valor: firmarCon(SECRET_RECURSOS, { rs: 1, u: s.usuario, r: s.rol, exp: s.exp, h: huellaSesion(tokenSesion) }), exp: s.exp };
+}
+
+/** Cookie de /recursos → { usuario, rol } o null (firma mala, caducada, o de una sesión cerrada). */
+export function validarTestigoRecursos(valor) {
+    const d = leerFirmado(SECRET_RECURSOS, valor);
+    if (!d || d.rs !== 1 || !d.u || !Number.isFinite(d.exp) || Date.now() > d.exp) return null;
+    if (d.h && revocadosRecursos.has(d.h)) return null;
+    return { usuario: d.u, rol: d.r === 'admin' ? 'admin' : 'guest' };
+}
+
+/**
+ * Testigo de PREFIJO para /recursos-firmado/<testigo>/… (libros HTML): el libro se abre con origen opaco (CSP
+ * sandbox) y sus imágenes, estilos y marcos se piden «desde otro sitio», donde una cookie SameSite=Lax no viaja. El
+ * testigo va en la propia ruta, así que las direcciones RELATIVAS del libro lo heredan solas. Vale solo bajo
+ * `prefijo` (la carpeta del documento, «/recursos/…») y caduca a las `horas` dadas.
+ */
+export function firmarPrefijoRecursos(prefijo, { usuario = null, rol = null, horas = 12 } = {}) {
+    const exp = Date.now() + Math.max(1, Number(horas) || 12) * 3600000;
+    return { token: firmarCon(SECRET_RECURSOS, { rp: 1, p: String(prefijo), u: usuario, r: rol === 'admin' ? 'admin' : 'guest', exp }), exp };
+}
+
+/** Testigo de prefijo → { prefijo, usuario, rol } o null. */
+export function validarPrefijoRecursos(token) {
+    const d = leerFirmado(SECRET_RECURSOS, token);
+    if (!d || d.rp !== 1 || !d.p || !Number.isFinite(d.exp) || Date.now() > d.exp) return null;
+    return { prefijo: d.p, usuario: d.u || null, rol: d.r === 'admin' ? 'admin' : 'guest' };
+}
 
 /**
  * ENLACE DE COMPARTIR (QR): token FIRMADO acotado a UN documento, SIN caducidad (permanente hasta que

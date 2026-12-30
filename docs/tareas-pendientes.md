@@ -156,6 +156,14 @@ instructions.txt «ENCARGOS I/J/K» y «AUTORES CON EL ROL PEGADO».
   con el alternativo sucio) → `--ejecutar`
 - [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt «ENCARGOS I/J/K»)
 
+### 0.48699 Encargo 17 de BiblioLud: /recursos con sesión por cookie (30-dic) — desplegar cuando BiblioLud lo sepa
+Cookie `recursos_sesion` (login / yo / logout), 401 sin sesión, 403 a invitados en sidecars, material «solo admin», fichas
+ocultas y notas ajenas; vista compartida con `?s=`; libros HTML por `/recursos-firmado/` (`html_url`). Detalle:
+instructions.txt «RESPUESTA AL ENCARGO 17». Sin scripts que ejecutar.
+- [ ] Desplegar (con `RECURSOS_CON_SESION=0` en .env si BiblioLud aún no está listo: pone las cookies pero no las exige)
+- [ ] Probar en el NAS un libro HTML real («🌐 Leer libro») y una vista compartida por QR, con y sin sesión
+- [ ] Comprobar que el proxy de BiblioLud reenvía `Cookie` y `X-Forwarded-Proto: https` (si no, la cookie sale sin Secure)
+
 ### 0.48698 Encargo 16 de BiblioLud: autores, editoriales, obras, colecciones y ubicaciones (30-dic) — desplegar
 Toda entidad retirada o fundida se archiva antes de borrarse; fusionar rellena huecos del destino; quitar/rol en lote exigen
 lista o `todos`; renombrar reindexa; enriquecer autor comprueba el nombre; ubicaciones sin choques; purga con contraseña.

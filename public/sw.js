@@ -27,7 +27,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   if (req.method !== 'GET' || url.origin !== location.origin) return;          // otros orígenes / mutaciones: red directa
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/recursos/')) return; // datos en vivo: nunca caché
+  // Datos en vivo: nunca caché. /recursos va con sesión (una portada guardada se serviría luego a quien no debe), y
+  // /recursos-firmado/ (libros HTML con su testigo en la ruta) igual.
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/recursos/') || url.pathname.startsWith('/recursos-firmado/')) return;
   // Cáscara de la app + estáticos: NETWORK-FIRST con respaldo en caché (para cargar sin red).
   // `cache: 'reload'` SALTA la caché HTTP del navegador → siempre trae la última versión del servidor (los
   // despliegues aterrizan sin borrar caché a mano); igualmente se guarda en APP_CACHE para el modo offline.

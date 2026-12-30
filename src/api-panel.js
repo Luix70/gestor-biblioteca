@@ -16,7 +16,8 @@ import { restaurar, reciclar, reciclarCarpeta } from './utils/papelera.js';
 import { normalizarDOI } from './utils/buscador-crossref.js';
 import { normalizarArxiv } from './utils/arxiv-id.js';
 import { variantesISBN, validarISSN } from './utils/identificadores.js';
-import { verificarPasswordAdmin, firmarCompartir, firmarDescarga, validarCompartir, validar, tokenDe, hayAdminBootstrap, listarUsuarios as listarUsuariosArranque } from './auth.js';
+import { verificarPasswordAdmin, firmarCompartir, firmarDescarga, validarCompartir, validar, tokenDe, hayAdminBootstrap, listarUsuarios as listarUsuariosArranque, firmarPrefijoRecursos } from './auth.js';
+import { urlFirmadaRecurso, conTestigoRecurso } from './utils/sesion-recursos.js';
 import { registrar, ipDe, registrarVista, registrarDescarga, debeRegistrar, listarActividad, resumenActividad, usuariosDelRegistro, ultimoAccesoPorUsuario } from './utils/registro-actividad.js';
 import { listarUsuariosBD, crearUsuario, editarUsuario, borrarUsuario, contarAdminsActivosBD, buscarUsuario } from './utils/usuarios-db.js';
 import { compararDuplicado, resolverDuplicado } from './utils/duplicados.js';
@@ -2366,6 +2367,15 @@ export function rutasPanel() {
             // ¿Lo ve un invitado sin permiso NSFW? (la marca propia, la de su obra o la de su colección; antes solo
             // venía la propia `nsfw`). Campo añadido.
             const ocultoAInvitados = await docOcultoPorNsfw(db, doc);
+            // Libro HTML (encargo 17 de BiblioLud): dirección FIRMADA de su página de entrada. Se abre con origen
+            // opaco (CSP sandbox) y sus imágenes y estilos no llevarían la cookie de /recursos; con el testigo en
+            // la ruta, sus direcciones relativas lo heredan. Vale RECURSOS_FIRMADO_H horas. Campo añadido.
+            let htmlUrl = null;
+            if (doc.html?.entrada && doc.ruta_base) {
+                const pref = firmarPrefijoRecursos(String(doc.ruta_base).replace(/\/+$/, ''), {
+                    usuario: req.usuario?.usuario, rol: req.usuario?.rol, horas: Number(process.env.RECURSOS_FIRMADO_H) || 12 });
+                htmlUrl = urlFirmadaRecurso(pref.token, `${String(doc.ruta_base).replace(/\/+$/, '')}/${doc.html.entrada}`);
+            }
 
             registrarVista(req, req.usuario, 'documento', doc._id, { titulo: doc.titulo }); // registro de actividad
 
@@ -2378,6 +2388,7 @@ export function rutasPanel() {
                 archivo_url: urlArchivo(doc), nombre_archivo: doc.nombre_archivo || null,
                 ...descargas,
                 oculto_a_invitados: ocultoAInvitados,
+                html_url: htmlUrl,
                 // Ruta de RED (Windows) de su carpeta y de su fichero: «📋 Copiar ruta» / «📂 Abrir carpeta». Solo admin.
                 ...(req.usuario?.rol === 'admin' ? rutaDeRed(doc) : {}),
                 // Una ficha con solo `portada` (sin imagenes[]) la enseña como su primera imagen: así el editor de
@@ -4493,7 +4504,8 @@ async function fichaCompartida(docId, permiteDescarga, incluirAdjuntos = false, 
         idioma: doc.idioma || null, tipo_recurso: doc.tipo_recurso || null,
         formatos: doc.formatos || [], es_digital: esDigital,
         valoracion: doc.valoracion || 0, sinopsis: doc.sinopsis || null,
-        portada: doc.portada || null,
+        // Con /recursos cerrado (encargo 17), la portada lleva el testigo del enlace para que la vea quien no tiene sesión.
+        portada: conTestigoRecurso(doc.portada || null, token),
         descarga_url: !descargable ? null
             : conTestigo(enZip ? '/api/descargar/' + String(doc._id) + '?que=todo' : '/api/descargar/' + String(doc._id) + '?que=archivo', token),
         nombre_archivo: descargable ? (doc.nombre_archivo || null) : null,
@@ -4548,7 +4560,7 @@ async function grupoCompartido(tipo, id, incluirAdjuntos = false, token = null) 
         listaMiembros.push({
             id: String(m._id),
             titulo: m.titulo || '(sin título)',
-            portada: m.portada || null,
+            portada: conTestigoRecurso(m.portada || null, token),
             'año_edicion': m['año_edicion'] || null,
             volumen: m.volumen_numero ?? null,
             formatos: m.formatos || [],
@@ -4557,7 +4569,7 @@ async function grupoCompartido(tipo, id, incluirAdjuntos = false, token = null) 
             // «solo admin» y los sidecars con datos personales.
             descarga_url: !esDigital ? null
                 : conTestigo(zipCarpeta ? '/api/descargar/' + String(m._id) + '?que=todo'
-                    : directo || (m.ruta_base ? '/api/descargar/' + String(m._id) + '?que=principal' : null), token),
+                    : conTestigoRecurso(directo, token) || (m.ruta_base ? '/api/descargar/' + String(m._id) + '?que=principal' : null), token),
             descarga_bytes: bytes,
             // El fichero directo es exacto; una descarga en ZIP (carpeta con adjuntos, o escaneo multi-imagen) es aproximada.
             descarga_zip: !!(zipCarpeta || (esDigital && !directo && m.ruta_base)),

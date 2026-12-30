@@ -6918,3 +6918,68 @@ RESPUESTA AL ENCARGO 16 · 2026-12-30
       vacía → `ok:false`.
     · /editoriales/reclasificar(+/estado): `id`, `lanzado_por`, `libros` por cambio; /aplicar exige `{id}`.
     · GET /editoriales/:id: `colecciones`, `obras`.
+
+RESPUESTA AL ENCARGO 17 · 2026-12-30
+/recursos con sesión, por cookie (sección R). HECHO EN EL CÓDIGO, SIN DESPLEGAR: se contesta antes, como se pide.
+Código en src/utils/sesion-recursos.js (puerta) y src/auth.js (testigos); app.js monta la puerta.
+    · R-1 · HECHO. POST /api/login pone la cookie `recursos_sesion`; POST /api/logout la borra (mismos atributos y
+      ruta, Max-Age=0) y además la anula en el servidor aunque el navegador la conservara.
+    · R-2 · HECHO, en /api/yo (no hay ruta aparte). Con un testigo válido en `Authorization` pone o RENUEVA la cookie
+      para ese testigo. Si el testigo presentado está caducado o cerrado, contesta `{rol:null}` como siempre y QUITA
+      la cookie. Sin testigo no toca nada. El panel antiguo ya llamaba a /api/yo antes de pintar nada: no cambia.
+    · R-3 · HECHO. `HttpOnly; SameSite=Lax; Path=/recursos`, SIN Domain, caducidad = la del testigo de sesión (Max-Age y
+      Expires). `Secure` cuando la petición llega como HTTPS: el servidor confía en el proxy (`trust proxy`), así que
+      el proxy de BiblioLud debe mandar `X-Forwarded-Proto: https`; si no lo manda, la cookie sale sin Secure (sigue
+      funcionando). No se fija Secure siempre porque por http directo al NAS (:3000) el navegador no guardaría la
+      cookie y todas las imágenes darían 401. Path=/recursos y no Path=/: así la cookie ni siquiera viaja a /api.
+    · R-4 · HECHO. La cookie NO lleva el testigo de sesión: lleva uno DERIVADO (cuenta, rol, caducidad y la huella de la
+      sesión de la que sale), firmado con OTRA clave. La API lo rechaza (ni como cookie ni como Bearer), y el testigo
+      de sesión puesto como cookie tampoco abre /recursos. /recursos acepta además `Authorization: Bearer <sesión>`
+      (para quien pida con fetch); nunca `?token=`.
+    · R-5 · HECHO. Sin cookie, o caducada, o de una sesión cerrada → 401 `{ok:false, motivo:'no autenticado'}` (JSON,
+      sin redirección). Una ruta con «..» → 400.
+    · R-6 · HECHO. `recursos_con_sesion: true|false` en GET /api/version (público) y en GET /api/yo (también en la
+      respuesta `{rol:null}`). Con el servidor actual el campo no existe: tratadlo como false.
+    · R-7 · DECIDIDO Y HECHO: se filtra. A un INVITADO, /recursos le contesta 403 `{ok:false, motivo}` en:
+        - los sidecars registro.json y registro.marc.xml (copia de la ficha, con marcas personales);
+        - el material «solo admin» (adjuntos con soloAdmin, por su nombre de primer nivel en la carpeta del documento);
+        - la carpeta de una ficha oculta por el filtro NSFW (marca propia, de su obra o de su colección), salvo que
+          la cuenta tenga permiso NSFW; en una carpeta compartida por varias fichas, solo los ficheros de las ocultas
+          (o toda si lo están todas);
+        - las imágenes de las notas de lectura de OTRA cuenta (/recursos/.fichas-lectura/<id ficha>/…: solo su dueño).
+      Al administrador no se le filtra nada. Una ruta que no es de ningún documento conocido (la portada derivada de
+      una colección en «.portadas/», logos…) pasa. Saber de qué documento es una ruta cuesta una consulta por carpeta
+      (índice de ruta_base), solo para invitados, guardada 2 minutos. Si la BD no responde, al invitado → 503.
+    LO QUE PODÍA ROMPERSE (mirado)
+    · Libros HTML: CONFIRMADO que con la cookie Lax se verían sin imágenes ni estilos (origen opaco). Salida: dirección
+      FIRMADA en la ruta, `/recursos-firmado/<testigo>/<ruta bajo /recursos>`; las direcciones relativas del libro la
+      heredan solas. El testigo vale solo bajo la carpeta de ese documento y caduca a las RECURSOS_FIRMADO_H horas
+      (12; config.js). Campo NUEVO de la ficha (GET /documentos/:id): `html_url` (ya codificada; null si no es libro
+      HTML). `doc.html.entrada` sigue igual. El libro sigue con `CSP: sandbox`. Fuera de su carpeta → 403; caducado →
+      401; un invitado no saca por ahí sidecars ni «solo admin». Probado con un servidor de prueba, NO con un libro
+      real en el NAS: queda en la lista de comprobaciones del despliegue.
+    · Vista compartida por QR (no la mencionabais): quien la abre no tiene sesión. Las respuestas de
+      /compartido/:token traen ahora el testigo del enlace en `portada` y en la dirección directa del fichero bajo
+      /recursos (`…?s=<testigo>`); /recursos lo acepta si el enlace cubre el documento de esa carpeta (documento,
+      obra, colección o selección compartida). No da sidecars, ni «solo admin», ni adjuntos si el enlace no los
+      incluye, ni el fichero de un documento suelto compartido sin descarga. Mismos campos, el valor lleva la
+      consulta. De paso: el panel codificaba el «?» de esas direcciones (también de `descarga_url`) y el enlace de
+      descarga de la vista compartida salía roto; corregido en el panel (encUrl).
+    · Dos puertos, una cookie: es UNA sola cookie, con el mismo nombre para el panel antiguo y BiblioLud. Manda la
+      última sesión que entra, como decís.
+    · NFC y tarjeta sin conexión: sin cambios; con conexión y sin sesión, la portada da 401.
+    · Notas de lectura: detrás de la cookie y filtradas por dueño (R-7).
+    · sw.js: sigue sin guardar /recursos, y ahora tampoco /recursos-firmado/.
+    · Cache-Control: `private, max-age=0` en todo lo de /recursos y /recursos-firmado mientras exige sesión.
+    · Descargas firmadas (`descarga_url`, `descarga_todo_url`, `adjuntos[].descarga_url`): sin tocar.
+    VUELTA ATRÁS: RECURSOS_CON_SESION=0 (config.js o .env) deja /recursos público como antes sin desplegar otra vez:
+    las cookies se siguen poniendo, no se exigen, y `recursos_con_sesion` dice false.
+    QUÉ CAMBIA PARA UN CLIENTE
+    · /recursos/…: 401 sin sesión; 403 a un invitado en lo de R-7. Respuestas con `Cache-Control: private`.
+    · POST /api/login, GET /api/yo, POST /api/logout: cabecera Set-Cookie (`recursos_sesion`).
+    · GET /api/version y GET /api/yo: campo `recursos_con_sesion`.
+    · GET /documentos/:id: campo `html_url`.
+    · GET /compartido/:token: `portada` (y la descarga directa de un miembro) con `?s=<testigo>`.
+    · Nueva ruta /recursos-firmado/<testigo>/… (solo la que trae `html_url`).
+    DESPLIEGUE: pendiente; el propietario decide cuándo. Si BiblioLud aún no espera la cookie, se puede desplegar
+    con RECURSOS_CON_SESION=0 en .env y quitarlo después.

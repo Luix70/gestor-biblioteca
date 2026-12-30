@@ -226,11 +226,15 @@ const esc = (txt) =>
 
 // %-codifica una ruta /recursos por SEGMENTOS (mantiene las '/'): así una URL con '#', '%', espacios o
 // acentos en la carpeta no se rompe (el navegador trunca en '#'); Express la des-codifica y casa el fichero.
-const encUrl = (ruta) =>
-  String(ruta || '')
-    .split('/')
-    .map(encodeURIComponent)
-    .join('/');
+// Codifica la RUTA por segmentos y deja la consulta («?que=…&s=…») como viene: la vista compartida y las descargas
+// firmadas traen su testigo en la consulta, y codificar el «?» rompía el enlace. Un nombre de fichero no lleva «?».
+const encUrl = (ruta) => {
+  const txt = String(ruta || '');
+  const i = txt.indexOf('?');
+  const camino = i < 0 ? txt : txt.slice(0, i);
+  const consulta = i < 0 ? '' : txt.slice(i);
+  return camino.split('/').map(encodeURIComponent).join('/') + consulta;
+};
 
 // Copia al portapapeles con respaldo (la API clipboard exige contexto seguro; en LAN/http no está disponible).
 function copiar(texto) {
@@ -4280,7 +4284,8 @@ function pintarDoc(r, ctx) {
     if ($('#actArchivos')) $('#actArchivos').onclick = () => explorarArchivos(d._id);
     // LIBRO EN HTML: su página de entrada en una pestaña nueva. Los enlaces relativos del libro siguen funcionando
     // porque su carpeta se conservó entera; el servidor sirve esas páginas aisladas (sandbox) del panel.
-    if ($('#actLeerHtml')) $('#actLeerHtml').onclick = () => window.open(encUrl(`${d.ruta_base}/${d.html.entrada}`), '_blank', 'noopener');
+    // `html_url` = dirección FIRMADA (servidor con /recursos cerrado: el libro, en origen opaco, no lleva la cookie).
+    if ($('#actLeerHtml')) $('#actLeerHtml').onclick = () => window.open(r.html_url || encUrl(`${d.ruta_base}/${d.html.entrada}`), '_blank', 'noopener');
     if ($('#actAdjuntar')) $('#actAdjuntar').onclick = () => adjuntarADoc(d._id, r);
     if ($('#actMaterial')) $('#actMaterial').onclick = () => adjuntarMaterialADoc(d._id);
     const editarImgs = () => editarImagenes(d._id, ((r.imagenes || []).length ? r.imagenes : (r.portada ? [{ ruta: r.portada, tipo: 'portada' }] : [])), { url: r.archivo_url, nombre: r.nombre_archivo });
