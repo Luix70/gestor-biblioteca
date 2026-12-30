@@ -421,8 +421,24 @@ export function fusionarGuiaInspector(actual, entrante) {
         ...actual,
         ...entrante,
         perfil,
-        archivos: 'archivos' in entrante ? entrante.archivos : actual.archivos,
+        archivos: fusionarArchivosGuia(actual.archivos, entrante.archivos),
     };
+}
+
+/**
+ * Decisiones por FICHERO (comprimidos) de una guía: se FUNDEN por nombre (L-6, encargo 12 de BiblioLud, 30-dic).
+ * Antes `archivos` se sustituía entero, y el panel manda solo los ficheros que ve: en una carpeta de más de 200
+ * entradas se borraban las decisiones de los que quedaron fuera de la lista. Ahora cada nombre que llega manda;
+ * `null` quita la decisión de ese fichero (vuelve a su defecto); lo que no llega se conserva.
+ */
+export function fusionarArchivosGuia(actuales, entrantes) {
+    if (!entrantes || typeof entrantes !== 'object') return actuales;
+    const out = { ...(actuales || {}) };
+    for (const [nombre, spec] of Object.entries(entrantes)) {
+        if (spec === null) delete out[nombre];
+        else out[nombre] = spec;
+    }
+    return out;
 }
 
 /**
@@ -3283,7 +3299,11 @@ export function rutasPanel() {
             // Las rutas de los nodos son SIEMPRE relativas a la raíz del Inbox (son la clave de la guía), así
             // que al pedir una rama se sigue midiendo desde INBOX, no desde la subcarpeta.
             const r2 = await arbolInbox(INBOX, { profundidad: prof, desde: raiz });
-            res.json({ ok: true, arbol: r2.hijos, truncado: r2.truncado, nodos: r2.nodos });
+            // `guia` = la guía ENTERA de la carpeta pedida (también la raíz), o null (L-4, encargo 12 de BiblioLud,
+            // 30-dic): «Adjuntar a…» la leía de aquí y no venía, así que partía de una guía vacía y al guardar
+            // borraba el tipo, la colección y los adjuntos anteriores de la carpeta madre. Campo nuevo.
+            const guia = await leerGuia(raiz).catch(() => null);
+            res.json({ ok: true, arbol: r2.hijos, truncado: r2.truncado, nodos: r2.nodos, guia: guia || null, ...(r2.error ? { error: r2.error } : {}) });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     // INFORME DEL PLAN (HTML, admin): qué se va a ingerir y —cotejando contra el catálogo— qué entró de
@@ -3459,7 +3479,7 @@ export function rutasPanel() {
             const st = await stat(abs).catch(() => null);
             if (!st || !st.isDirectory()) return res.status(404).json({ ok: false, motivo: 'carpeta no encontrada' });
             const reserva = path.join(path.resolve(INBOX), sub.split(/[/\\]/)[0]);   // su carpeta de PRIMER nivel
-            const r2 = lanzarInspeccionManual({ abs, sub, reserva, repetir: !!req.body?.repetir });
+            const r2 = lanzarInspeccionManual({ abs, sub, reserva, repetir: !!req.body?.repetir, descartarAnterior: !!req.body?.descartarAnterior });
             res.status(r2.ok ? 200 : 409).json(r2);
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });

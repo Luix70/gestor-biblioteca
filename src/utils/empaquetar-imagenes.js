@@ -205,7 +205,14 @@ async function leer(dir) {
 /**
  * Imágenes de UNA carpeta (sus ficheros directos), incluidas las que vengan DENTRO de comprimidos. Los
  * comprimidos se extraen a un temporal; el llamante debe limpiarlo con `limpiar()`.
- * @returns {Promise<{imagenes: {nombre, abs}[], desdeComprimidos: number, tmp: string|null}>}
+ *
+ * `fuentes` = los ficheros de disco que han dado de verdad alguna lámina (las imágenes sueltas, los comprimidos que
+ * se abrieron sin fallos, los PDF convertidos). Es lo ÚNICO que el llamante puede reciclar tras verificar el cbz
+ * (L-15, encargo 12 de BiblioLud, 30-dic: se reciclaba TODO lo de la carpeta, y un PDF junto a las láminas, un EPUB
+ * o un comprimido que no se pudo abrir acababan en la Papelera sin catalogar). `noUsados` = los comprimidos que no
+ * se pudieron abrir: se quedan en disco y se avisa.
+ * @returns {Promise<{imagenes: {nombre, abs}[], desdeComprimidos: number, tmp: string|null, fallidos: string[],
+ *   fuentes: string[], noUsados: string[]}>}
  */
 async function imagenesDe(dir, { excluirCbz = false } = {}) {
     const ents = await leer(dir);
@@ -219,6 +226,8 @@ async function imagenesDe(dir, { excluirCbz = false } = {}) {
     // Láminas que NO se pudieron convertir. El llamante ABORTA si hay alguna: omitirlas en silencio sería
     // fatal, porque tras empaquetar «con éxito» los originales se reciclan a la Papelera.
     const fallidos = [];
+    const fuentes = imagenes.map((im) => im.abs);
+    const noUsados = [];
     let tmp = null, desdeComprimidos = 0;
     if (comprimidos.length) {
         tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cbz-'));
@@ -231,7 +240,7 @@ async function imagenesDe(dir, { excluirCbz = false } = {}) {
             try {
                 await fs.mkdir(sub, { recursive: true });
                 await extraerArchivoComic(path.join(dir, c.name), sub);
-            } catch { return null; }   // comprimido ilegible → el llamante lo verá en la verificación
+            } catch { return { c, ilegible: true }; }   // comprimido ilegible: se queda en disco (noUsados)
             // Dentro puede venir la lámina como PDF (muy común en colecciones de grabados): se convierte.
             const dePdf = [];
             for (const pdf of await listarPdfs(sub)) {
@@ -241,8 +250,16 @@ async function imagenesDe(dir, { excluirCbz = false } = {}) {
         });
         for (const lote of lotes) {
             if (!lote) continue;
+            const abs = path.join(dir, lote.c.name);
+            if (lote.ilegible) { noUsados.push(abs); continue; }
             const { c, dePdf, extraidas } = lote;
             const base = path.basename(c.name, path.extname(c.name));
+            // El comprimido solo es reciclable si TODO lo suyo entró: con un PDF interno ilegible se conserva entero
+            // (el llamante lo aparta en «_no-convertibles/»), y si no traía ninguna lámina, también se queda.
+            const algunFallo = dePdf.some((d) => !d.salidas.length);
+            const algunaLamina = extraidas.length || dePdf.some((d) => d.salidas.length);
+            if (!algunFallo && algunaLamina) fuentes.push(abs);
+            else if (!algunaLamina && !algunFallo) noUsados.push(abs);
             for (const { pdf, salidas } of dePdf) {
                 if (!salidas.length) { fallidos.push(`${c.name} → ${path.basename(pdf)}`); continue; }
                 salidas.forEach((abs, i) => imagenes.push({
@@ -283,6 +300,7 @@ async function imagenesDe(dir, { excluirCbz = false } = {}) {
         });
         for (const { nombre, base, salidas } of res) {
             if (!salidas.length) { fallidos.push(nombre); continue; }
+            fuentes.push(path.join(dir, nombre));
             const ancho = String(salidas.length).length;
             salidas.forEach((abs, i) => imagenes.push({
                 nombre: `${base}${salidas.length > 1 ? '-' + String(i + 1).padStart(ancho, '0') : ''}${path.extname(abs)}`, abs,
@@ -293,7 +311,7 @@ async function imagenesDe(dir, { excluirCbz = false } = {}) {
     imagenes.sort((a, b) => ORDEN(a.nombre, b.nombre));
     // El tamaño hace falta para partir los tomos: se mide aquí, una vez, para todas.
     for (const im of imagenes) await medir(im);
-    return { imagenes, desdeComprimidos, tmp, fallidos };
+    return { imagenes, desdeComprimidos, tmp, fallidos, fuentes, noUsados };
 }
 
 /**
@@ -301,14 +319,22 @@ async function imagenesDe(dir, { excluirCbz = false } = {}) {
  * dentro de comprimidos a cualquier profundidad. Para el alcance 'todo': ahí las subcarpetas son un detalle de
  * cómo se guardó el escaneo, no tomos. El orden lo da la ruta relativa, que respeta la jerarquía.
  */
-async function todasLasImagenes(dir) {
+async function todasLasImagenes(dir, opciones = {}) {
     const imagenes = [];
     let desdeComprimidos = 0;
     const tmps = [];
+    // Fallos, fuentes y no usados de TODO el árbol (L-15: antes se perdían los fallos de las subcarpetas, y un PDF
+    // ilegible de más adentro no contaba como fallo con el alcance «todo»).
+    const fallidos = [];
+    const fuentes = [];
+    const noUsados = [];
     async function rec(d, prefijo) {
-        const r = await imagenesDe(d);
+        const r = await imagenesDe(d, prefijo ? {} : opciones);
         if (r.tmp) tmps.push(r.tmp);
         desdeComprimidos += r.desdeComprimidos;
+        fallidos.push(...(r.fallidos || []));   // por su nombre: apartarNoConvertibles los busca así
+        fuentes.push(...(r.fuentes || []));
+        noUsados.push(...(r.noUsados || []));
         for (const im of r.imagenes) imagenes.push({ ...im, nombre: prefijo + im.nombre });
         for (const e of await leer(d)) if (e.isDirectory()) await rec(path.join(d, e.name), `${prefijo}${e.name}/`);
     }
@@ -317,7 +343,7 @@ async function todasLasImagenes(dir) {
     // Los nombres dentro del cbz no pueden llevar «/» de subcarpeta si queremos un tomo PLANO: se aplana
     // sustituyendo el separador, conservando el orden que ya se fijó arriba.
     for (const im of imagenes) im.nombre = im.nombre.replace(/\//g, ' · ');
-    return { imagenes, desdeComprimidos, tmp: tmps[0] || null, tmps };
+    return { imagenes, desdeComprimidos, tmp: tmps[0] || null, tmps, fallidos, fuentes, noUsados };
 }
 
 /** PDFs de un árbol (recursivo), en orden natural. Hermano de `listarImgs`. */
@@ -383,9 +409,11 @@ export async function planEmpaquetado(dir, { alcance = 'subcarpetas' } = {}) {
     for (const e of await leer(dir)) {
         if (!e.isDirectory()) continue;
         const sub = path.join(dir, e.name);
-        const r = await imagenesDe(sub);
+        // La subcarpeta ENTERA es el tomo, también lo que cuelga más adentro (L-16: «H/T/P/c.jpg» no entraba en
+        // ningún cbz y se reciclaba). Lo mismo que hace empaquetarImagenes, para que plan y ejecución coincidan.
+        const r = await todasLasImagenes(sub);
         fallidos.push(...(r.fallidos || []));
-        if (r.tmp) await fs.rm(r.tmp, { recursive: true, force: true }).catch(() => {});
+        await limpiar(r.tmps);
         if (r.imagenes.length) añadir(e.name, r.imagenes, r.desdeComprimidos);
     }
     return { raiz: dir, nombre, tomos, multivolumen: tomos.length > 1, total: tomos.reduce((s, t) => s + t.imagenes, 0), fallidos };
@@ -539,7 +567,10 @@ async function escribirCbz(imagenes, destino) {
 /**
  * EMPAQUETA `dir` en uno o varios cbz dentro de `dirDestino`. NO toca los originales: devuelve el resultado y
  * es el LLAMANTE quien decide reciclarlos, y solo si `ok`.
- * @returns {Promise<{ok, tomos: [{nombre, ruta, paginas, origen}], omitidos, fallidos, parcial, multivolumen, motivo?}>}
+ * `usados` = los ficheros de disco que han entrado en algún cbz escrito y verificado: lo ÚNICO que el llamante
+ * puede reciclar. Lo demás (un PDF al lado de las láminas, un EPUB, un .txt, un comprimido que no se abrió) se queda.
+ * @returns {Promise<{ok, tomos: [{nombre, ruta, paginas, origen}], omitidos, fallidos, parcial, multivolumen,
+ *   usados: string[], noUsados: string[], motivo?}>}
  */
 export async function empaquetarImagenes(dir, dirDestino, { alcance = 'subcarpetas' } = {}) {
     // OJO: aquí NO se llama a `planEmpaquetado`. Hacerlo duplicaba TODO el trabajo pesado —extraer cada
@@ -555,6 +586,10 @@ export async function empaquetarImagenes(dir, dirDestino, { alcance = 'subcarpet
     const hechos = [];
     const omitidos = [];
     const fallidos = [];
+    // Ficheros de disco que han entrado en un cbz escrito y verificado: lo único que se puede reciclar (L-15).
+    const usados = new Set();
+    // Comprimidos que no se pudieron abrir: se quedan en disco.
+    const noUsados = new Set();
     const log = (m) => { try { console.log(`  📚 ${m}`); } catch { /* el log nunca rompe */ } };
     _convertidos = 0; _rasterizados = 0; _invertidos = 0;   // el contador es POR PASADA (era de módulo y acumulaba entre reintentos)
 
@@ -565,6 +600,10 @@ export async function empaquetarImagenes(dir, dirDestino, { alcance = 'subcarpet
      */
     const escribirGrupo = async (g) => {
         const trozos = partirPorTamano(g.imagenes);
+        // TODOS los cbz del grupo o ninguno: si el segundo trozo fallaba, el primero quedaba en `hechos` con su
+        // `origen`, y el llamante reciclaba los originales de la carpeta entera, también los del trozo que no se
+        // escribió. Ahora los ya escritos de un grupo fallido se quitan y sus originales se quedan.
+        const delGrupo = [];
         for (const [i, trozo] of trozos.entries()) {
             const parte = trozos.length > 1 ? ` (${i + 1})` : '';
             const nombre = `${g.base}${parte}`;
@@ -573,14 +612,17 @@ export async function empaquetarImagenes(dir, dirDestino, { alcance = 'subcarpet
             if (!r.ok) {
                 omitidos.push({ base: g.base, motivo: r.motivo });
                 log(`✖ «${nombre}»: NO se pudo escribir el cbz (${r.motivo}) — se conservan sus originales`);
+                for (const h of delGrupo) await fs.rm(h.ruta, { force: true }).catch(() => {});
                 return false;
             }
-            hechos.push({
+            delGrupo.push({
                 nombre, ruta: r.ruta, paginas: r.paginas, bytes: sumaBytes(trozo),
                 origen: g.origen ?? null, conservar: g.conservar || [],
             });
             log(`✔ «${nombre}.cbz» escrito y verificado: ${r.paginas} página(s)`);
         }
+        hechos.push(...delGrupo);
+        for (const f of g.fuentes || []) usados.add(f);
         return true;
     };
 
@@ -592,8 +634,9 @@ export async function empaquetarImagenes(dir, dirDestino, { alcance = 'subcarpet
      * no perderla —el reciclado posterior se la llevaría—, pero eso convertía un pdf roto en 15 tomos sin
      * empaquetar. Conservar el fichero da la misma garantía de no-pérdida sin bloquear nada.
      */
-    const procesar = async (carpeta, base, origen, opciones) => {
-        const r = await imagenesDe(carpeta, opciones);
+    const procesar = async (carpeta, base, origen, opciones, recoger = imagenesDe) => {
+        const r = await recoger(carpeta, opciones);
+        for (const f of r.noUsados || []) noUsados.add(f);
         try {
             const malas = r.fallidos || [];
             if (malas.length) {
@@ -604,9 +647,9 @@ export async function empaquetarImagenes(dir, dirDestino, { alcance = 'subcarpet
                 if (malas.length) omitidos.push({ base, motivo: `sin ninguna lámina legible (${malas.length} ilegibles)` });
                 return;
             }
-            await escribirGrupo({ base, imagenes: r.imagenes, origen, conservar: malas.map(ficheroDelFallo) });
+            await escribirGrupo({ base, imagenes: r.imagenes, origen, conservar: malas.map(ficheroDelFallo), fuentes: r.fuentes });
         } finally {
-            await limpiar([r.tmp]);   // el temporal de ESTE tomo, ya no hace falta
+            await limpiar(r.tmps || [r.tmp]);   // los temporales de ESTE tomo, ya no hacen falta
         }
     };
 
@@ -614,6 +657,7 @@ export async function empaquetarImagenes(dir, dirDestino, { alcance = 'subcarpet
         // TODO el árbol en un documento: no hay tomos que aislar, es un único grupo (partido por tamaño).
         log(`empaquetando «${path.basename(dir)}» (todo el árbol): recogiendo láminas…`);
         const todas = await todasLasImagenes(dir);
+        for (const f of todas.noUsados || []) noUsados.add(f);
         try {
             const malas = todas.fallidos || [];
             if (malas.length) {
@@ -621,7 +665,7 @@ export async function empaquetarImagenes(dir, dirDestino, { alcance = 'subcarpet
             }
             if (!todas.imagenes.length) return { ok: false, fallidos, omitidos, motivo: 'no se encontraron imágenes que empaquetar' };
             log(`«${path.basename(dir)}»: ${todas.imagenes.length} lámina(s) listas`);
-            await escribirGrupo({ base: path.basename(dir), imagenes: todas.imagenes, origen: null });
+            await escribirGrupo({ base: path.basename(dir), imagenes: todas.imagenes, origen: null, fuentes: todas.fuentes });
         } finally {
             await limpiar(todas.tmps);
         }
@@ -638,19 +682,23 @@ export async function empaquetarImagenes(dir, dirDestino, { alcance = 'subcarpet
             // Progreso por subcarpeta: extraer y convertir cientos de láminas tarda, y sin esto el proceso
             // PARECE colgado (es justo lo que le pasó al usuario: media hora sin una línea).
             log(`[${i}/${subs.length}] «${e.name}»…`);
-            await procesar(sub, e.name, sub);
+            // La subcarpeta ENTERA, con lo que cuelgue más adentro (L-16).
+            await procesar(sub, e.name, sub, {}, todasLasImagenes);
         }
     }
 
     if (!hechos.length) {
         return {
-            ok: false, fallidos, omitidos,
+            ok: false, fallidos, omitidos, noUsados: [...noUsados],
             motivo: fallidos.length ? motivoFallidos(fallidos) : 'no se encontraron imágenes que empaquetar',
         };
     }
     // PARCIAL: hay cbz escritos pero algún tomo se quedó fuera. Es `ok` —lo hecho es válido y verificado— y
     // el llamante recicla SOLO los originales de los tomos de `hechos` (cada uno lleva su `origen`).
-    return { ok: true, tomos: hechos, omitidos, fallidos, parcial: omitidos.length > 0, multivolumen: hechos.length > 1 };
+    return {
+        ok: true, tomos: hechos, omitidos, fallidos, parcial: omitidos.length > 0, multivolumen: hechos.length > 1,
+        usados: [...usados], noUsados: [...noUsados],
+    };
 }
 
 /**

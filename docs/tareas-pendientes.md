@@ -156,6 +156,13 @@ instructions.txt «ENCARGOS I/J/K» y «AUTORES CON EL ROL PEGADO».
   con el alternativo sucio) → `--ejecutar`
 - [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt «ENCARGOS I/J/K»)
 
+### 0.4868 Encargo 12 de BiblioLud: guiar la ingesta (30-dic) — desplegar
+El «📋 Informe del plan» movía ficheros (L-1/L-2) y «empaquetar» reciclaba documentos que no eran láminas (L-15/L-16).
+Detalle: instructions.txt «RESPUESTA AL ENCARGO 12». Sin scripts que ejecutar.
+- [ ] Desplegar. Hasta entonces NO pulsar «📋 Informe del plan» en el panel (comprobar un plan ya guardado sí es seguro)
+- [ ] Decidir L-13: ¿una subcarpeta con solo pistas (idioma, materia…) debe partir el bloque de la madre? Propuesta: no;
+  solo las guías con estructura (acción, grupos, adjuntos, colección, sin colección, cabecera/ISSN)
+
 ### 0.487 La misma persona con el nombre en otro orden (26-dic) — en el NAS
 «Orwell, George» / «George Orwell»: 6.069 parejas, ~25.000 usos en libros. Se queda «Apellido, Nombre» (usuario).
 Ingesta arreglada (`resolver-persona` busca por `clave_natural`). Seco en el PC: 6.069 grupos, 6.103 autores se

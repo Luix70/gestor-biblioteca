@@ -14,7 +14,9 @@
 import { esqueletoArbol, interpretarEstructura } from './agente-estructura.js';
 import { planGuias, escribirGuias, resumenGuia, UMBRAL_CONFIANZA } from './guias-estructura.js';
 import { afinarPlan } from './afinar-guias.js';
-import { registrarInspeccion, reservarCarpeta, liberarCarpeta } from './inspeccion-auto.js';
+import { registrarInspeccion, reservarCarpeta, liberarCarpeta, reservaHasta } from './inspeccion-auto.js';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 
 let trabajo = null;   // { sub, abs, reserva, fase, inicio, fin, error, resultado:{esq,r,plan,notas}, descartar }
 
@@ -23,11 +25,20 @@ let trabajo = null;   // { sub, abs, reserva, fase, inicio, fin, error, resultad
  * primer nivel del Inbox. Si ya hay una propuesta de ESA carpeta y no se pide `repetir`, se reutiliza (no se gasta
  * otra llamada por reabrir el panel).
  */
-export function lanzarInspeccionManual({ abs, sub, reserva, repetir = false }) {
+export function lanzarInspeccionManual({ abs, sub, reserva, repetir = false, descartarAnterior = false }) {
     if (trabajo && !trabajo.fin) {
         return trabajo.sub === sub ? { ok: true, enCurso: true } : { ok: false, motivo: `Ya hay una inspección en curso («${trabajo.sub}»). Espera a que termine.` };
     }
     if (trabajo && trabajo.sub === sub && trabajo.resultado && !repetir) return { ok: true, existente: true };
+    // L-9 (encargo 12 de BiblioLud, 30-dic): lanzar la de OTRA carpeta tiraba sin decirlo la propuesta que aún no se
+    // había revisado (y la IA ya se había pagado). Ahora se contesta 409 con la carpeta pendiente, salvo que se pida
+    // `descartarAnterior`. Campo nuevo `propuesta_pendiente`.
+    if (trabajo && trabajo.sub !== sub && trabajo.resultado && !descartarAnterior) {
+        return {
+            ok: false, propuesta_pendiente: trabajo.sub,
+            motivo: `Hay una propuesta sin revisar de «${trabajo.sub}». Aplícala o descártala antes, o lanza esta descartándola.`,
+        };
+    }
     if (trabajo) liberarCarpeta(trabajo.reserva);   // la propuesta anterior (de otra carpeta) queda descartada
 
     const t = { sub, abs, reserva, fase: 'esqueleto', inicio: Date.now(), fin: null, error: null, resultado: null, descartar: false };
@@ -76,6 +87,10 @@ export function estadoInspeccionManual() {
     const base = {
         activo: true, sub: t.sub, enCurso: !t.fin, fase: t.fase, faseTexto: FASES[t.fase] || t.fase, detalle: t.fin ? null : (t.detalle || null),
         segundos: Math.round(((t.fin || Date.now()) - t.inicio) / 1000), carpetas: t.carpetas || null, error: t.error,
+        // L-10: cuándo acabó y hasta cuándo dura la reserva (a los 30 min caduca y el vigilante puede tocar la carpeta).
+        // null si no hay reserva en pie. Campos nuevos.
+        acabo: t.fin ? new Date(t.fin).toISOString() : null,
+        reservada_hasta: reservaHasta(t.reserva)?.toISOString() || null,
     };
     if (!t.resultado) return base;
     const { esq, r, plan, notas } = t.resultado;
@@ -108,6 +123,21 @@ export async function aplicarInspeccionManual({ sub, rutas = [] }) {
     const { esq, r, plan, notas } = t.resultado;
     const elegidas = new Set(rutas);
     const aEscribir = plan.filter((p) => ['nueva', 'actualizar', 'retirar'].includes(p.estado) && elegidas.has(p.ruta));
+    // L-10: si entretanto el vigilante movió alguna carpeta (la reserva caduca a los 30 min), escribir las guías fallaba
+    // a mitad (ENOENT) con parte escritas y un 500. Se comprueba ANTES y no se escribe nada si falta alguna.
+    const faltan = [];
+    for (const p of aEscribir) {
+        const abs = p.abs || (p.ruta === '.' ? t.abs : path.join(t.abs, ...p.ruta.split('/')));
+        const st = await fs.stat(abs).catch(() => null);
+        if (!st?.isDirectory()) faltan.push(p.ruta);
+    }
+    if (faltan.length) {
+        return {
+            ok: false, faltan,
+            motivo: `${faltan.length} carpeta(s) de la propuesta ya no están (el Vigilante pudo moverlas): ${faltan.slice(0, 5).join(', ')}`
+                + `${faltan.length > 5 ? '…' : ''}. No se ha escrito ninguna guía: vuelve a inspeccionar.`,
+        };
+    }
     // Origen 'panel': las APROBASTE tú. La inspección automática las respeta como tuyas (si una subcarpeta se revisó
     // aquí, la de arriba se inspeccionará entera cuando le toque, pero no le reescribirá esto); una nueva
     // inspección desde el panel sí puede actualizarlas, porque repetirla es decisión tuya.

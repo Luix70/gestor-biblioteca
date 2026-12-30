@@ -29,7 +29,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { carpetaEstable, expandirComprimidos, materializarDesglose, materializarDesgloseGuiado, CARPETA_NO_DESCOMPRIMIDOS } from './vigilante.js';
+import { carpetaEstable, expandirComprimidos, materializarDesglose, materializarDesgloseGuiado, guiaDePersona, CARPETA_NO_DESCOMPRIMIDOS } from './vigilante.js';
 import { planEscaneo, materializarEscaneo, obstaculoEscaneo } from './utils/escaneo-a-pdf.js';
 import { detectarLibroDesglosado, detectarDesglosePuro, esLibroPorCapitulos, pareceLibroPorCapitulos, parecenCapitulosDeLibro, sonTomosDeObra } from './utils/libro-desglosado.js';
 import { esFicheroCatalogable, examinarCatalogable, escribirAvisoNoCatalogable, AVISO_NO_CATALOGABLE } from './utils/no-catalogable.js';
@@ -420,7 +420,7 @@ async function prepararArbol(dir, pendientes, hecho) {
     }
     latido.detalle(`libro por capítulos: ${rel}`);
     if (guia?.accion === 'desglose') {
-        resultado = await conTurno(`PreProceso: coser «${rel}»`, () => materializarDesgloseGuiado(dir, guia.desglose || {}));
+        resultado = await conTurno(`PreProceso: coser «${rel}»`, () => materializarDesgloseGuiado(dir, guia.desglose || {}, { dePersona: guiaDePersona(guia) }));
     } else {
         const desg = await detectarLibroDesglosado(dir);
         if (desg) resultado = await conTurno(`PreProceso: libro + capítulos «${rel}»`, () => materializarDesglose(dir, desg)) ? true : 'esperar';

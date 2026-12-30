@@ -208,6 +208,28 @@ function estaReservada(dir) {
     return true;
 }
 
+/** Hasta cuándo está reservada la carpeta (Date), o null si no lo está o ya caducó (L-10). */
+export function reservaHasta(dir) {
+    return estaReservada(dir) ? new Date(reservadas.get(path.resolve(dir))) : null;
+}
+
+/**
+ * ¿Está reservada `dir` o alguna carpeta que la contenga? (L-14, encargo 12 de BiblioLud, 30-dic). Solo la miraba
+ * `prepararCarpeta`, y antes de ella el vigilante abría comprimidos, juntaba grupos, explotaba, aplanaba, empaquetaba
+ * y pasaba escaneos a PDF en la carpeta que estabas revisando — mandando originales a la Papelera — aunque el panel
+ * promete que «el Vigilante no toca esta carpeta». Cada uno de esos pasos lo pregunta ahora al empezar.
+ */
+export function carpetaReservada(dir) {
+    if (!reservadas.size || !dir) return false;
+    let actual = path.resolve(dir);
+    for (;;) {
+        if (estaReservada(actual)) return true;
+        const padre = path.dirname(actual);
+        if (padre === actual) return false;
+        actual = padre;
+    }
+}
+
 // ─── Flujo ──────────────────────────────────────────────────────────────────────────────────────────────
 
 const avisadasManual = new Set();   // carpetas guiadas a mano: se avisa UNA vez, no en cada escaneo

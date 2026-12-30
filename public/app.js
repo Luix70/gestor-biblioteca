@@ -15642,8 +15642,12 @@ function nodoGuiaHTML(n, prof = 0) {
     let selAcc = '';
     if (n.clase === 'comprimido') {
       const carpetaRel = n.ruta.split('/').slice(0, -1).join('/');   // '' = raíz del Inbox
-      selAcc = ` <select class="guiaCtlFile" data-carpeta="${esc(carpetaRel)}" data-nombre="${esc(n.nombre)}" title="Un contenedor puede traer documentos (abrir y catalogar cada uno) o ser un paquete de software (dejarlo intacto, 1 ficha)" style="font-size:11px;padding:1px 3px">${_ACCIONES_FICHERO
-        .map(([v, t]) => `<option value="${v}"${v === (n.accion || 'expandir') ? ' selected' : ''}>${t}</option>`)
+      // Lo que hará el vigilante si nadie decide lo dice el servidor (`accion_defecto`): un .nrg/.ipa/.dmg no se
+      // puede abrir y se guarda cerrado, así que para esos ni se ofrece «abrir».
+      const defecto = n.accion_defecto || 'expandir';
+      const opciones = _ACCIONES_FICHERO.filter(([v]) => !(v === 'expandir' && defecto === 'software'));
+      selAcc = ` <select class="guiaCtlFile" data-carpeta="${esc(carpetaRel)}" data-nombre="${esc(n.nombre)}" title="Un contenedor puede traer documentos (abrir y catalogar cada uno) o ser un paquete de software (dejarlo intacto, 1 ficha)" style="font-size:11px;padding:1px 3px">${opciones
+        .map(([v, t]) => `<option value="${v}"${v === (n.accion || defecto) ? ' selected' : ''}>${t}</option>`)
         .join('')}</select>`;
     }
     return `<div style="padding:2px 0 2px 20px;font-size:12.5px${col}"><label style="cursor:pointer"><input type="checkbox" class="guiaSel" data-ruta="${esc(n.ruta)}" style="vertical-align:-1px"> ${ic} ${esc(n.nombre)}</label>${selAcc}${n.clase === 'noclasificable' ? ' <span class="muted">· no clasificable</span>' : ''}</div>`;
@@ -15706,14 +15710,15 @@ async function guardarGuiasInbox() {
     else if (el.dataset.k === 'alcance') gg.alcance = el.value || 'subcarpetas';
     else if (el.value && el.value.trim()) gg.perfil[el.dataset.k] = el.value.trim();
   });
-  // Acciones por FICHERO (contenedores) → `archivos{}` de la guía de SU carpeta. 'expandir' es el defecto: no
-  // se guarda (así la guía queda limpia y el comportamiento por defecto sigue siendo abrir).
+  // Acciones por FICHERO (contenedores) → `archivos{}` de la guía de SU carpeta. Se manda la de CADA fichero visible,
+  // también «abrir» (se guarda desde el 30-dic y adelanta la ventana de espera): el servidor FUNDE por nombre, así que
+  // las decisiones de los ficheros que no caben en la lista (carpetas de más de 200 entradas) se conservan.
   $$('#guiaArbol .guiaCtlFile').forEach((el) => {
     const carpeta = el.dataset.carpeta || '';
     if (!porFichero.has(carpeta)) return;
     const gg = guiaDe(carpeta);
     gg.archivos = gg.archivos || {};
-    if (el.value && el.value !== 'expandir') gg.archivos[el.dataset.nombre] = { accion: el.value };
+    if (el.value) gg.archivos[el.dataset.nombre] = { accion: el.value };
   });
   let ok = 0, err = 0;
   for (const [ruta, guia] of porRuta) {
@@ -15841,7 +15846,14 @@ async function inspeccionarConIA(ruta, { repetir = false } = {}) {
   const cuerpo = (html) => { const b = $('#iaBody'); if (b) b.innerHTML = html; return !!b; };
 
   try {
-    const r = await api('/inbox/inspeccion', { method: 'POST', body: JSON.stringify({ sub: ruta, repetir }) });
+    // Si hay una propuesta de OTRA carpeta sin revisar, el servidor contesta 409 en vez de tirarla: se pregunta.
+    const lanzar = (descartarAnterior) => api('/inbox/inspeccion', { method: 'POST', body: JSON.stringify({ sub: ruta, repetir, descartarAnterior }) });
+    let r;
+    try { r = await lanzar(false); } catch (e) {
+      if (!/propuesta sin revisar/i.test(e.message)) throw e;
+      if (!confirm(e.message + '\n\n¿Descartar esa propuesta y lanzar esta?')) { cerrar(false); return; }
+      r = await lanzar(true);
+    }
     if (!r.ok) { cuerpo(`<div style="color:var(--bad)">${esc(r.motivo || 'No se pudo lanzar')}</div>`); return; }
   } catch (e) { cuerpo(`<div style="color:var(--bad)">${esc(e.message)}</div>`); return; }
 

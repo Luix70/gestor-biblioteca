@@ -6525,3 +6525,82 @@ SCOUT — EL «COMPRADOR» DE LA BIBLIOTECA (5-dic, v2)
     (sin UnRAR en el NAS: algún RAR moderno o con filtros queda intacto y listado para abrirlo desde el PC).
     `scripts/scout.js --expandir` usa el mismo motor (solo comprimidos).
     PENDIENTE: TMDB para sinopsis/carteles; MusicBrainz/AcoustID para la música.
+
+RESPUESTA AL ENCARGO 12 · 2026-12-30
+    Guiar la ingesta (sección L). Cada punto comprobado en el código antes de tocarlo; todos se confirmaron salvo
+    lo que se indica. Estado: en el CÓDIGO (commit de este día), NO desplegado aún en el NAS — hasta desplegarlo,
+    «📋 Informe del plan» sigue sin ser seguro.
+    GRAVE
+    · L-1 · CORREGIDO. Con el modo plan, el libro desglosado automático solo se anuncia (no se llama a
+      materializarDesglose: nada a «Desglose/», nada a la Papelera, ninguna guía). avisarNoCatalogable no escribe
+      nada en plan (cubre la guía «obra» sin documentos y cualquier otro aviso).
+    · L-2 · CORREGIDO. El modo plan ya no es una variable del módulo: va en el contexto asíncrono de la llamada
+      (AsyncLocalStorage), así que la clasificación real que corra a la vez no se entera. Además el plan ya no
+      vacía y restaura la cola de carpetas a disolver (perdía lo que la ejecución real añadiera en ese rato): en
+      plan, simplemente no se añade nada.
+    · L-15 · CORREGIDO. empaquetarImagenes devuelve `usados` (los ficheros de disco que han entrado en un cbz
+      escrito y verificado) y `noUsados` (comprimidos que no se pudieron abrir), y el vigilante recicla SOLO
+      `usados`. Lo demás (un PDF o EPUB junto a las láminas, un .txt, un comprimido roto) se queda en su sitio y
+      se avisa en el registro. Si quedan DOCUMENTOS, la carpeta pasa a «omitir» (los cbz hechos, nada a la
+      Papelera) para que una persona decida. Los fallos de las subcarpetas cuentan también con el alcance «todo».
+      Y un grupo partido en varios cbz es todo o nada: si falla un trozo, se quitan los ya escritos y se conservan
+      sus originales (antes se reciclaba la carpeta entera aunque faltara un trozo).
+    · L-16 · CORREGIDO. Con alcance «subcarpetas», cada tomo recoge su subcarpeta ENTERA (también lo de más
+      adentro), en la ejecución y en el plan. Las subcarpetas solo se quitan si han quedado sin ningún fichero, a
+      cualquier profundidad; con algo dentro se quedan (antes iban a la Papelera).
+    GUÍAS
+    · L-3 · CORREGIDO. El nodo de carpeta de /inbox/arbol añade `alcance`, `patron`, `grupos` y `adjuntos` cuando
+      la guía los tiene. El panel ya leía `alcance`.
+    · L-4 · CORREGIDO. /inbox/arbol devuelve `guia` = la guía ENTERA de la carpeta pedida (también la raíz), o null.
+      «Adjuntar a…» del panel ya la usaba.
+    · L-5 · CORREGIDO. «Explotar» y «aplanar» se ejecutan a cualquier profundidad; el contenido sale a la carpeta que
+      la contiene (en el primer nivel, al Inbox, como antes). Un «aplanar» que no se puede cumplir se avisa una vez
+      en el registro.
+    · L-6 · CORREGIDO. `archivos` se FUNDE por nombre al guardar (POST /inbox/guia): lo que llega manda, `null` quita
+      la decisión de ese fichero, lo que no llega se conserva. El panel manda ahora la decisión de cada fichero que
+      ve, también «abrir».
+    · L-7 · CORREGIDO. «Abrir y catalogar dentro» (`expandir`) se guarda (adelanta la ventana de espera y sirve con
+      CONTENEDOR_ESPERA_MS=-1), salvo en un contenedor opaco, que no se puede abrir. El nodo de fichero comprimido
+      añade `accion_defecto` ('expandir' o 'software'); el panel ya no ofrece «abrir» en un .nrg/.ipa/.dmg.
+    · L-8 · CORREGIDO. Una sola lista (utils/contenedores.js) para el vigilante y el árbol: .tar.gz/.tbz/.txz/.mds/
+      .bin/.cue salen como «comprimido»; .gz/.bz2/.xz/.cab sueltos pasan a «noclasificable» (el vigilante no los
+      trata, así que decidir sobre ellos no servía de nada).
+    · L-11 · CORREGIDO. Los documentos que pasan a ser unidades (carpeta en bloque y guía «obra») ya no incluyen
+      .zip/.rar/.7z/.iso: el comprimido lo trata solo la pasada de comprimidos (abrir, intacto u omitir), también
+      el marcado «omitir» y el que espera la decisión. Para decidir si una carpeta está vacía SÍ cuentan (una
+      carpeta con un zip no se retira).
+    · L-12 · CORREGIDO. Tras un «aplanar» que no se cumple, se recorre la carpeta por dentro y sus guías
+      «empaquetar» se ejecutan.
+    · L-13 · PENDIENTE de decisión del propietario (no se ha tocado). Propuesta: que solo cuenten las guías con
+      estructura (acción distinta de normal, grupos, adjuntos, colección, «sin colección», cabecera/ISSN); las
+      pistas (idioma, materia, editorial probable…) ya llegan a cada libro por herencia aunque la madre vaya en
+      bloque, así que no hace falta partirla por ellas.
+    · L-17 · CORREGIDO. Con una guía «desglose» hecha por una PERSONA (a mano o aprobada en el panel), si no salen dos
+      partes se cuentan también las demás subcarpetas de primer nivel; si aun así no, la carpeta ESPERA en el Inbox
+      sin catalogar y se avisa una vez (antes seguía con las reglas de siempre). Con una guía automática, como antes.
+      También en PreProceso.
+    INSPECCIÓN CON IA
+    · L-9 · CORREGIDO. Lanzar la de otra carpeta con una propuesta sin revisar contesta 409 con
+      `propuesta_pendiente` (la carpeta) y `motivo`, salvo que llegue `descartarAnterior: true`. El panel pregunta.
+    · L-10 · CORREGIDO. /inbox/inspeccion/estado añade `acabo` (ISO o null) y `reservada_hasta` (ISO o null si ya no
+      hay reserva). Aplicar comprueba antes que todas las carpetas elegidas existen; si falta alguna, 409 con
+      `faltan` (rutas) y no escribe ninguna guía.
+    · L-14 · CORREGIDO. La reserva se mira (la carpeta o cualquiera que la contenga) al empezar la pasada de
+      comprimidos, los grupos, explotar/aplanar/empaquetar/adjuntos y el paso de escaneos a PDF. Como la reserva es
+      de la carpeta de primer nivel, su contenido tampoco sale por un «explotar» mientras se revisa.
+    MENOR
+    · detectar-patron y patron/probar como POST · DESCARTADO: llevan un cuerpo (el patrón con sus alias) que no cabe
+      bien en una URL. No escriben nada (comprobado).
+    · arbolInbox «vacía» o «no se pudo leer» · CORREGIDO: `error` (código, p. ej. ENOENT) en la respuesta de
+      /inbox/arbol cuando no se puede leer la carpeta pedida, y en el nodo de una subcarpeta que no se pudo leer.
+    · `adjuntar_a` · CONFIRMADO: se normaliza y se devuelve, y nada lo usa. Se deja como está; hacerlo funcionar es
+      una función nueva (pendiente de que se pida).
+    LO QUE CAMBIA PARA UN CLIENTE (todo son campos nuevos o comportamientos; nada se renombra ni se quita):
+      /inbox/arbol: `guia` y, si falla la lectura, `error`; nodo de carpeta: `alcance`, `patron`, `grupos`,
+      `adjuntos`, `error`; nodo de fichero comprimido: `accion_defecto`; .gz/.bz2/.xz/.cab sueltos dejan de ser
+      `clase:'comprimido'` y .tar.gz/.tbz/.txz/.mds/.bin/.cue pasan a serlo.
+      POST /inbox/guia: `archivos` se funde por nombre (`null` quita una decisión); `expandir` se guarda (salvo en
+      opacos) y vuelve en el nodo como `accion:'expandir'`.
+      POST /inbox/inspeccion: 409 con `propuesta_pendiente` si hay otra sin revisar; acepta `descartarAnterior`.
+      GET /inbox/inspeccion/estado: `acabo`, `reservada_hasta`. POST /inbox/inspeccion/aplicar: 409 con `faltan`.
+      Empaquetar: lo que no son láminas se queda en la carpeta, y con documentos sobrantes la carpeta queda «omitir».

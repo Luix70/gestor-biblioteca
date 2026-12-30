@@ -46,6 +46,7 @@
  *                                (que puede venir con erratas u ofuscado): puede corregir el de la cabecera ya catalogada.
  *   desglose                   → accion:'desglose': principal / orden de lectura / títulos de capítulo.
  */
+import { esContenedor, esContenedorOpaco, defectoContenedor } from './contenedores.js';
 import fs from 'fs/promises';
 import path from 'path';
 import { validarISSN } from './identificadores.js';
@@ -302,7 +303,11 @@ export function normalizarGuia(g) {
             if (!spec || typeof spec !== 'object') continue;
             const o = {};
             if (spec.omitir) o.omitir = true;
-            if (ACCIONES_FICHERO.includes(spec.accion) && spec.accion !== 'expandir') o.accion = spec.accion; // 'expandir' = defecto: no se guarda
+            // «expandir» también se GUARDA (L-7, encargo 12 de BiblioLud, 30-dic): antes se descartaba por ser el
+            // defecto, así que no adelantaba la ventana de espera de 5 min, y con CONTENEDOR_ESPERA_MS=-1 no había
+            // forma de mandar abrir. En un contenedor OPACO (.nrg, .ipa, .dmg…) no se guarda: no se puede abrir, y su
+            // defecto es guardarlo intacto.
+            if (ACCIONES_FICHERO.includes(spec.accion) && !(spec.accion === 'expandir' && esContenedorOpaco(nombre))) o.accion = spec.accion;
             if (Object.keys(o).length) guia.archivos[nombre] = o;
         }
     }
@@ -414,18 +419,35 @@ const EXT_AUDIO = new Set(['.mp3', '.m4a', '.m4b', '.m4p', '.aac', '.ogg', '.oga
 const EXT_VIDEO = new Set(['.mp4', '.mkv', '.avi', '.mov', '.webm']);
 // CONTENEDORES complejos: pueden traer documentos (→ abrir) o ser un paquete de software (→ intacto). El
 // Inspector ofrece la acción por fichero (ACCIONES_FICHERO) justo para estos.
-const EXT_COMPR = new Set(['.zip', '.rar', '.7z', '.iso', '.nrg', '.ipa', '.dmg', '.mdf', '.img', '.cdi', '.ccd', '.tar', '.gz', '.tgz', '.bz2', '.xz', '.cab']);
+// La lista es la del vigilante (utils/contenedores.js, L-8): antes el panel ofrecía decidir sobre .gz/.bz2/.xz/.cab,
+// que el vigilante no reconoce, y no ofrecía .tbz/.txz/.mds/.bin/.cue, que sí trata.
 const _ignorar = (n) => n.startsWith('@') || n.startsWith('.') || n.startsWith('#');
 
-/** Clase de un fichero por su extensión (para colorear el explorador y marcar los NO CLASIFICABLES). */
-export function claseFichero(ext) {
+/** Clase de un fichero por su extensión (para colorear el explorador y marcar los NO CLASIFICABLES). Con el
+ *  `nombre` se reconocen también los contenedores de extensión compuesta («x.tar.gz»). */
+export function claseFichero(ext, nombre = null) {
     ext = String(ext || '').toLowerCase();
+    if (esContenedor(nombre || `x${ext}`)) return 'comprimido';
     if (EXT_DOC.has(ext)) return 'doc';
     if (EXT_IMG.has(ext)) return 'imagen';
     if (EXT_AUDIO.has(ext)) return 'audio';
     if (EXT_VIDEO.has(ext)) return 'video';
-    if (EXT_COMPR.has(ext)) return 'comprimido';
     return 'noclasificable';   // .txt/.lit/.docx/.nrg… → el usuario decide (omitir / catalogar por nombre)
+}
+
+/**
+ * La guía de una carpeta tal como la ve el explorador del panel. Lleva lo que el panel tiene que conservar al
+ * reescribirla (L-3, encargo 12 de BiblioLud, 30-dic): sin `alcance`, una carpeta «un solo cbz con todo» salía como
+ * «uno por subcarpeta» y al cambiar cualquier otra cosa se guardaba así; sin `patron`, la marca «🧩 Patrón ✓» no salía
+ * nunca. Solo se añaden campos: los de siempre (perfil, accion, adjuntar_a) no cambian.
+ */
+export function resumenGuiaNodo(guia) {
+    const nodo = { perfil: guia.perfil, accion: guia.accion, adjuntar_a: guia.adjuntar_a };
+    if (guia.alcance) nodo.alcance = guia.alcance;
+    if (guia.patron) nodo.patron = guia.patron;
+    if (guia.grupos?.length) nodo.grupos = guia.grupos;
+    if (guia.adjuntos && Object.keys(guia.adjuntos).length) nodo.adjuntos = guia.adjuntos;
+    return nodo;
 }
 
 /**
@@ -458,7 +480,8 @@ export async function arbolInbox(raizInbox, { profundidad = 6, maxHijos = 200, m
 
     async function rec(dir, prof) {
         let entradas;
-        try { entradas = await fs.readdir(dir, { withFileTypes: true }); } catch { return { hijos: [], total: 0, truncado: false }; }
+        // «Vacía» y «no se ha podido leer» no pueden verse igual: se devuelve el error (campo nuevo, solo si lo hay).
+        try { entradas = await fs.readdir(dir, { withFileTypes: true }); } catch (err) { return { hijos: [], total: 0, truncado: false, error: err.code || err.message }; }
         const gCarp = await leerGuia(dir);   // UNA vez por carpeta: las acciones por FICHERO viven en su guía
         const utiles = entradas
             .filter((e) => !_ignorar(e.name) && e.name !== NOMBRE_GUIA)
@@ -480,12 +503,13 @@ export async function arbolInbox(raizInbox, { profundidad = 6, maxHijos = 200, m
                 const sub = prof > 0 ? await rec(abs, prof - 1) : null;
                 hijos.push({
                     nombre: e.name, ruta: rel, tipo: 'dir',
-                    guia: guia ? { perfil: guia.perfil, accion: guia.accion, adjuntar_a: guia.adjuntar_a } : null,
+                    guia: guia ? resumenGuiaNodo(guia) : null,
                     hijos: sub ? sub.hijos : [],
                     pendiente: sub ? undefined : true,
                     total_hijos: sub ? sub.total : undefined,
                     truncado: (sub && sub.truncado) || undefined,
                     resumen: sub ? sub.resumen : undefined,
+                    error: sub?.error || undefined,
                 });
             } else {
                 let tam = 0;
@@ -494,10 +518,14 @@ export async function arbolInbox(raizInbox, { profundidad = 6, maxHijos = 200, m
                 // La acción por fichero (contenedores: expandir/software/omitir) vive en la guía de SU CARPETA
                 // → se adjunta al nodo para que el Inspector la pinte ya elegida.
                 const spec = gCarp?.archivos?.[e.name] || null;
-                hijos.push({
-                    nombre: e.name, ruta: rel, tipo: 'file', ext, tam, clase: claseFichero(ext),
+                const clase = claseFichero(ext, e.name);
+                const nodo = {
+                    nombre: e.name, ruta: rel, tipo: 'file', ext, tam, clase,
                     accion: spec?.accion || (spec?.omitir ? 'omitir' : null),
-                });
+                };
+                // Lo que se hará si nadie decide (L-7): un .nrg/.ipa/.dmg se guarda CERRADO, no se abre.
+                if (clase === 'comprimido') nodo.accion_defecto = defectoContenedor(e.name);
+                hijos.push(nodo);
             }
         }
 
@@ -507,7 +535,7 @@ export async function arbolInbox(raizInbox, { profundidad = 6, maxHijos = 200, m
             recortado = true;
             resumen = {};
             for (const e of utiles.slice(i)) {
-                const k = e.isDirectory() ? 'carpetas' : claseFichero(path.extname(e.name).toLowerCase());
+                const k = e.isDirectory() ? 'carpetas' : claseFichero(path.extname(e.name).toLowerCase(), e.name);
                 resumen[k] = (resumen[k] || 0) + 1;
             }
         }
@@ -515,7 +543,9 @@ export async function arbolInbox(raizInbox, { profundidad = 6, maxHijos = 200, m
     }
 
     const raiz = await rec(desde || raizInbox, profundidad);
-    return { hijos: raiz.hijos, truncado: recortado, nodos: n };
+    const salida = { hijos: raiz.hijos, truncado: recortado, nodos: n };
+    if (raiz.error) salida.error = raiz.error;
+    return salida;
 }
 
 /** Resuelve `sub` DENTRO de `raizInbox` (anti path-traversal). Devuelve el absoluto, o null si escapa. */

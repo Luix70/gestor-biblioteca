@@ -6,6 +6,8 @@ import axios from 'axios';
 // cuelgue el procesado del Inbox. Necesario también aquí por si se ejecuta en solitario.
 axios.defaults.timeout = Number(process.env.HTTP_TIMEOUT_MS || 20000);
 import chokidar from 'chokidar';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { EXT_COMPRIMIDO, extContenedor, esContenedor, defectoContenedor } from './utils/contenedores.js';
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -27,7 +29,7 @@ import { esAudio } from './utils/lector-audio.js';
 import { esDocumentoLeible } from './utils/criba-material.js';   // fuente ÚNICA de «qué es un documento» // FUENTE ÚNICA de extensiones de audio (ampliada: Audible .aax/.aa, etc.)
 import { leerOPF, opfEsSignificativo } from './utils/lector-opf.js';   // .opf suelto (Calibre): metadatos + portada referenciada
 import { leerGuia, escribirGuia, aplicarPerfilAContexto, guiaEsSignificativa, perfilHeredado, NOMBRE_GUIA } from './utils/guia-ingesta.js';
-import { prepararCarpeta } from './utils/inspeccion-auto.js';   // inspección con IA de las carpetas complejas (de serie)
+import { prepararCarpeta, carpetaReservada } from './utils/inspeccion-auto.js';   // inspección con IA de las carpetas complejas (de serie)
 import { tituloDeNombre } from './utils/afinar-guias.js';
 import { AVISO_NO_CATALOGABLE, examinarCatalogable, escribirAvisoNoCatalogable } from './utils/no-catalogable.js';
 import { examinarPortadaSinLibro, libroEnCarpetaSuperior, apartarPortadaSinLibro } from './utils/portada-sin-libro.js';
@@ -397,7 +399,12 @@ async function disolverDropsVacios() {
  *   Mathematical Books Collection/ 20 Math books/ *.pdf         → se FUSIONA en "Mathematical…"
  * (cap de 8 niveles por seguridad; los symlinks no se siguen).
  */
-async function recopilarDocumentos(dir, nivel = 8) {
+// `sinContenedores`: sin los .zip/.rar/.7z/.iso. Es lo que hay que usar cuando los documentos van a ser UNIDADES
+// (L-11, encargo 12 de BiblioLud, 30-dic): un comprimido lo trata SOLO expandirComprimidos —abrir, guardarlo intacto
+// u omitirlo—, y si su carpeta iba en bloque se catalogaba CRUDO como un documento más de la colección, también el
+// marcado «omitir» o el que esperaba la decisión. Para decidir si una carpeta está vacía SÍ cuentan (nadaQueCatalogar:
+// una carpeta con un zip nunca se retira).
+async function recopilarDocumentos(dir, nivel = 8, { sinContenedores = false } = {}) {
     const out = [];
     if (nivel < 0) return out;
     let entradas;
@@ -406,9 +413,9 @@ async function recopilarDocumentos(dir, nivel = 8) {
         if (ignorarEntrada(e.name)) continue;
         const p = path.join(dir, e.name);
         if (e.isFile()) {
-            if (esValida(e.name) && !esImagen(e.name)) out.push(p);
+            if (esValida(e.name) && !esImagen(e.name) && !(sinContenedores && esContenedor(e.name))) out.push(p);
         } else if (e.isDirectory() && !/^covers$/i.test(e.name)) {
-            out.push(...await recopilarDocumentos(p, nivel - 1));
+            out.push(...await recopilarDocumentos(p, nivel - 1, { sinContenedores }));
         }
     }
     return out;
@@ -533,6 +540,9 @@ const omitidasGuia = new Set();
 // Carpetas avisadas como NO CATALOGABLES (una vez por carpeta y arranque, no en cada escaneo).
 const noCatalogablesAvisadas = new Set();
 async function avisarNoCatalogable(ruta, contexto) {
+    // En plan no se escribe ningún aviso (L-1: una guía «obra» sin documentos dejaba .NO_CATALOGABLE.txt al pedir
+    // el informe del plan). El plan ya cuenta por qué se queda fuera.
+    if (enModoPlan()) return;
     if (noCatalogablesAvisadas.has(ruta)) return;
     noCatalogablesAvisadas.add(ruta);
     const examen = await examinarCatalogable(ruta);
@@ -759,7 +769,17 @@ async function listarUnidades() {
  * la resuelve el pre-paso antes de listar; en el plan hay que anunciarla). Es un interruptor, no una copia de
  * la lógica: la ruta de decisión sigue siendo UNA.
  */
-let modoPlan = false;
+// L-2 (encargo 12 de BiblioLud, 30-dic): era una variable del MÓDULO, así que mientras se calculaba un plan el
+// vigilante, si en ese rato clasificaba de verdad, también se creía «en plan»: se saltaba la espera de la
+// inspección con IA y de la reserva, no pasaba los escaneos a PDF y daba por unidad una carpeta «empaquetar» sin
+// empaquetar. Ahora el modo va en el CONTEXTO asíncrono de la llamada: solo lo ve lo que cuelga de planificarInbox.
+const contextoPlan = new AsyncLocalStorage();
+const enModoPlan = () => contextoPlan.getStore()?.plan === true;
+
+/** Marca una carpeta-buzón para disolverla al vaciarse. En plan no se marca nada: un plan no deja trabajo. */
+function marcarParaDisolver(ruta) {
+    if (!enModoPlan()) dropsADisolver.add(ruta);
+}
 
 // Portadas sin libro que esperan a que se catalogue su libro (que está más arriba): se avisa UNA vez por carpeta.
 const portadasEsperando = new Set();
@@ -819,16 +839,10 @@ async function describirEmpaquetado(u) {
  * @returns {Promise<{unidades: object[], excluidos: object[], resumen: object}>}
  */
 export async function planificarInbox() {
-    const dropsAntes = new Set(dropsADisolver);
-    let unidades;
-    try {
-        modoPlan = true;
-        unidades = await listarUnidades();
-    } finally {
-        modoPlan = false;
-        dropsADisolver.clear();
-        for (const d of dropsAntes) dropsADisolver.add(d);
-    }
+    // En su propio contexto: la clasificación real que corra a la vez (procesarCola) no se entera. Y no hay que
+    // salvar ni restaurar `dropsADisolver` (al restaurarla se perdía lo que la ejecución real añadiera en ese rato):
+    // en plan, marcarParaDisolver no añade nada.
+    const unidades = await contextoPlan.run({ plan: true }, () => listarUnidades());
 
     const plan = [];
     // PRIMERO lo que pasa ANTES de clasificar: `procesarCola` corre `expandirComprimidos()` antes de listar
@@ -1097,7 +1111,7 @@ async function clasificarDirectorio(dir, esRaiz, unidades) {
             if (esRaiz) {
                 // Cascarón de un drop ya catalogado (sin ningún fichero): se retira ya; si no, esperaría «copiándose»
                 // para siempre (la poda de después de un lote no llega si en esa pasada no se catalogó nada).
-                if (!modoPlan && await esCascaronDeDrop(ruta)) {
+                if (!enModoPlan() && await esCascaronDeDrop(ruta)) {
                     const r = await retirarCarpeta(ruta, 'inbox-cascaron-vacio');
                     if (r === 'borrada-vacia') console.log(`  🗑️  «${e.name}»: ya no queda nada dentro (solo marcas) → retirada del Inbox.`);
                     else if (r === 'reciclada') console.log(`  ♻️  «${e.name}»: sin nada que catalogar → Papelera.`);
@@ -1107,12 +1121,17 @@ async function clasificarDirectorio(dir, esRaiz, unidades) {
                     console.log(`  ⏳ ${e.name}: carpeta aún copiándose — se espera a que termine (no se procesa a medias).`);
                     continue;
                 }
+                // En revisión en el panel (L-14): ni el paso de escaneos a PDF de aquí abajo. prepararCarpeta lo avisa.
+                if (!enModoPlan() && carpetaReservada(ruta)) {
+                    await prepararCarpeta(ruta).catch(() => null);
+                    continue;
+                }
                 // ESCANEO DE PÁGINAS → PDF (utils/escaneo-a-pdf.js): una carpeta sin documentos cuyo árbol son solo
                 // páginas escaneadas (TIF, o muchas JPG/PNG) se convierte ANTES de nada en un PDF por libro (uno por
                 // subcarpeta si las hay), y a partir de ahí es una carpeta de PDF como cualquier otra (la inspección
                 // ya la ve así). Sin esto, una de TIF no daba ninguna unidad y una de JPG iba por la visión del «libro
                 // en papel». Una guía con acción (empaquetar, intacta, omitir…) manda: entonces no se toca.
-                if (!modoPlan) {
+                if (!enModoPlan()) {
                     const guiaPrevia = await leerGuia(ruta);
                     const plan = (!guiaPrevia?.accion || guiaPrevia.accion === 'normal') ? await planEscaneo(ruta).catch(() => null) : null;
                     if (plan) {
@@ -1129,7 +1148,7 @@ async function clasificarDirectorio(dir, esRaiz, unidades) {
                 // estructura interpreta su árbol y deja sus _guia.json ANTES de clasificarla, y lo de abajo ya las
                 // obedece en este mismo escaneo. Si la IA falla, la carpeta ESPERA (seguir=false) y se reintenta;
                 // las demás siguen. Nunca en modo PLAN: la vista previa del Inspector no debe gastar IA ni escribir.
-                if (!modoPlan) {
+                if (!enModoPlan()) {
                     const prep = await prepararCarpeta(ruta).catch((err) => {
                         console.warn(`  🧭 ${e.name}: fallo al preparar la inspección (${err.message}) → reglas de siempre.`);
                         return { seguir: true };
@@ -1211,7 +1230,7 @@ async function clasificarDirectorio(dir, esRaiz, unidades) {
                 // unidad (p. ej. si el empaquetado falló), procesarUnidad intentaría catalogar una CARPETA
                 // como si fuera un fichero. Solo el PLAN la declara, que es justo donde hace falta saber en
                 // qué se va a convertir ANTES de que pase.
-                if (modoPlan) unidades.push({ esEmpaquetar: true, alcance: guiaCarpeta.alcance || 'subcarpetas', carpeta: ruta, rutas: [ruta], pdfPrimero: pdfPrimero(guiaCarpeta) });
+                if (enModoPlan()) unidades.push({ esEmpaquetar: true, alcance: guiaCarpeta.alcance || 'subcarpetas', carpeta: ruta, rutas: [ruta], pdfPrimero: pdfPrimero(guiaCarpeta) });
                 continue;
             }
             if (guiaCarpeta?.accion === 'software') {
@@ -1250,8 +1269,8 @@ async function clasificarDirectorio(dir, esRaiz, unidades) {
             }
             if (guiaCarpeta?.accion === 'desglose') {
                 // En PLAN solo se anuncia: coser fabrica un PDF y mueve las partes, y la vista previa no toca nada.
-                if (modoPlan) { unidades.push({ esLibroMaterial: true, carpeta: ruta, rutas: [ruta] }); continue; }
-                const hecho = await materializarDesgloseGuiado(ruta, guiaCarpeta.desglose || {});
+                if (enModoPlan()) { unidades.push({ esLibroMaterial: true, carpeta: ruta, rutas: [ruta] }); continue; }
+                const hecho = await materializarDesgloseGuiado(ruta, guiaCarpeta.desglose || {}, { dePersona: guiaDePersona(guiaCarpeta) });
                 if (hecho === true) {
                     unidades.push({ esLibroMaterial: true, carpeta: ruta, rutas: [ruta] });
                     continue;
@@ -1272,6 +1291,12 @@ async function clasificarDirectorio(dir, esRaiz, unidades) {
                 && (guiaCarpeta.perfil?.origen !== 'agente' || (guiaCarpeta.accion && guiaCarpeta.accion !== 'normal'));
             if (!guiaDecide) {
                 const desg = await detectarLibroDesglosado(ruta);
+                // L-1 (encargo 12): en PLAN solo se anuncia. materializarDesglose mueve las partes a «Desglose/»,
+                // manda a la Papelera las ya contenidas y escribe la guía: el «Informe del plan» lo hacía de verdad.
+                if (desg && enModoPlan() && await carpetaEstable(ruta)) {
+                    unidades.push({ esLibroMaterial: true, carpeta: ruta, rutas: [ruta] });
+                    continue;
+                }
                 if (desg && await carpetaEstable(ruta) && await materializarDesglose(ruta, desg)) {
                     unidades.push({ esLibroMaterial: true, carpeta: ruta, rutas: [ruta] });
                     continue;
@@ -1283,7 +1308,7 @@ async function clasificarDirectorio(dir, esRaiz, unidades) {
                 if (!desg) {
                     const puro = await detectarDesglosePuro(ruta);
                     if ((puro || await esLibroPorCapitulos(ruta)) && await carpetaEstable(ruta)) {
-                        if (modoPlan) { unidades.push({ esLibroMaterial: true, carpeta: ruta, rutas: [ruta] }); continue; }
+                        if (enModoPlan()) { unidades.push({ esLibroMaterial: true, carpeta: ruta, rutas: [ruta] }); continue; }
                         const hecho = await materializarDesgloseGuiado(ruta, { orden: puro?.partes || [] });
                         if (hecho === true) unidades.push({ esLibroMaterial: true, carpeta: ruta, rutas: [ruta] });
                         if (hecho !== 'no-es-desglose') continue;
@@ -1293,10 +1318,10 @@ async function clasificarDirectorio(dir, esRaiz, unidades) {
             if (guiaCarpeta?.accion === 'obra') {
                 // FORZAR obra multivolumen: TODOS los documentos de la carpeta son tomos de UNA obra cuyo
                 // título es el nombre de la carpeta; el nº de tomo va por orden natural del nombre de fichero.
-                const docsObra = filtrarDuplicadosNombre(await recopilarDocumentos(ruta))
+                const docsObra = filtrarDuplicadosNombre(await recopilarDocumentos(ruta, 8, { sinContenedores: true }))
                     .sort((a, b) => path.basename(a).localeCompare(path.basename(b), undefined, { numeric: true }));
                 if (docsObra.length) {
-                    dropsADisolver.add(ruta);
+                    marcarParaDisolver(ruta);
                     docsObra.forEach((d, i) => unidades.push({
                         rutas: [d], esImagenes: false, carpeta: ruta, conservarCarpeta: false, esObra: true,
                         obra: { titulo: e.name, numero: i + 1, titulo_volumen: path.basename(d, path.extname(d)), total: docsObra.length },
@@ -1316,12 +1341,12 @@ async function clasificarDirectorio(dir, esRaiz, unidades) {
             // ya entraron) se recorre por dentro: si no, la cascada de abajo se la tragaba entera como «colección de
             // audiolibros» (13-dic).
             if (!guiaPropia && await contieneAudiosDeDocumento(await conectarDB(), ruta).catch(() => false)) {
-                dropsADisolver.add(ruta);
+                marcarParaDisolver(ruta);
                 await clasificarDirectorio(ruta, false, unidades);
                 continue;
             }
             if (await tieneDescendientesGuiados(ruta)) {
-                dropsADisolver.add(ruta); // buzón que se disuelve al vaciarse (sus hijos se catalogan aparte)
+                marcarParaDisolver(ruta); // buzón que se disuelve al vaciarse (sus hijos se catalogan aparte)
                 await clasificarDirectorio(ruta, false, unidades);
                 continue;
             }
@@ -1330,7 +1355,7 @@ async function clasificarDirectorio(dir, esRaiz, unidades) {
             // nada: es una bolsa de cosas distintas y cada hija se clasifica por su cuenta.
             if (await esCarpetaMixta(ruta)) {
                 console.log(`  🧩 ${e.name}: carpeta MIXTA (audio + documentos) → se recorre por dentro.`);
-                dropsADisolver.add(ruta);
+                marcarParaDisolver(ruta);
                 await clasificarDirectorio(ruta, false, unidades);
                 continue;
             }
@@ -1368,14 +1393,14 @@ async function clasificarDirectorio(dir, esRaiz, unidades) {
             // covers/). Las imágenes son PORTADAS (no libros), y .txt/.url/etc. se descartan. La
             // COLECCIÓN y la carpeta persistente son el nombre del DROP (carpeta superior).
             // 2+ docs = colección; 1 solo doc NO es colección (la carpeta se descarta).
-            const documentos = filtrarDuplicadosNombre(await recopilarDocumentos(ruta));
+            const documentos = filtrarDuplicadosNombre(await recopilarDocumentos(ruta, 8, { sinContenedores: true }));
             if (documentos.length > 0) {
                 // OBRAS MULTIVOLUMEN: cada subcarpeta con tomos "Vol. N" es UNA obra independiente
                 // (no se funden las distintas obras de un mismo drop). Sus ficheros son tomos ligados
                 // a la obra (nombre de la carpeta), no una colección de libros sueltos.
                 const { obras, resto } = discriminarMultivolumenes(documentos);
                 for (const obra of obras) {
-                    dropsADisolver.add(ruta); // drop de obra(s): la carpeta-buzón se elimina al vaciarse
+                    marcarParaDisolver(ruta); // drop de obra(s): la carpeta-buzón se elimina al vaciarse
                     for (const v of obra.volumenes) unidades.push({
                         rutas: [v.ruta], esImagenes: false, carpeta: ruta, conservarCarpeta: false, esObra: true,
                         obra: { titulo: obra.titulo_obra, numero: v.numero, titulo_volumen: v.titulo, total: obra.total },
@@ -1409,7 +1434,7 @@ async function clasificarDirectorio(dir, esRaiz, unidades) {
                     const nombreColeccion = guiaCarpeta?.perfil?.coleccion || e.name;
                     let esColeccion = !sinColeccion && !multiFormato && resto.length >= 2;
                     if (!esColeccion && !sinColeccion && !multiFormato && await coleccionExiste(nombreColeccion)) esColeccion = true;
-                    if (!esColeccion) dropsADisolver.add(ruta); // single-doc NUEVO, multi-formato o sin colección → deflate
+                    if (!esColeccion) marcarParaDisolver(ruta); // single-doc NUEVO, multi-formato o sin colección → deflate
                     for (const d of resto) unidades.push({
                         rutas: [d], esImagenes: false, carpeta: ruta,
                         conservarCarpeta: esColeccion,
@@ -1432,7 +1457,7 @@ async function clasificarDirectorio(dir, esRaiz, unidades) {
                         }
                         continue;
                     }
-                    if (!modoPlan && await carpetaEstable(ruta)) {
+                    if (!enModoPlan() && await carpetaEstable(ruta)) {
                         try {
                             const destino = await apartarPortadaSinLibro(ruta, { inbox: INBOX, preproceso: DIR_PREPROCESO });
                             console.log(`  🖼️  «${path.relative(INBOX, ruta)}»: solo la portada${portadaSola.opf ? ' y el .opf' : ''}, sin el libro → apartada a ${path.relative(DIR_PREPROCESO, destino)} (PreProceso).`);
@@ -1446,19 +1471,19 @@ async function clasificarDirectorio(dir, esRaiz, unidades) {
                 // DISUELVE al vaciarse (no es un buzón de colección).
                 const imagenes = (await fs.readdir(ruta)).map(n => path.join(ruta, n)).filter(esImagen);
                 if (imagenes.length > 0) {
-                    dropsADisolver.add(ruta);
+                    marcarParaDisolver(ruta);
                     unidades.push({ rutas: filtrarDuplicadosNombre(imagenes), esImagenes: true, carpeta: ruta, conservarCarpeta: false });
                 } else if (await tieneLibrosHtml(ruta)) {
                     // Ningún documento, pero dentro hay libros HTML: se recorre por dentro para que cada uno reciba su
                     // ficha (antes la carpeta se saltaba entera).
-                    dropsADisolver.add(ruta);
+                    marcarParaDisolver(ruta);
                     await clasificarDirectorio(ruta, false, unidades);
                 } else {
                     // Ningún documento y las imágenes MÁS ABAJO («Barlowe/Unordered/*.jpg», «Luis Royo/…/traiding
                     // cards/<serie>/*.jpg»): antes no salía ninguna unidad ni ningún aviso y se quedaban en el Inbox
                     // para siempre (23-nov: más de 2.000 láminas de «_ARTE»). Cada conjunto de láminas se guía
                     // «empaquetar» (→ cbz, sus mismos bytes) y lo ejecuta la pasada previa del siguiente escaneo.
-                    dropsADisolver.add(ruta);
+                    marcarParaDisolver(ruta);
                     await guiarLaminasSinGuia(ruta, unidades);
                 }
             }
@@ -1474,7 +1499,7 @@ async function clasificarDirectorio(dir, esRaiz, unidades) {
     // agrupados igual (imágenes juntas = un libro; docs por su cuenta), pero LIGADOS a la carpeta para poder
     // disolverla al vaciarse.
     for (const u of agrupar(sueltos)) unidades.push({ ...u, carpeta: esRaiz ? null : dir });
-    if (!esRaiz && sueltos.length) dropsADisolver.add(dir);
+    if (!esRaiz && sueltos.length) marcarParaDisolver(dir);
 }
 
 
@@ -1683,24 +1708,8 @@ function resumenLote(t, totalUnidades) {
 // La familia TAR va incluida: bsdtar (libarchive) la abre NATIVAMENTE —detecta la compresión sola—, así que
 // solo faltaba reconocerla. Sin ella, «The Mammoth Book of Tasteless Jokes.tgz» era INVISIBLE: ni se expandía
 // (no estaba aquí) ni se catalogaba (no está en EXT_VALIDAS). Ni ficha, ni contenido, ni rastro.
-const EXT_COMPRIMIDO = ['.zip', '.rar', '.7z', '.iso', '.tar', '.tgz', '.tar.gz', '.tbz', '.tbz2', '.tar.bz2', '.txz', '.tar.xz'];
-// Contenedores OPACOS: bsdtar NO los abre (imagen de Nero, paquete de app iOS/macOS, imagen de disco…), así
-// que «expandir» ni siquiera es una opción para ellos → su defecto es SOFTWARE INTACTO (1 registro). Antes se
-// quedaban INVISIBLES: no están en EXT_VALIDAS (el pipeline por-fichero no los mira) ni se expandían, así que
-// nadie los tocaba — violaban el invariante de que todo lo que entra acabe con un registro que apunte a él.
-const EXT_CONTENEDOR_OPACO = ['.nrg', '.ipa', '.dmg', '.mdf', '.mds', '.cdi', '.ccd', '.img', '.bin', '.cue'];
-// Extensión de contenedor, contemplando las COMPUESTAS: path.extname('x.tar.gz') devuelve solo '.gz', así que
-// mirar por extname dejaba fuera todo el tar comprimido.
-const extContenedor = (n) => {
-    const b = String(n).toLowerCase();
-    for (const e of ['.tar.gz', '.tar.bz2', '.tar.xz']) if (b.endsWith(e)) return e;
-    return path.extname(b);
-};
-const esContenedor = (n) => {
-    const x = extContenedor(n);
-    return EXT_COMPRIMIDO.includes(x) || EXT_CONTENEDOR_OPACO.includes(x);
-};
-const defectoContenedor = (n) => (EXT_CONTENEDOR_OPACO.includes(extContenedor(n)) ? 'software' : 'expandir');
+// La lista de contenedores (abribles y OPACOS) y su acción por defecto viven en utils/contenedores.js: el explorador
+// del Inbox del panel usa la misma (L-8, encargo 12 de BiblioLud).
 /** Nombre base sin la extensión de contenedor (soporta «.tar.gz» → «X», no «X.tar»). */
 const baseSinContenedor = (n) => {
     const x = extContenedor(n);
@@ -1725,6 +1734,7 @@ const rutaExiste = (p) => fs.access(p).then(() => true).catch(() => false);
 export async function expandirComprimidos(dir = INBOX, nivel = 6, opts = {}) {   // la usa también preproceso.js
     const noExpandidos = [];
     if (nivel < 0) return noExpandidos;
+    if (carpetaReservada(dir)) return noExpandidos;   // en revisión en el panel (L-14): no se abre nada dentro
     let entradas;
     try { entradas = await fs.readdir(dir, { withFileTypes: true }); } catch { return noExpandidos; }
     // RECURSIVO: un contenedor DENTRO de una carpeta-drop también se abre. Antes solo se miraba la raíz del
@@ -2097,6 +2107,9 @@ async function aplicarAccionesGuiaFs() {
     for (const e of entradas) {
         if (!e.isDirectory() || ignorarEntrada(e.name)) continue;
         const dir = path.join(INBOX, e.name);
+        // En revisión en el panel (L-14): ni adjuntos, ni explotar/aplanar, ni empaquetar. La reserva va por la carpeta
+        // de primer nivel, así que su contenido tampoco sale de ella por un «explotar» mientras la revisas.
+        if (carpetaReservada(dir)) continue;
         let guia;
         try { guia = await leerGuia(dir); } catch { guia = null; }
         // ADJUNTOS: se materializan SIEMPRE (con cualquier acción), porque son ortogonales a ella.
@@ -2112,26 +2125,12 @@ async function aplicarAccionesGuiaFs() {
         }
         if (!(await carpetaEstable(dir))) continue; // aún copiándose → esperar al próximo escaneo
         if (guia.accion === 'empaquetar') { await empaquetarCarpetaGuiada(dir, guia); continue; }
-        try {
-            const hijos = (await fs.readdir(dir, { withFileTypes: true })).filter((h) => !ignorarEntrada(h.name) && h.name !== NOMBRE_GUIA);
-            if (guia.accion === 'explotar') {
-                for (const h of hijos) await fs.rename(path.join(dir, h.name), await nombreLibre(INBOX, h.name));
-                await retirarCarpeta(dir, 'guia-explotar'); // solo _guia.json → fs.rm; si algún hijo no se movió → Papelera
-                console.log(`  💥 «${e.name}»: EXPLOTAR (guía) → ${hijos.length} elemento(s) liberados en el Inbox.`);
-            } else { // aplanar
-                const subs = hijos.filter((h) => h.isDirectory());
-                const files = hijos.filter((h) => !h.isDirectory());
-                if (subs.length === 1 && files.length === 0) {
-                    const inner = path.join(dir, subs[0].name);
-                    await fs.rename(inner, await nombreLibre(INBOX, subs[0].name)); // promociona la subcarpeta única
-                    await retirarCarpeta(dir, 'guia-aplanar'); // solo _guia.json → fs.rm; si quedara contenido → Papelera
-                    console.log(`  📂 «${e.name}»: APLANAR (guía) → «${subs[0].name}» promocionada un nivel.`);
-                }
-                // Si no cumple (no es una carpeta sola), se deja como está y se procesa normal.
-            }
-        } catch (err) {
-            console.warn(`  ⚠️  Acción de guía «${guia.accion}» sobre «${e.name}» falló: ${err.message} (se conserva intacta).`);
-        }
+        const consumida = await explotarOAplanar(dir, guia, INBOX);
+        // L-12 (encargo 12 de BiblioLud, 30-dic): un «aplanar» que no se puede cumplir (la carpeta tiene algo más que
+        // una subcarpeta) deja la carpeta como está y se procesa normal; sus guías «empaquetar» de dentro no se
+        // ejecutaban nunca (clasificarDirectorio las salta, esperando que ya estén hechas) y las láminas se quedaban
+        // paradas para siempre. Ahora se recorre por dentro como cualquier otra.
+        if (!consumida && await rutaExiste(dir)) await empaquetarGuiasAnidadas(dir);
     }
     // ADJUNTOS A NIVEL RAÍZ: cuando el documento es un fichero SUELTO del Inbox y su carpeta también cuelga de
     // la raíz, el `_guia.json` con los adjuntos vive en la RAÍZ. El bucle de arriba solo mira SUBcarpetas, así
@@ -2185,6 +2184,11 @@ async function retirarSubcarpetasVaciadas(dir, partes) {
 const COSIDO_REINTENTO_MS = 6 * 60 * 60 * 1000;
 const cosidosAplazados = new Map();
 const desglosesSinPdfAvisados = new Set();   // se avisa UNA vez, no en cada escaneo
+// «Desglose» de una persona que no tiene dos partes que coser (L-17): se avisa una vez por carpeta.
+const desglosesSinPartesAvisados = new Set();
+/** ¿La guía la hizo una PERSONA (a mano o revisada en el panel) y no un proceso automático? */
+const ORIGENES_AUTOMATICOS = new Set(['agente', 'preproceso', 'vigilante', 'comprimido', 'scout']);
+export const guiaDePersona = (g) => !!g && !ORIGENES_AUTOMATICOS.has(g.perfil?.origen);
 function desgloseEnEspera(dir) {
     const hasta = cosidosAplazados.get(dir);
     if (!hasta) return false;
@@ -2295,12 +2299,33 @@ async function materializarDesglosePuro(dir, puro) {
  * o 'no-es-desglose' si le quedan menos de dos documentos. La guía ya dijo que esto es UN libro: en 'esperar' no se
  * cataloga nada. Las partes .doc las convierte scripts/convertir-partes-word.ps1 desde el PC (en el NAS no hay Word).
  */
-export async function materializarDesgloseGuiado(dir, d = {}) {   // la usa también preproceso.js
+export async function materializarDesgloseGuiado(dir, d = {}, { dePersona = false } = {}) {   // la usa también preproceso.js
     // Partes: las sueltas en la carpeta y las de sus subcarpetas de partes — las que nombra la guía
     // («Chapters/ch01.pdf») y las de nombre típico. Rutas relativas a la carpeta.
-    const subsGuia = [...new Set([...(d.orden || []), d.principal || ''].filter((n) => n.includes('/')).map((n) => n.split('/')[0]))];
-    const docs = await partesDeDesglose(dir, subsGuia);
+    let subsGuia = [...new Set([...(d.orden || []), d.principal || ''].filter((n) => n.includes('/')).map((n) => n.split('/')[0]))];
+    let docs = await partesDeDesglose(dir, subsGuia);
+    if (docs.length < 2 && dePersona) {
+        // L-17 (encargo 12 de BiblioLud, 30-dic): con una guía que hizo una PERSONA, «L/{prologo.pdf, Textos/cap1.pdf,
+        // Textos/cap2.pdf}» no contaba «Textos» (no tiene nombre de partes ni la nombra la guía) y la carpeta seguía
+        // con las reglas de siempre: tres documentos en la colección «L», sin aviso. Se cuentan también las demás
+        // subcarpetas de primer nivel; y si aun así no salen dos partes, se ESPERA y se avisa (la guía no se cumple).
+        const todas = (await fs.readdir(dir, { withFileTypes: true }).catch(() => []))
+            .filter((e) => e.isDirectory() && !ignorarEntrada(e.name)).map((e) => e.name);
+        const conTodas = await partesDeDesglose(dir, [...new Set([...subsGuia, ...todas])]);
+        if (conTodas.length >= 2) {
+            subsGuia = [...new Set([...subsGuia, ...todas])];
+            docs = conTodas;
+        } else {
+            if (!desglosesSinPartesAvisados.has(dir)) {
+                desglosesSinPartesAvisados.add(dir);
+                console.warn(`  ⏸  «${path.basename(dir)}»: tu guía dice «desglose» pero solo hay ${conTodas.length} documento(s)`
+                    + ' que coser (en la carpeta y sus subcarpetas de primer nivel). Espera en el Inbox sin catalogar: revisa la guía.');
+            }
+            return 'esperar';
+        }
+    }
     if (docs.length < 2) return 'no-es-desglose';
+    desglosesSinPartesAvisados.delete(dir);
     if (desgloseEnEspera(dir)) return 'esperar';
 
     // Libro ENTERO presente: se cataloga él y los capítulos viajan de material (no se cose nada). Puede no venir en
@@ -2321,7 +2346,7 @@ export async function materializarDesgloseGuiado(dir, d = {}) {   // la usa tamb
             if (!r.ok) fallidas.push(`${n} (${r.motivo})`);
         }
         if (fallidas.length) console.warn(`  ⚠️  «${path.basename(dir)}»: ${fallidas.length} parte(s) no se pudieron convertir: ${fallidas.slice(0, 3).join('; ')}`);
-        const docsAhora = await partesDeDesglose(dir, [...new Set([...(d.orden || [])].filter((n) => n.includes('/')).map((n) => n.split('/')[0]))]);
+        const docsAhora = await partesDeDesglose(dir, subsGuia);
         aCoser = d.solo_orden ? docsAhora.filter((n) => d.orden?.includes(n) || d.orden?.includes(n.replace(/\.pdf$/i, '.doc'))) : sinCopiasParalelas(docsAhora);
         plan = planCosido(aCoser, d.orden || [], d.titulos || {});
         docs.splice(0, docs.length, ...docsAhora);
@@ -2537,10 +2562,10 @@ async function guiarLaminasSinGuia(dir, unidades, nivel = 6) {
     if (propias) {
         const total = await contarLaminas(dir);
         if (total < MIN_LAMINAS()) {
-            if (!modoPlan) await avisarNoCatalogable(dir, `solo ${total} imagen(es) sueltas: no forman un libro de láminas (mínimo ${MIN_LAMINAS()})`);
+            if (!enModoPlan()) await avisarNoCatalogable(dir, `solo ${total} imagen(es) sueltas: no forman un libro de láminas (mínimo ${MIN_LAMINAS()})`);
             return;
         }
-        if (modoPlan) {
+        if (enModoPlan()) {
             unidades.push({ esEmpaquetar: true, alcance: 'todo', carpeta: dir, rutas: [dir], pdfPrimero: true });
             return;
         }
@@ -2597,8 +2622,53 @@ async function empaquetarGuiasAnidadas(dir, nivel = 8) {
             if (await carpetaEstable(sub)) await empaquetarCarpetaGuiada(sub, guia);
             continue;
         }
+        // «explotar» y «aplanar» A CUALQUIER PROFUNDIDAD (L-5, encargo 12): solo se ejecutaban en el primer nivel
+        // del Inbox, y más adentro no pasaba nada y nadie lo decía (PreProceso deja casi todo anidado). Su contenido
+        // sale a la carpeta que la CONTIENE, no a la raíz del Inbox. Lo liberado se trata en el próximo escaneo.
+        if (['explotar', 'aplanar'].includes(guia?.accion)) {
+            if (!(await carpetaEstable(sub))) continue;
+            const consumida = await explotarOAplanar(sub, guia, dir);
+            if (consumida) continue;
+        }
         if (['intacta', 'software', 'omitir'].includes(guia?.accion)) continue;
         await empaquetarGuiasAnidadas(sub, nivel - 1);
+    }
+}
+
+/**
+ * Ejecuta «explotar» (los hijos salen a `padre` y la carpeta se retira) o «aplanar» (si solo tiene UNA subcarpeta y
+ * ningún fichero, esa subcarpeta sube a `padre`). Devuelve true si la carpeta dejó de existir. Un «aplanar» que no
+ * se puede cumplir deja la carpeta como está (se procesa normal) y lo dice en el registro una vez.
+ */
+const aplanarNoCumplido = new Set();
+async function explotarOAplanar(dir, guia, padre) {
+    const nombre = path.relative(INBOX, dir) || path.basename(dir);
+    try {
+        const hijos = (await fs.readdir(dir, { withFileTypes: true })).filter((h) => !ignorarEntrada(h.name) && h.name !== NOMBRE_GUIA);
+        if (guia.accion === 'explotar') {
+            for (const h of hijos) await fs.rename(path.join(dir, h.name), await nombreLibre(padre, h.name));
+            await retirarCarpeta(dir, 'guia-explotar'); // solo _guia.json → fs.rm; si algún hijo no se movió → Papelera
+            console.log(`  💥 «${nombre}»: EXPLOTAR (guía) → ${hijos.length} elemento(s) liberados en «${path.relative(INBOX, padre) || 'Inbox'}».`);
+            return true;
+        }
+        const subs = hijos.filter((h) => h.isDirectory());
+        const files = hijos.filter((h) => !h.isDirectory());
+        if (subs.length === 1 && files.length === 0) {
+            const inner = path.join(dir, subs[0].name);
+            await fs.rename(inner, await nombreLibre(padre, subs[0].name)); // promociona la subcarpeta única
+            await retirarCarpeta(dir, 'guia-aplanar'); // solo _guia.json → fs.rm; si quedara contenido → Papelera
+            console.log(`  📂 «${nombre}»: APLANAR (guía) → «${subs[0].name}» promocionada un nivel.`);
+            return true;
+        }
+        if (!aplanarNoCumplido.has(dir)) {
+            aplanarNoCumplido.add(dir);
+            console.warn(`  ⚠️  «${nombre}»: APLANAR (guía) no se puede cumplir — tiene ${subs.length} subcarpeta(s) y ${files.length}`
+                + ' fichero(s), no una sola subcarpeta. Se procesa como si no tuviera esa acción.');
+        }
+        return false;
+    } catch (err) {
+        console.warn(`  ⚠️  Acción de guía «${guia.accion}» sobre «${nombre}» falló: ${err.message} (se conserva intacta).`);
+        return !(await rutaExiste(dir));
     }
 }
 
@@ -2668,16 +2738,28 @@ async function empaquetarCarpetaGuiada(dir, guia) {
         // sistema y decidía qué se va a la Papelera. Aquí no se juega con eso.
         const enNoConvertibles = (f) => path.relative(dir, f).split(SEPARADOR)[0] === '_no-convertibles';
         const conservado = (f) => (path.dirname(f) === dir && /\.cbz$/i.test(f)) || enNoConvertibles(f);
-        const reciclarCarpetaTomo = async (o) => {
-            await reciclar((await recopilarTodo(o)).filter((f) => !conservado(f)), `empaquetado-cbz-${nombre}`);
-            // Solo se borra si quedó VACÍA: si algo sigue dentro, la regla es no tocarla.
-            if (!(await fs.readdir(o).catch(() => ['x'])).length) await fs.rm(o, { recursive: true, force: true }).catch(() => {});
+        // L-15/L-16 (encargo 12 de BiblioLud, 30-dic): se recicla SOLO lo que ha entrado en un cbz escrito y
+        // verificado (`r.usados`). Antes se reciclaba todo el árbol menos los cbz: un PDF o un EPUB junto a las
+        // láminas, un .txt, un comprimido que no se pudo abrir o las imágenes de una subcarpeta más honda acababan
+        // en la Papelera sin catalogar. Lo que no ha entrado se queda en su sitio y se avisa.
+        const reciclarUsados = async () => {
+            const usados = (r.usados || []).filter((f) => !conservado(f));
+            if (usados.length) await reciclar(usados, `empaquetado-cbz-${nombre}`);
+        };
+        const avisarRestos = async () => {
+            const restos = (await recopilarTodo(dir)).filter((f) => !conservado(f));
+            if (!restos.length) return '';
+            const muestra = restos.slice(0, 4).map((f) => path.relative(dir, f)).join(', ');
+            console.warn(`  ⚠️  «${nombre}»: ${restos.length} fichero(s) NO han entrado en el cbz y SE QUEDAN en la carpeta`
+                + ` para catalogarse aparte: ${muestra}${restos.length > 4 ? ', …' : ''}.`);
+            return ` · ${restos.length} fichero(s) que no eran láminas se quedan en la carpeta`;
         };
 
         if (r.parcial) {
             // Algún tomo no dio NI UNA lámina legible: no hay cbz suyo. Se recicla solo lo que sí quedó
-            // empaquetado y verificado (cada tomo trae su `origen`); lo demás se queda como está.
-            for (const o of [...new Set(r.tomos.map((t) => t.origen).filter(Boolean))]) await reciclarCarpetaTomo(o);
+            // empaquetado y verificado; lo demás se queda como está.
+            await reciclarUsados();
+            await quitarSubcarpetasVacias(dir);
             for (const t of r.tomos) await fs.rename(t.ruta, path.join(dir, path.basename(t.ruta)));
             await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
             const quedan = r.omitidos.map((o) => o.base).join(', ');
@@ -2688,12 +2770,10 @@ async function empaquetarCarpetaGuiada(dir, guia) {
             return;
         }
 
-        const originales = (await recopilarTodo(dir)).filter((f) => !conservado(f));
-        await reciclar(originales, `empaquetado-cbz-${nombre}`);
-        for (const h of (await fs.readdir(dir, { withFileTypes: true })).filter((h) => h.isDirectory())) {
-            if (h.name === '_no-convertibles') continue;   // es lo que hemos decidido conservar
-            await retirarCarpeta(path.join(dir, h.name), 'empaquetado-cbz-resto'); // originales ya reciclados; si quedara algo real → Papelera
-        }
+        await reciclarUsados();
+        // Las subcarpetas que han quedado VACÍAS se quitan; con algo dentro, se quedan (antes iban a la Papelera).
+        await quitarSubcarpetasVacias(dir);
+        const avisoRestos = await avisarRestos();
         // Los cbz ocupan ahora el sitio de las láminas.
         for (const t of r.tomos) await fs.rename(t.ruta, path.join(dir, path.basename(t.ruta)));
         await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
@@ -2702,9 +2782,21 @@ async function empaquetarCarpetaGuiada(dir, guia) {
         // Se cuentan los cbz REALES de la carpeta, no los de esta pasada: con pasadas parciales, la última
         // puede traer un solo tomo y la obra tener quince.
         const totalCbz = (await fs.readdir(dir).catch(() => [])).filter((f) => /\.cbz$/i.test(f)).length;
+        // Si han quedado DOCUMENTOS que no eran láminas (un PDF o un EPUB al lado, un comprimido que no se abrió),
+        // la carpeta ya no es solo el escaneo: con «obra» serían tomos de él, con «normal» una colección sin
+        // sentido. Se deja en «omitir» para que una persona decida, con todo en su sitio (nada a la Papelera).
+        const docsSobrantes = (await recopilarDocumentos(dir))
+            .filter((f) => !(path.dirname(f) === dir && /\.cbz$/i.test(f)) && !enNoConvertibles(f));
+        if (docsSobrantes.length) {
+            await escribirGuia(dir, { ...guia, accion: 'omitir', alcance: undefined });
+            console.warn(`  ⚠️  «${nombre}»: empaquetado en ${totalCbz} cbz, pero quedan ${docsSobrantes.length} documento(s) que no`
+                + ` eran láminas (${docsSobrantes.slice(0, 3).map((f) => path.relative(dir, f)).join(', ')}): la carpeta queda en`
+                + ' «omitir» para que decidas qué es cada cosa. No se ha reciclado ninguno.');
+            return;
+        }
         await escribirGuia(dir, { ...guia, accion: totalCbz > 1 ? 'obra' : 'normal', alcance: undefined });
         console.log(`  📦 «${nombre}»: EMPAQUETAR (guía, ${alcance}) → ${r.tomos.length} cbz · ${paginas} páginas`
-            + ` (${totalCbz} en total)${totalCbz > 1 ? ' → obra multivolumen' : ''}${avisoMalas}. Originales a la Papelera.`);
+            + ` (${totalCbz} en total)${totalCbz > 1 ? ' → obra multivolumen' : ''}${avisoMalas}${avisoRestos}. Láminas originales a la Papelera.`);
     } catch (err) {
         await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
         console.warn(`  ⚠️  «${nombre}»: empaquetado falló (${err.message}) → se conserva intacta.`);
@@ -2721,6 +2813,35 @@ async function empaquetarCarpetaGuiada(dir, guia) {
  * integridad.js. Aquí el defecto es RECICLAR DE MÁS: la Papelera es recuperable; borrar, no.
  * Solo se saltan la basura real del sistema (@eaDir de Synology, #recycle, .DS_Store, Thumbs.db) y la guía.
  */
+/**
+ * Quita las subcarpetas de `dir` que no tengan NINGÚN fichero a ninguna profundidad (lo que queda tras reciclar las
+ * láminas empaquetadas). Una con algo dentro se queda tal cual: no se recicla «lo que sobre» (L-15/L-16).
+ * `_no-convertibles` nunca se toca. La basura del sistema (@eaDir, Thumbs.db…) no cuenta como contenido.
+ */
+async function quitarSubcarpetasVacias(dir) {
+    let ents;
+    try { ents = await fs.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const h of ents) {
+        if (!h.isDirectory() || h.name === '_no-convertibles') continue;
+        const sub = path.join(dir, h.name);
+        if (!(await hayAlgunFichero(sub))) await fs.rm(sub, { recursive: true, force: true }).catch(() => {});
+    }
+}
+
+/** ¿Hay algún fichero (no basura del sistema ni la guía) a CUALQUIER profundidad? Sin tope: recopilarTodo para a 8
+ *  niveles, y decidir con él que una carpeta está vacía podría borrar lo que hubiera más hondo. Si no se puede leer
+ *  una carpeta, se responde que sí (no se borra lo que no se ha podido mirar). */
+async function hayAlgunFichero(dir) {
+    let ents;
+    try { ents = await fs.readdir(dir, { withFileTypes: true }); } catch { return true; }
+    for (const e of ents) {
+        if (ES_BASURA_SISTEMA(e.name) || e.name === NOMBRE_GUIA) continue;
+        if (!e.isDirectory()) return true;
+        if (await hayAlgunFichero(path.join(dir, e.name))) return true;
+    }
+    return false;
+}
+
 const SEPARADOR = new RegExp('[/' + String.fromCharCode(92, 92) + ']');   // «/» o «\», sea cual sea el sistema
 const ES_BASURA_SISTEMA = (n) => n.startsWith('@') || n.startsWith('#') || n === '.DS_Store' || n === 'Thumbs.db';
 async function recopilarTodo(dir, nivel = 8) {
@@ -2745,6 +2866,7 @@ async function recopilarTodo(dir, nivel = 8) {
  */
 async function procesarGruposGuia(dir = INBOX, nivel = 8) {
     if (nivel < 0) return;
+    if (carpetaReservada(dir)) return;   // en revisión en el panel (L-14)
     let entradas;
     try { entradas = await fs.readdir(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entradas) {
