@@ -17,6 +17,7 @@ import { editarDocumento } from './editar-doc.js';
 import { indexarDoc } from './indice-busqueda.js';
 import { ROLES_VALIDOS } from './contribuciones.js';
 import { resolverEditorial as resolverEditorialComun } from './resolver-editorial.js';
+import { cduBienFormada } from '../clasificador-cdu.js';
 
 const oid = (x) => (ObjectId.isValid(String(x)) ? new ObjectId(String(x)) : null);
 const oids = (ids) => (Array.isArray(ids) ? ids : []).map(oid).filter(Boolean);
@@ -94,6 +95,9 @@ export async function asignarEditorialLote(db, ids, params) {
 export async function asignarCduLote(db, ids, cdu) {
     const c = String(cdu || '').trim();
     if (!c) return { ok: false, motivo: 'indica una CDU' };
+    // La misma comprobación que ya se aplica a la CDU de la IA (P-12): «hola» se guardaba y movía todas las
+    // carpetas del lote a `hola/`.
+    if (!cduBienFormada(c)) return { ok: false, motivo: `«${c}» no es una CDU válida` };
     const lista = (Array.isArray(ids) ? ids : []).map((x) => String(x)).filter((x) => ObjectId.isValid(x));
     if (!lista.length) return { ok: false, motivo: 'no hay documentos seleccionados' };
     let aplicados = 0, fallidos = 0, reubicadas = 0;
@@ -161,7 +165,10 @@ export async function asignarValoracionLote(db, ids, { valoracion } = {}) {
  * también la del padre (por eso se avisa de cuántos están en ese caso).
  */
 export async function asignarNsfwLote(db, ids, { nsfw } = {}) {
-    const marcar = nsfw === true || nsfw === 'true' || nsfw === 1 || nsfw === '1';
+    // Hay que decirlo (P-20): sin `nsfw` se entendía «quitar la marca» y se enseñaba a los invitados lo oculto.
+    const SI = [true, 'true', 1, '1'], NO = [false, 'false', 0, '0'];
+    if (!SI.includes(nsfw) && !NO.includes(nsfw)) return { ok: false, motivo: 'indica nsfw: true (marcar) o false (quitar la marca)' };
+    const marcar = SI.includes(nsfw);
     const lista = oids(ids);
     if (!lista.length) return { ok: false, motivo: 'no hay documentos seleccionados' };
     const r = await db.collection('biblioteca').updateMany({ _id: { $in: lista } },

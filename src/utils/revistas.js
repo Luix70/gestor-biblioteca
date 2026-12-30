@@ -410,3 +410,13 @@ export function clasificarISSN(docs = []) {
     }
     return { clase, n, distintos, conFecha, conDewey, titulos };
 }
+
+/**
+ * ¿Es la ficha un NÚMERO de revista (no un cómic)? Entonces `buscarMetadatosExternos` debe ir con `revista: true`:
+ * nada de catálogos de LIBROS, que con un título como «12» devuelven un libro cualquiera (incidente L'Histoire).
+ * La ingesta ya lo hacía (motor-enriquecimiento·esRevistaPura); esto es lo mismo para quien enriquece DESPUÉS
+ * (encargo 15 de BiblioLud, P-2). La proyección del llamador debe traer `tipo_recurso` y `naturaleza`.
+ */
+export function esNumeroDeRevista(doc) {
+    return doc?.tipo_recurso === 'revista' && doc?.naturaleza !== 'comic';
+}

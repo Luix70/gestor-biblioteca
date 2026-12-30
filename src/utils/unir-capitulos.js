@@ -34,6 +34,8 @@ import { validarISBN, isbn10a13 } from './identificadores.js';
 import { mejorCdu, fuenteCduDoc, aplicarCduConPrioridad } from './prioridad-cdu.js';
 import { otroDocEnCarpeta } from './carpeta-en-uso.js';
 import { reconstruirInventarioObra } from './obras.js';
+import { retirarGrupoVacio } from './retirar-grupo.js';
+import { iniciarTrabajoLote, motivoOcupado, trabajoLoteEnCurso, estadoConHistorial } from './trabajos-lote.js';
 
 // ── Señales ────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -562,7 +564,7 @@ export async function unirCapitulos(db, ids, { aplicar = true, titulo = null, fo
     // La OBRA que los reunía: sin tomos se borra; con tomos que no se unieron, se rehace su inventario.
     if (obraId) {
         const quedan = await col.countDocuments({ obra: obraId });
-        if (!quedan) await db.collection('obras').deleteOne({ _id: obraId });
+        if (!quedan) await retirarGrupoVacio(db, 'obra', obraId, { origen: 'unir-capitulos' });   // copia en obras_retiradas (P-3)
         else await reconstruirInventarioObra(db, obraId).catch(() => {});
     }
     await fs.writeFile(path.join(carpetaP, MARCA_RUTA_FIJA), `capítulos unidos: ${tituloLibro}\n`).catch(() => {});
@@ -604,18 +606,21 @@ export async function unirCapitulos(db, ids, { aplicar = true, titulo = null, fo
 // ── LOTE en 2º plano (acción «📑 Unir capítulos» sobre una selección) ───────────────────────────────────
 
 let trabajo = { en_curso: false, fase: '', resultado: null, error: null };
-export function estadoUnirCapitulos() { return { ...trabajo }; }
+export function estadoUnirCapitulos() { return estadoConHistorial('unir-capitulos', { ...trabajo }); }
 
 export function lanzarUnirCapitulos({ ids, titulo = null, forzar = false } = {}) {
     if (trabajo.en_curso) return { ok: false, motivo: 'ya hay una unión en curso' };
     const lista = (Array.isArray(ids) ? ids : String(ids || '').split(',')).map((x) => String(x).trim()).filter((x) => ObjectId.isValid(x));
     if (lista.length < 2) return { ok: false, motivo: 'elige al menos dos documentos' };
     // `ids` y `titulo` en el estado: de qué fichas es la unión en curso (M-9).
+    // Un solo trabajo por lotes a la vez, sea cual sea (P-15; utils/trabajos-lote.js).
+    if (trabajoLoteEnCurso()) return { ok: false, motivo: motivoOcupado() };
     trabajo = { en_curso: true, fase: 'cosiendo', ids: lista, titulo: titulo || null, inicio: new Date(), resultado: null, error: null };
+    const turno = iniciarTrabajoLote('unir-capitulos', 'Unir capítulos', () => trabajo);   // guarda su estado en disco (P-16)
     (async () => {
         try { trabajo.resultado = await unirCapitulos(await conectarDB(), lista, { titulo, forzar }); }
         catch (e) { trabajo.error = e.message; }
-        finally { trabajo.en_curso = false; }
+        finally { trabajo.en_curso = false; turno?.fin(); }
     })();
     return { ok: true, total: lista.length };
 }

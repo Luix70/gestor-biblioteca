@@ -210,6 +210,8 @@ export const AJUSTES = {
 
     // --- Acciones por lotes de la ficha ---
     CAMBIAR_TIPO_MAX: 5000,                    // tope de fichas por llamada a «🔀 Cambiar tipo» (413 por encima)
+    LOTE_ACCION_MAX: 5000,                     // tope de `ids` en cualquier POST /documentos|autores|editoriales/… (413 por encima)
+    PORTADA_RANGO_MAX_PAGINAS: 30,             // «Portada sospechosa» por rango: como mucho tantas páginas rasterizadas
 };
 
 // Siembra process.env con los valores de AJUSTES que .env NO haya definido (env > config).

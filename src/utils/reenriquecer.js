@@ -31,6 +31,7 @@ import { resolverEditorial as resolverEditorialComun } from './resolver-editoria
 import { resolverPersona } from './resolver-persona.js';
 import { depurarAutores } from './autor-normalizar.js';
 import { esAutorArtefacto, autoresSegurosDelNombre } from './parsear-nombre.js';
+import { esNumeroDeRevista } from './revistas.js';
 
 const norm = (s) => String(s || '').toLowerCase().replace(/\.[^.]+$/, '').replace(/[^a-z0-9]/g, '');
 
@@ -141,6 +142,7 @@ export async function reenriquecerDoc(db, doc, { aplicar = true, sinIA = false }
         datos = await buscarMetadatosExternos(doc.titulo || '', '', null, {
             incluirSinopsis: !doc.sinopsis, incluirCdu: !doc.cdu, isbnsArchivo: isbnVar, idioma: doc.idioma || null, sinIA,
             aprender: aplicar,   // en seco no se escribe en la caché de equivalencias CDU
+            revista: esNumeroDeRevista(doc),   // un número de revista no se busca entre los libros (P-2)
         });
     } catch (e) { return { ok: false, motivo: `la consulta a las fuentes falló: ${e.message}` }; }
 

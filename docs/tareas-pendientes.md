@@ -156,6 +156,14 @@ instructions.txt «ENCARGOS I/J/K» y «AUTORES CON EL ROL PEGADO».
   con el alternativo sucio) → `--ejecutar`
 - [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt «ENCARGOS I/J/K»)
 
+### 0.48697 Encargo 15 de BiblioLud: selecciones, fichas de lectura y lotes (30-dic) — desplegar
+Re-extraer imágenes ya no quita las fotos de papel (P-1), enriquecer una revista no busca entre libros (P-2), la obra o
+colección vacía se retira con copia (P-3), turno común y estado guardado de los trabajos por lotes (P-15/P-16), topes,
+avisos y lecturas de admin. Detalle: instructions.txt «RESPUESTA AL ENCARGO 15». Sin scripts que ejecutar.
+- [ ] Desplegar
+- [ ] Decidir: ¿qué pasa con las fichas de lectura de un documento eliminado? (P-6, hoy se quedan)
+- [ ] Decidir: ¿cerrar /integridad/estado a invitados? (P-13, no tocado)
+
 ### 0.48695 Encargo 14 de BiblioLud: restos del 30-12 (30-dic) — desplegar
 Duplicado sin ruta_base, «sin cambios» que no lo era (Papelera a medias), catalogado_como en Cuarentena, errores de
 subidas en segundo plano, quién baja por enlace firmado, segundo ejemplar de un tomo. Detalle: instructions.txt

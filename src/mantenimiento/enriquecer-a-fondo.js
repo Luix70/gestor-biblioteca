@@ -25,6 +25,7 @@ import { huecosEscalares } from '../utils/huecos-autoridad.js';
 import { resolverObra, registrarVolumenEnObra } from '../utils/obras.js';
 import { resolverColeccion } from '../utils/colecciones.js';
 import { resolverEditorial as resolverEditorialComun } from '../utils/resolver-editorial.js';
+import { esNumeroDeRevista } from '../utils/revistas.js';
 
 // Lee las primeras imágenes GUARDADAS del documento (páginas clave: portada + créditos + contraportada).
 async function leerImagenesDeDoc(doc, max = 6) {
@@ -74,6 +75,7 @@ export async function analizarAFondo(db, doc, { maxImagenes = 6 } = {}) {
         if (isbns.length || doc.titulo)
             ext = await buscarMetadatosExternos(doc.titulo || '', '', null, {
                 isbnsArchivo: isbns, incluirSinopsis: !doc.sinopsis, incluirCdu: false, idioma: doc.idioma || null,
+                revista: esNumeroDeRevista(doc),   // un número de revista no se busca entre los libros (P-2)
             });
     } catch (e) { console.warn(`   ⚠️ a-fondo búsqueda externa falló: ${e.message}`); }
 

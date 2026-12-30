@@ -134,3 +134,28 @@ export async function registrarArtefacto(db, { huella = null, sha = null, ejempl
     cache.cargado = 0;   // que la próxima consulta recargue
     return _id;
 }
+
+/**
+ * RETIRA artefactos del registro (encargo 15, P-7: si dos ediciones del mismo libro compartían portada, la portada
+ * era buena y la entrada la rechazaba para siempre). No se borran: quedan con `activo:false` + `retirado`, que es lo
+ * que ya ignora `cargarArtefactos`; registrarlos otra vez los reactiva. Por `_id` del registro, por documentos en
+ * los que se vio (`ejemplos`) o por sha de imagen. Devuelve cuántos se retiraron.
+ */
+export async function retirarArtefactos(db, { ids = [], docIds = [], shas = [] } = {}, { motivo = null } = {}) {
+    const o = [];
+    if (ids.length) o.push({ _id: { $in: ids.map(String) } });
+    if (docIds.length) o.push({ ejemplos: { $in: docIds } });
+    if (shas.length) o.push({ sha: { $in: shas } }, { shas: { $in: shas } });
+    if (!o.length) return 0;
+    const r = await db.collection(COLECCION).updateMany(
+        { $or: o, activo: { $ne: false } },
+        { $set: { activo: false, retirado: { fecha: new Date(), ...(motivo ? { motivo } : {}) } } });
+    cache.cargado = 0;
+    return r.modifiedCount;
+}
+
+/** Los artefactos del registro (activos, y los retirados si se piden), los más recientes primero. */
+export async function listarArtefactos(db, { conRetirados = false, limite = 200 } = {}) {
+    return db.collection(COLECCION).find(conRetirados ? {} : { activo: { $ne: false } })
+        .sort({ fecha: -1 }).limit(Math.min(Number(limite) || 200, 1000)).toArray();
+}

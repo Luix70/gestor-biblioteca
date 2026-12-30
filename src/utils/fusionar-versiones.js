@@ -50,6 +50,7 @@ import { editorialPorPrefijoISBN, claveEditorial } from './editorial-por-prefijo
 import { formatosDeIsbnsDe } from './isbn-formato.js';
 import { consolidarPorIsbns } from './consolidar-isbns.js';
 import { mismoNombreAutor } from './huecos-autoridad.js';
+import { iniciarTrabajoLote, motivoOcupado, trabajoLoteEnCurso, estadoConHistorial } from './trabajos-lote.js';
 
 /** ISBN comparable: SIEMPRE en 13 dígitos (un ISBN-10 y su ISBN-13 son el mismo libro). */
 export const isbnComparable = (v) => { const x = v ? validarISBN(v) : null; return x ? (isbn10a13(x) || x) : null; };
@@ -791,7 +792,7 @@ async function apuntarParaRevisar(db, ids, motivo) {
 // ── LOTE en 2º plano (acción «🔗 Fusionar versiones» sobre una selección) ────────────────────────────────
 
 let trabajo = { en_curso: false, fase: '', resultado: null, error: null };
-export function estadoFusion() { return { ...trabajo }; }
+export function estadoFusion() { return estadoConHistorial('fusionar-versiones', { ...trabajo }); }
 
 /**
  * Lo que va a pasar al unir A MANO los documentos elegidos en el panel, sin tocar nada: cada documento (con su
@@ -835,11 +836,14 @@ export function lanzarFusion({ ids, principal = null } = {}) {
     if (trabajo.en_curso) return { ok: false, motivo: 'ya hay una fusión en curso' };
     const lista = (Array.isArray(ids) ? ids : String(ids || '').split(',')).map((x) => String(x).trim()).filter((x) => ObjectId.isValid(x));
     if (lista.length < 2) return { ok: false, motivo: 'elige al menos dos documentos' };
+    // Un solo trabajo por lotes a la vez, sea cual sea (P-15; utils/trabajos-lote.js).
+    if (trabajoLoteEnCurso()) return { ok: false, motivo: motivoOcupado() };
     trabajo = { en_curso: true, fase: 'fusionando', resultado: null, error: null };
+    const turno = iniciarTrabajoLote('fusionar-versiones', 'Fusionar versiones', () => trabajo);   // guarda su estado en disco (P-16)
     (async () => {
         try { trabajo.resultado = await fusionarDocumentos(await conectarDB(), lista, { principalId: principal && ObjectId.isValid(String(principal)) ? String(principal) : null }); }
         catch (e) { trabajo.error = e.message; }
-        finally { trabajo.en_curso = false; }
+        finally { trabajo.en_curso = false; turno?.fin(); }
     })();
     return { ok: true, total: lista.length };
 }

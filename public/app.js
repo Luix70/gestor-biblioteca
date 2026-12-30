@@ -9957,16 +9957,28 @@ async function portadaSospechosaLote(ids, { alTerminar = null } = {}) {
       <span><b>Primera página de texto</b><br><span class="muted" style="font-size:12px">PDF: la primera página con texto. EPUB sin cubierta: una página compuesta con su portadilla (título, autor…).</span></span></label>
     <label class="row" style="gap:8px;align-items:flex-start;margin:6px 0"><input type="radio" name="psModo" value="quitar">
       <span><b>Quitar portada</b><br><span class="muted" style="font-size:12px">Pasa a portada la siguiente imagen extraída del documento (saltando copias de la falsa); si no hay otra, queda sin portada. La imagen no se borra del disco.</span></span></label>
-    <div class="row" style="justify-content:flex-end;gap:8px;margin-top:12px">
-      <button class="btn" id="psNo">Cancelar</button><button class="btn ok" id="psSi">Aplicar</button></div>
+    ${ids.length > 1 ? `<label class="row" style="gap:8px;align-items:center;margin:10px 0 0;font-size:13px"><input type="checkbox" id="psRegistrar" checked>
+      <span>Apuntar como falsa la portada que comparten (la entrada la saltará). Desmárcalo si son ediciones del mismo libro.</span></label>` : ''}
+    <div class="row" style="justify-content:space-between;gap:8px;margin-top:12px;flex-wrap:wrap">
+      <button class="btn" id="psDesmarcar" title="Quita del registro de portadas falsas las que se apuntaron con estos documentos">✅ No era falsa</button>
+      <span class="row" style="gap:8px"><button class="btn" id="psNo">Cancelar</button><button class="btn ok" id="psSi">Aplicar</button></span></div>
   </div>`;
   $('#cmpModal').style.display = 'grid';
   $('#psNo').onclick = cerrarCmp;
+  $('#psDesmarcar').onclick = async () => {
+    try {
+      const r = await api('/documentos/portada-sospechosa/desmarcar', { method: 'POST', body: JSON.stringify({ ids }) });
+      if (!r.ok) { toast(r.motivo || 'No se pudo', 'bad'); return; }
+      toast(r.retirados ? `${r.retirados} portada(s) quitada(s) del registro de falsas` : 'Ninguna de estas portadas estaba apuntada como falsa', r.retirados ? 'ok' : 'warn');
+      cerrarCmp();
+    } catch (e) { toast(e.message, 'bad'); }
+  };
   $('#psSi').onclick = async () => {
     const modo = (document.querySelector('input[name="psModo"]:checked') || {}).value || 'reextraer';
     try {
       const r = await api('/documentos/portada-sospechosa', { method: 'POST', body: JSON.stringify({
         ids, modo, rango: $('#psRango') ? $('#psRango').value : null, portadaN: $('#psPortadaN') ? +$('#psPortadaN').value : 1,
+        registrar: $('#psRegistrar') ? $('#psRegistrar').checked : true,
       }) });
       if (!r.ok) { toast(r.motivo || 'No se pudo lanzar', 'bad'); return; }
       await seguirPortadaSospechosa(r.total || ids.length);

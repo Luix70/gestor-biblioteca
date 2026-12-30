@@ -24,7 +24,8 @@ import { lanzarIntegridad, estadoIntegridad, ultimoInformeIntegridad } from './i
 import { lanzarEmparejado, estadoEmparejado } from './utils/emparejar-portadas.js';
 import { lanzarInspeccionManual, estadoInspeccionManual, aplicarInspeccionManual, descartarInspeccionManual } from './utils/inspeccion-manual.js';
 import { lanzarReextraccion, estadoReextraccion, cancelarReextraccion } from './utils/reextraer-imagenes.js';
-import { lanzarPortadaSospechosa, estadoPortadaSospechosa, cancelarPortadaSospechosa } from './utils/portadas-sospechosas.js';
+import { lanzarPortadaSospechosa, estadoPortadaSospechosa, cancelarPortadaSospechosa, desmarcarArtefactosDeDocs } from './utils/portadas-sospechosas.js';
+import { listarArtefactos, retirarArtefactos } from './utils/portadas-artefacto.js';
 import { lanzarRegenerarHash, estadoRegenerarHash, cancelarRegenerarHash } from './utils/hash-doc.js';
 import { lanzarFusion, estadoFusion, planFusionManual } from './utils/fusionar-versiones.js';
 import { versionesDeDoc, separarVersion, eliminarFicherosDeDoc } from './utils/versiones-doc.js';
@@ -98,6 +99,7 @@ import { confirmarEditorial } from './utils/confirmar-editorial.js';
 import { serieCompletaDeColeccion } from './utils/serie-completa.js';
 import { condicionesNsfw, conCondiciones, cuantosOcultos, docOcultoPorNsfw } from './utils/filtro-nsfw.js';
 import { ocultosPorEntidad } from './utils/recuentos-ocultos.js';
+import { iniciarTrabajoLote, motivoOcupado, trabajoLoteEnCurso, estadoConHistorial } from './utils/trabajos-lote.js';
 
 // Proyección mínima de un documento para mostrarlo como "tomo" en la vista de obra.
 const PROY_VOL = { titulo: 1, volumen_titulo: 1, volumen_numero: 1, formatos: 1, isbn: 1, portada: 1, paginas: 1, tipo_recurso: 1, nsfw: 1, locked: 1, nfc: 1 };
@@ -459,9 +461,13 @@ const LECTURAS_SOLO_ADMIN = new Set([
     '/documentos/completar-sinopsis/estado', '/documentos/eliminar-lote/estado', '/isbn/lote/estado',
     '/sanear/estado', '/busqueda/reindexar/estado', '/campanas',
     '/documentos/unir-capitulos/estado',   // título e ids de la última unión (encargo 13, M-8)
+    // Los demás trabajos por lotes llevan el título de la ficha en curso (también si es de adultos) — encargo 15, P-13:
+    '/documentos/reextraer-imagenes/estado', '/documentos/portada-sospechosa/estado', '/documentos/regenerar-hash/estado',
+    '/documentos/reidentificar-isbn/estado', '/documentos/fusionar-versiones/estado', '/emparejar-portadas/estado',
+    '/editoriales/reclasificar/estado',
 ]);
 // (Las SELECCIONES no van aquí: cada cuenta lee las suyas y el admin todas — se filtran en sus propias rutas.)
-const PREFIJOS_SOLO_ADMIN = ['/logs', '/inbox', '/cuarentena', '/papelera', '/saneamiento', '/isbn/'];
+const PREFIJOS_SOLO_ADMIN = ['/logs', '/inbox', '/cuarentena', '/papelera', '/saneamiento', '/isbn/', '/portadas-artefacto'];
 // Rutas con un id en medio.
 const PATRONES_SOLO_ADMIN = [
     /^\/documentos\/[^/]+\/co-capitulos$/,   // títulos de OTRAS fichas (también de adultos): herramienta de admin (M-8)
@@ -496,6 +502,19 @@ export function rutasPanel() {
     r.use((req, res, next) => {
         if ((req.method === 'GET' || req.method === 'HEAD') && req.usuario?.rol !== 'admin' && lecturaSoloAdmin(req.path))
             return res.status(403).json({ ok: false, motivo: 'solo administradores' });
+        next();
+    });
+
+    // Tope común de las ACCIONES POR LOTES (encargo 15, P-14): ninguna lo tenía. Cualquier POST de documentos,
+    // autores o editoriales que reciba una lista `ids` más larga que LOTE_ACCION_MAX se rechaza con 413 sin hacer
+    // nada. (Las selecciones tienen sus propios topes por cuenta.)
+    r.use((req, res, next) => {
+        if (req.method !== 'POST' || !/^\/(documentos|autores|editoriales)\//.test(req.path)) return next();
+        if (req.path === '/documentos/por-ids' || req.path === '/documentos/orden') return next();   // lecturas (ordenar / ver una selección)
+        const ids = req.body?.ids;
+        const n = Array.isArray(ids) ? ids.length : (typeof ids === 'string' ? ids.split(',').filter(Boolean).length : 0);
+        const tope = Number(process.env.LOTE_ACCION_MAX) || 5000;
+        if (n > tope) return res.status(413).json({ ok: false, motivo: `demasiados documentos para una sola acción (${n}; como mucho ${tope})`, tope });
         next();
     });
 
@@ -733,7 +752,25 @@ export function rutasPanel() {
     //    portada (conserva las demás imágenes); lo compartido por 2+ del lote se registra como artefacto. ──
     r.post('/documentos/portada-sospechosa', (req, res) => {
         if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
-        res.json(lanzarPortadaSospechosa({ ids: req.body?.ids, modo: req.body?.modo, rango: req.body?.rango, portadaN: req.body?.portadaN }));
+        res.json(lanzarPortadaSospechosa({ ids: req.body?.ids, modo: req.body?.modo, rango: req.body?.rango, portadaN: req.body?.portadaN, registrar: req.body?.registrar !== false }));
+    });
+    // «No era falsa» (P-7): quita del registro de portadas falsas las apuntadas con estos documentos.
+    r.post('/documentos/portada-sospechosa/desmarcar', async (req, res) => {
+        if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
+        try { res.json(await desmarcarArtefactosDeDocs(await conectarDB(), req.body?.ids)); }
+        catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+    });
+    // El registro de portadas falsas (lectura de admin, prefijo en PREFIJOS_SOLO_ADMIN) y quitar entradas por su id.
+    r.get('/portadas-artefacto', async (req, res) => {
+        try { res.json({ ok: true, artefactos: await listarArtefactos(await conectarDB(), { conRetirados: req.query.retirados === '1', limite: req.query.limite }) }); }
+        catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+    });
+    r.post('/portadas-artefacto/retirar', async (req, res) => {
+        if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
+        const ids = (Array.isArray(req.body?.ids) ? req.body.ids : [req.body?.id]).filter(Boolean).map(String);
+        if (!ids.length) return res.status(400).json({ ok: false, motivo: 'falta el id del registro' });
+        try { res.json({ ok: true, retirados: await retirarArtefactos(await conectarDB(), { ids }, { motivo: 'retirada en el panel' }) }); }
+        catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     r.get('/documentos/portada-sospechosa/estado', (req, res) => res.json(estadoPortadaSospechosa()));
     r.post('/documentos/portada-sospechosa/cancelar', (req, res) => res.json(cancelarPortadaSospechosa()));
@@ -2603,10 +2640,11 @@ export function rutasPanel() {
             const id = new ObjectId(req.params.id);
             const antes = await col.findOne({ _id: id });
             if (!antes) return res.status(404).json({ ok: false, motivo: 'documento no encontrado' });
-            const r2 = await conformarAlIngerir(id);
+            // `sinIA` (opción del cliente, P-17): como en «Enriquecer», ninguna IA; lo que la necesitaba queda pendiente.
+            const r2 = await conformarAlIngerir(id, { sinIA: !!(req.body && req.body.sinIA) });
             if (!r2.ok) return res.json({ ok: false, motivo: r2.motivo === 'locked' ? 'documento bloqueado (locked): el Conformador no lo toca' : (r2.motivo === 'fuera-de-contenedor' ? 'el Conformador solo corre en el NAS (junto a los ficheros)' : r2.motivo) });
             const despues = await col.findOne({ _id: id });
-            res.json({ ok: true, cambios: diffSnap(snapshot(antes), snapshot(despues)), n: r2.cambios });
+            res.json({ ok: true, cambios: diffSnap(snapshot(antes), snapshot(despues)), n: r2.cambios, ...(r2.tareas_sin_ia ? { tareas_sin_ia: r2.tareas_sin_ia } : {}) });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
 
@@ -2903,8 +2941,11 @@ export function rutasPanel() {
             const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).filter(id => ObjectId.isValid(id));
             if (!ids.length) return res.status(400).json({ ok: false, motivo: 'sin documentos válidos' });
             if (trabajoBorrado.en_curso) return res.status(409).json({ ok: false, motivo: 'ya hay un borrado en curso' });
+            // Un solo trabajo por lotes a la vez (P-15): no se borra lo que otro trabajo está tocando.
+            if (trabajoLoteEnCurso()) return res.status(409).json({ ok: false, motivo: motivoOcupado() });
             const db = await conectarDB();
-            trabajoBorrado = { en_curso: true, total: ids.length, hechos: 0, eliminados: 0, fallidos: 0, cancelar: false, titulo: '', error: null };
+            trabajoBorrado = { en_curso: true, total: ids.length, hechos: 0, eliminados: 0, fallidos: 0, sin_reciclar_carpeta: 0, cancelar: false, titulo: '', error: null };
+            const turno = iniciarTrabajoLote('eliminar-lote', 'Eliminar en lote', () => trabajoBorrado);   // estado en disco (P-16)
             (async () => {
                 for (const id of ids) {
                     if (trabajoBorrado.cancelar) break;   // CANCELADO: lo ya borrado se queda borrado (está en la Papelera)
@@ -2913,17 +2954,22 @@ export function rutasPanel() {
                         if (!doc) { trabajoBorrado.fallidos++; continue; }
                         trabajoBorrado.titulo = doc.titulo || '';
                         const r2 = await eliminarDocumento(db, doc);
-                        if (r2?.ok !== false) trabajoBorrado.eliminados++; else trabajoBorrado.fallidos++;
+                        if (r2?.ok !== false) {
+                            trabajoBorrado.eliminados++;
+                            // P-18: la ficha se fue pero su carpeta no (compartida con otra ficha): se cuenta aparte.
+                            if (!r2?.reciclada) trabajoBorrado.sin_reciclar_carpeta++;
+                        } else trabajoBorrado.fallidos++;
                     } catch { trabajoBorrado.fallidos++; }
                     finally { trabajoBorrado.hechos++; }
                 }
                 trabajoBorrado.en_curso = false;
-            })().catch((e) => { trabajoBorrado.error = e.message; trabajoBorrado.en_curso = false; });
+                turno?.fin();
+            })().catch((e) => { trabajoBorrado.error = e.message; trabajoBorrado.en_curso = false; turno?.fin(); });
             res.json({ ok: true, lanzado: true, total: ids.length });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     // Progreso del borrado en curso (lo consulta el panel para pintar la barra).
-    r.get('/documentos/eliminar-lote/estado', (req, res) => res.json({ ok: true, ...trabajoBorrado }));
+    r.get('/documentos/eliminar-lote/estado', (req, res) => res.json({ ok: true, ...estadoConHistorial('eliminar-lote', trabajoBorrado) }));
     // CANCELAR: se detiene ANTES del siguiente documento. Lo ya borrado se queda borrado, pero está en la
     // Papelera (recuperable), fiel a la política de nunca perder nada.
     r.post('/documentos/eliminar-lote/cancelar', (req, res) => {

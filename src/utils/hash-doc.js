@@ -27,6 +27,7 @@ import { conectarDB } from '../database.js';
 import { carpetaDeDoc, archivoOriginal, numeroPaginasPdf } from '../mantenimiento/util-mantenimiento.js';
 import { calcularHashArchivo } from './hash-archivo.js';
 import { indexarDoc } from './indice-busqueda.js';
+import { iniciarTrabajoLote, motivoOcupado, trabajoLoteEnCurso, estadoConHistorial } from './trabajos-lote.js';
 
 // Documentos antiguos (sin huella): cuánto después de la ingesta puede estar fechado el fichero sin sospechar
 // (la copia de un fichero grande al árbol CDU tarda; más allá, alguien lo tocó).
@@ -120,15 +121,23 @@ export async function regenerarHashDoc(db, doc, { aplicar = true } = {}) {
 // ── LOTE en 2º plano (acción «#️⃣ Regenerar hash» sobre la selección o desde la ficha) ────────────────────────
 
 let trabajo = { en_curso: false, total: 0, hechos: 0, cambiados: 0, iguales: 0, nuevos: 0, fallidos: 0, duplicados: 0, titulo: '', cancelar: false, motivos: [] };
-export function estadoRegenerarHash() { return { ...trabajo, motivos: trabajo.motivos.slice(-20) }; }
-export function cancelarRegenerarHash() { if (trabajo.en_curso) trabajo.cancelar = true; return { ok: true }; }
+export function estadoRegenerarHash() { return estadoConHistorial('regenerar-hash', { ...trabajo, motivos: trabajo.motivos.slice(-20) }); }
+export function cancelarRegenerarHash() {
+    // Sin trabajo en curso se dice (P-10), como /documentos/eliminar-lote/cancelar.
+    if (!trabajo.en_curso) return { ok: false, motivo: 'no hay ningún trabajo en curso' };
+    trabajo.cancelar = true;
+    return { ok: true, cancelando: true, hechos: trabajo.hechos, total: trabajo.total };
+}
 
 export function lanzarRegenerarHash({ ids } = {}) {
     if (trabajo.en_curso) return { ok: false, motivo: 'ya se están regenerando hashes' };
     const lista = (Array.isArray(ids) ? ids : String(ids || '').split(','))
         .map((x) => String(x).trim()).filter((x) => ObjectId.isValid(x)).map((x) => new ObjectId(x));
     if (!lista.length) return { ok: false, motivo: 'no se recibió ningún documento válido' };
+    // Un solo trabajo por lotes a la vez, sea cual sea (P-15; utils/trabajos-lote.js).
+    if (trabajoLoteEnCurso()) return { ok: false, motivo: motivoOcupado() };
     trabajo = { en_curso: true, total: lista.length, hechos: 0, cambiados: 0, iguales: 0, nuevos: 0, fallidos: 0, duplicados: 0, titulo: '', cancelar: false, motivos: [] };
+    const turno = iniciarTrabajoLote('regenerar-hash', 'Regenerar hash', () => trabajo);   // guarda su estado en disco (P-16)
     (async () => {
         try {
             const db = await conectarDB();
@@ -147,7 +156,7 @@ export function lanzarRegenerarHash({ ids } = {}) {
                 trabajo.hechos++;
             }
         } catch { /* el lote nunca tumba el servidor */ }
-        finally { trabajo.en_curso = false; trabajo.titulo = ''; }
+        finally { trabajo.en_curso = false; trabajo.titulo = ''; turno?.fin(); }
     })();
     return { ok: true, total: lista.length };
 }

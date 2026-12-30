@@ -12,6 +12,7 @@ import { ObjectId } from 'mongodb';
 import { claveNumero } from './revistas.js';
 import { registrarNumeroEnColeccion } from './colecciones.js';
 import { registrarVolumenEnObra, reconstruirInventarioObra } from './obras.js';
+import { retirarGrupoVacio } from './retirar-grupo.js';
 
 const oid = (id) => (ObjectId.isValid(id) ? new ObjectId(id) : null);
 
@@ -172,7 +173,6 @@ export async function explotarObra(db, id) {
 export async function expulsarDeGrupo(db, tipo, ids = []) {
     const esObra = tipo === 'obra';
     const bib = db.collection('biblioteca');
-    const grupos = db.collection(esObra ? 'obras' : 'colecciones');
     const campo = esObra ? 'obra' : 'coleccion';
     const limpiar = esObra
         ? { obra: '', obra_titulo: '', volumen_numero: '', volumen_titulo: '', isbn_obra: '' }
@@ -184,12 +184,12 @@ export async function expulsarDeGrupo(db, tipo, ids = []) {
 
     const r = await bib.updateMany({ _id: { $in: docs.map(d => d._id) } }, { $unset: limpiar, $set: { fecha_actualizacion: new Date() } });
 
-    // Los grupos que se quedan sin miembros se borran; los que sobreviven, reconstruyen su inventario para que
-    // no sigan listando tomos que ya no están.
+    // Los grupos que se quedan sin miembros se RETIRAN (copia entera en obras_/colecciones_retiradas, P-3); los que
+    // sobreviven, reconstruyen su inventario para que no sigan listando tomos que ya no están.
     const vaciados = [];
     for (const g of afectados) {
         const quedan = await bib.countDocuments({ [campo]: oid(g) });
-        if (quedan === 0) { await grupos.deleteOne({ _id: oid(g) }); vaciados.push(g); }
+        if (quedan === 0) { if (await retirarGrupoVacio(db, esObra ? 'obra' : 'coleccion', oid(g), { origen: 'sacar-de-grupo' })) vaciados.push(g); }
         else if (esObra) await reconstruirInventarioObra(db, oid(g)).catch(() => {});
     }
     return { ok: true, n: r.modifiedCount, vaciados: vaciados.length };

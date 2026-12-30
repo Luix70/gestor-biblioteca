@@ -26,6 +26,7 @@ import { editarDocumento } from './editar-doc.js';
 import { carpetaDeDoc } from '../mantenimiento/util-mantenimiento.js';
 import { variantesISBN } from './identificadores.js';
 import { resolverCDU } from '../clasificador-cdu.js';
+import { esNumeroDeRevista } from './revistas.js';
 
 // Campos cotejables (todos aplicables por editarDocumento). `label` para la UI; `leerDoc`/`leerDatos` extraen el
 // valor ACTUAL (del doc, con nombres ya resueltos) y el ENTRANTE (de `datos` de buscarMetadatosExternos), ambos
@@ -99,6 +100,7 @@ export async function investigarIdentificador(db, doc, { usarIA = false } = {}) 
     try {
         datos = await buscarMetadatosExternos(doc.titulo || '', '', null, {
             incluirSinopsis: true, incluirCdu: true, isbnsArchivo, idioma: doc.idioma || null, sinIA: !usarIA,
+            revista: esNumeroDeRevista(doc),   // un número de revista no se busca entre los libros (P-2)
             aprender: false,   // investigar es SOLO consulta: nada se escribe en la caché de equivalencias CDU
         });
     } catch (e) { return { ok: false, motivo: `la consulta a las fuentes falló: ${e.message}` }; }

@@ -4,6 +4,7 @@ import { conectarDB } from '../database.js';
 import { TAREAS } from './tareas.js';
 import { carpetaDeDoc, carpetaExiste, aplicarCambio } from './util-mantenimiento.js';
 import { conOrigenIA } from '../utils/uso-ia.js';
+import { conPoliticaIA, politicaIA } from '../utils/politica-ia.js';
 
 // Firma del conjunto de tareas+versiones. Un documento se considera "conforme" cuando su
 // mantenimiento_firma coincide con esta. Añadir una tarea o subir una 'version' cambia la
@@ -74,10 +75,12 @@ async function conformarDocumento(db, doc) {
     const existe = await carpetaExiste(carpeta);
     const sello = { ...(doc.mantenimiento || {}) };
     let cambios = 0;
+    let sinSellar = 0;   // tareas que la política de IA dejó sin hacer (P-17): ni se sellan ni se da el doc por conforme
 
     if (existe) {
         for (const tarea of TAREAS) {
             if (sello[tarea.id] === tarea.version) continue; // ya hecha a esta versión
+            const bloqueosAntes = politicaIA()?.bloqueos || 0;
             try {
                 if (tarea.aplica(doc)) {
                     const cambio = await tarea.ejecutar(doc, { db });
@@ -96,6 +99,9 @@ async function conformarDocumento(db, doc) {
             } catch (e) {
                 console.warn(`   ⚠️ ${tarea.id} falló en "${doc.titulo || doc._id}": ${e.message}`);
             }
+            // Si la política de IA en vigor («Conformar» sin IA) le negó la IA, la tarea NO se sella: la pasada normal
+            // la repetirá con IA. Fuera de una política, nada cambia.
+            if ((politicaIA()?.bloqueos || 0) > bloqueosAntes) { sinSellar++; continue; }
             sello[tarea.id] = tarea.version; // se sella aunque no aplicara/fallara (sin bucles)
         }
     } else {
@@ -104,7 +110,7 @@ async function conformarDocumento(db, doc) {
         console.warn(`   🗁  ${doc.titulo || doc._id}: sin carpeta CDU (huérfano); se sella sin acción.`);
     }
 
-    await col.updateOne({ _id: doc._id }, { $set: { mantenimiento: sello, mantenimiento_firma: FIRMA } });
+    await col.updateOne({ _id: doc._id }, { $set: { mantenimiento: sello, mantenimiento_firma: sinSellar ? null : FIRMA } });
     return cambios;
 }
 
@@ -157,13 +163,21 @@ export async function dessellarTareas(db, docId, ids = []) {
  * ingestas sueltas/manuales (toggle CONFORMAR_AL_INGERIR u opción por petición). Respeta `locked` y
  * solo actúa donde el Conformador puede (contenedor del NAS, junto a los ficheros). Best-effort.
  */
-async function conformarAlIngerirInterno(docId) {
+async function conformarAlIngerirInterno(docId, { sinIA = false } = {}) {
     if (!PUEDE_MANTENER) return { ok: false, motivo: 'fuera-de-contenedor' };
     let db;
     try { db = await conectarDB(); } catch { return { ok: false, motivo: 'sin-bd' }; }
     const doc = await db.collection('biblioteca').findOne({ _id: docId });
     if (!doc) return { ok: false, motivo: 'sin-doc' };
     if (doc.locked) return { ok: false, motivo: 'locked' };
+    // `sinIA` (ficha → «Conformar» sin IA, P-17): ninguna llamada de IA en todo el conformado (politica-ia).
+    if (sinIA) {
+        return conPoliticaIA('ninguna', async () => {
+            const cambios = await conformarDocumento(db, doc);
+            const sinIa = politicaIA()?.bloqueos || 0;
+            return { ok: true, cambios, ...(sinIa ? { tareas_sin_ia: sinIa } : {}) };
+        });
+    }
     const cambios = await conformarDocumento(db, doc);
     return { ok: true, cambios };
 }

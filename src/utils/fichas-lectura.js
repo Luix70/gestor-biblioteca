@@ -136,6 +136,29 @@ export async function actualizarFicha(db, id, body, { creadaPor = null } = {}) {
     return r?.value ?? r ?? null;
 }
 
+/**
+ * Borra TODAS las fichas de lectura de unas entidades (al borrar una selección) y manda las imágenes de cada una
+ * (`.fichas-lectura/<id>/`) a la Papelera, como al borrar una sola (encargo 15 de BiblioLud, P-5; antes se quedaban
+ * sueltas). Devuelve cuántas se borraron y cuántas eran de OTRA cuenta que `cuenta` (para decirlo).
+ */
+export async function retirarFichasDe(db, ambito, refs, { cuenta = null } = {}) {
+    const lista = (Array.isArray(refs) ? refs : [refs]).filter(Boolean);
+    if (!lista.length) return { borradas: 0, ajenas: 0 };
+    const col = db.collection('fichas_lectura');
+    const fichas = await col.find({ ambito, ref: { $in: lista } }, { projection: { _id: 1, creada_por: 1 } }).toArray().catch(() => []);
+    if (!fichas.length) return { borradas: 0, ajenas: 0 };
+    await col.deleteMany({ _id: { $in: fichas.map((f) => f._id) } });
+    const [{ default: path }, { DIR_CDU }, { reciclarCarpeta }, { stat }] = await Promise.all([
+        import('node:path'), import('../mantenimiento/util-mantenimiento.js'), import('./papelera.js'), import('node:fs/promises'),
+    ]);
+    for (const f of fichas) {
+        const dir = path.join(DIR_CDU, '.fichas-lectura', String(f._id));
+        if (await stat(dir).then((s) => s.isDirectory(), () => false)) await reciclarCarpeta(dir, `ficha-lectura-borrada-${f._id}`).catch(() => null);
+    }
+    const ajenas = cuenta ? fichas.filter((f) => f.creada_por && f.creada_por !== cuenta).length : 0;
+    return { borradas: fichas.length, ajenas };
+}
+
 /** Borra una ficha (con `opciones.creadaPor`, solo si es de esa cuenta). Devuelve la borrada (para reciclar sus imágenes) o null. */
 export async function borrarFicha(db, id, { creadaPor = null } = {}) {
     if (!ObjectId.isValid(id)) return null;

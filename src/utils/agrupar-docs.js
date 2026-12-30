@@ -11,6 +11,7 @@ import { ObjectId } from 'mongodb';
 import { resolverCabecera, registrarNumeroEnColeccion } from './colecciones.js';
 import { resolverObra, registrarVolumenEnObra, reconstruirInventarioObra } from './obras.js';
 import { claveNumero } from './revistas.js';
+import { retirarGrupoVacio } from './retirar-grupo.js';
 
 const oid = (id) => (ObjectId.isValid(id) ? new ObjectId(id) : null);
 
@@ -59,11 +60,12 @@ export async function asignarColeccion(db, ids = [], { coleccionId = null, nombr
         }, doc._id);
         n++;
     }
-    // La colección ANTERIOR que se quede sin miembros se borra (fantasma que solo estorba en estanterías y
-    // selectores). Mismo criterio que en obras.
+    // La colección ANTERIOR que se quede sin miembros se RETIRA (fantasma que solo estorba en estanterías y
+    // selectores): copia entera en colecciones_retiradas y fuera (utils/retirar-grupo.js, P-3). Mismo criterio que
+    // en obras.
     let vaciadas = 0;
     for (const p of previas) {
-        if ((await bib.countDocuments({ coleccion: oid(p) })) === 0) { await col.deleteOne({ _id: oid(p) }); vaciadas++; }
+        if (await retirarGrupoVacio(db, 'coleccion', oid(p), { origen: 'asignar-coleccion' })) vaciadas++;
     }
     return { ok: true, n, coleccion: { _id: String(_id), nombre: nom, tipo: t }, vaciadas };
 }
@@ -97,11 +99,14 @@ export async function asignarObra(db, ids = [], { obraId = null, titulo = null }
         n++;
     }
     // DESVINCULAR de la obra anterior: sin esto el tomo seguía listado en las DOS (su inventario no se tocaba)
-    // y la obra vieja nunca se quedaba «vacía». Si se vacía, se borra: una obra sin tomos es un fantasma.
+    // y la obra vieja nunca se quedaba «vacía». Si se vacía, se RETIRA (copia en obras_retiradas, P-3): una obra
+    // sin tomos es un fantasma. `vaciadas` = las retiradas, como en las colecciones (P-9; antes contaba todas las
+    // obras de las que venían).
+    let vaciadas = 0;
     for (const p of previas) {
         const quedan = await bib.countDocuments({ obra: oid(p) });
-        if (quedan === 0) await obras.deleteOne({ _id: oid(p) });
+        if (quedan === 0) { if (await retirarGrupoVacio(db, 'obra', oid(p), { origen: 'asignar-obra' })) vaciadas++; }
         else await reconstruirInventarioObra(db, oid(p)).catch(() => {});
     }
-    return { ok: true, n, obra: { _id: String(_id), titulo: tit }, vaciadas: previas.size };
+    return { ok: true, n, obra: { _id: String(_id), titulo: tit }, vaciadas };
 }

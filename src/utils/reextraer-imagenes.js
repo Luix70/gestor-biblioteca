@@ -3,7 +3,7 @@
  * la selección). Vuelve al fichero original y regenera la PORTADA y —si se pide— las imágenes de catalogación
  * (5 páginas frontales + contraportada, con salto de páginas en blanco), REEMPLAZANDO las actuales (equivocadas
  * o compartidas). Reutiliza toda la extracción de la ingesta (rasterizarFrontalesPdf, cubierta EPUB, muestra
- * DjVu, páginas de cómic). ANTI-PÉRDIDA: conserva las imágenes AÑADIDAS/EDITADAS A MANO (origen 'manual'), y los
+ * DjVu, páginas de cómic). ANTI-PÉRDIDA: conserva las imágenes DEL USUARIO (utils/origen-imagen.js), y los
  * ficheros de imagen viejos quedan en disco (no se borran; escribirImagen crea ficheros nuevos).
  *
  * Trabajo en 2º plano con progreso + cancelación (mismo patrón que el borrado en lote).
@@ -21,6 +21,8 @@ import { leerPaginaComic } from './comic-paginas.js';
 import { bufferPortadaPorISBN } from './portadas-isbn.js';
 import { indexarDoc } from './indice-busqueda.js';
 import { cargarArtefactos, esImagenArtefacto } from './portadas-artefacto.js';
+import { esImagenDeUsuario } from './origen-imagen.js';
+import { iniciarTrabajoLote, motivoOcupado, trabajoLoteEnCurso, estadoConHistorial } from './trabajos-lote.js';
 
 /**
  * Re-extrae las imágenes de UN documento. `solo5mas1=true` → portada + páginas de catalogación (5+1); false →
@@ -60,6 +62,13 @@ export async function reextraerImagenesDoc(db, doc, { solo5mas1 = true } = {}) {
         }
     } catch (e) { return { ok: false, motivo: e.message }; }
 
+    // Sin fichero del que sacar nada y con IMÁGENES PROPIAS (las fotos de un libro de papel, una portada subida): no
+    // se toca. Lo único que se podría poner es una portada bajada por el ISBN, que no es la de este ejemplar (P-1).
+    const propias = (doc.imagenes || []).filter((im) => im && esImagenDeUsuario(im.origen));
+    if (!buffers.length && !original && propias.length) {
+        return { ok: false, motivo: `sin fichero del que sacar imágenes y con ${propias.length} imagen(es) propias (fotos): no se cambian` };
+    }
+
     // Último recurso: formatos sin cubierta extraíble (Word/RAR/ZIP), CHM de solo texto, MOBI con DRM, o un
     // documento SIN fichero (software/ISO catalogado por carpeta) → PORTADA REMOTA por ISBN reuniendo TODAS las
     // fuentes que ya usa la ingesta (OpenLibrary + Amazon + Google Books), no solo OpenLibrary.
@@ -72,15 +81,19 @@ export async function reextraerImagenesDoc(db, doc, { solo5mas1 = true } = {}) {
     if (!buffers.length)
         return { ok: false, motivo: original ? `no se pudo extraer ninguna imagen (${tipo})` : 'sin fichero original ni portada remota por ISBN' };
 
-    // Conserva las imágenes MANUALES (añadidas/editadas por el usuario): no se pierden. Las AUTO se reemplazan
-    // por las recién extraídas (sus ficheros viejos quedan en disco, sin referenciar → nunca se borra nada aquí).
-    const manuales = (doc.imagenes || []).filter((im) => im && im.origen === 'manual');
+    // Conserva las imágenes DEL USUARIO (fotos del libro de papel, portada subida, añadidas a mano… — criterio único
+    // de utils/origen-imagen.js): no se pierden (P-1). Las del SISTEMA se reemplazan por las recién extraídas (sus
+    // ficheros viejos quedan en disco, sin referenciar → nunca se borra nada aquí). «Solo la portada» cambia SOLO la
+    // portada: las demás imágenes del sistema (páginas de catalogación) se quedan (P-4).
     const nuevas = [];
     for (const [i, buf] of buffers.entries()) {
         const { web } = await escribirImagen(carpeta, webDeDoc(doc), buf, i === 0 ? 'portada' : 'pagina');
         nuevas.push({ ruta: web, tipo: i === 0 ? 'portada' : 'otra', origen: 'reextraccion' });
     }
-    const imagenes = [...nuevas, ...manuales.map((im) => ({ ...im, tipo: 'otra' }))];
+    const portadaVieja = doc.portada || null;
+    const seQuedan = (doc.imagenes || []).filter((im) => im && (esImagenDeUsuario(im.origen)
+        || (!solo5mas1 && im.ruta !== portadaVieja && im.tipo !== 'portada')));
+    const imagenes = [...nuevas, ...seQuedan.map((im) => ({ ...im, tipo: 'otra' }))];
     await db.collection('biblioteca').updateOne({ _id: doc._id }, { $set: { imagenes, portada: nuevas[0].ruta, fecha_actualizacion: new Date() } });
     await indexarDoc(db, doc._id).catch(() => {});
     return { ok: true, n: nuevas.length };
@@ -89,15 +102,23 @@ export async function reextraerImagenesDoc(db, doc, { solo5mas1 = true } = {}) {
 // ── LOTE en 2º plano (para la acción de la Búsqueda sobre la selección) ──────────────────────────────────
 const PROY = { titulo: 1, imagenes: 1, portada: 1, ruta_base: 1, paginas: 1, formatos: 1, nombre_archivo: 1, cdu: 1, isbn: 1 };
 let trabajo = { en_curso: false, total: 0, hechos: 0, ok: 0, fallidos: 0, titulo: '', cancelar: false, ts: null };
-export function estadoReextraccion() { return { ...trabajo }; }
-export function cancelarReextraccion() { if (trabajo.en_curso) trabajo.cancelar = true; return { ok: true }; }
+export function estadoReextraccion() { return estadoConHistorial('reextraer-imagenes', { ...trabajo }); }
+export function cancelarReextraccion() {
+    // Sin trabajo en curso se dice (P-10), como /documentos/eliminar-lote/cancelar.
+    if (!trabajo.en_curso) return { ok: false, motivo: 'no hay ningún trabajo en curso' };
+    trabajo.cancelar = true;
+    return { ok: true, cancelando: true, hechos: trabajo.hechos, total: trabajo.total };
+}
 
 export function lanzarReextraccion({ ids, solo5mas1 = true } = {}) {
     if (trabajo.en_curso) return { ok: false, motivo: 'ya hay una re-extracción en curso' };
     const lista = (Array.isArray(ids) ? ids : String(ids || '').split(','))
         .map((x) => String(x).trim()).filter((x) => ObjectId.isValid(x)).map((x) => new ObjectId(x));
     if (!lista.length) return { ok: false, motivo: 'no se recibió ningún documento válido' };
+    // Un solo trabajo por lotes a la vez, sea cual sea (P-15; utils/trabajos-lote.js).
+    if (trabajoLoteEnCurso()) return { ok: false, motivo: motivoOcupado() };
     trabajo = { en_curso: true, total: lista.length, hechos: 0, ok: 0, fallidos: 0, titulo: '', cancelar: false, ts: new Date().toISOString() };
+    const turno = iniciarTrabajoLote('reextraer-imagenes', 'Re-extraer imágenes', () => trabajo);   // guarda su estado en disco (P-16)
     (async () => {
         try {
             const db = await conectarDB();
@@ -112,7 +133,7 @@ export function lanzarReextraccion({ ids, solo5mas1 = true } = {}) {
                 trabajo.hechos++;
             }
         } catch { /* el lote nunca tumba el servidor */ }
-        finally { trabajo.en_curso = false; }
+        finally { trabajo.en_curso = false; turno?.fin(); }
     })();
     return { ok: true, total: lista.length };
 }

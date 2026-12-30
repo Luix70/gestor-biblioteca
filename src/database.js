@@ -29,6 +29,7 @@ export const COLECCIONES_AUXILIARES = new Set([
     'autores_retirados',                      // archivo de fusiones/borrados
     'editoriales_retiradas',
     'colecciones_retiradas',
+    'obras_retiradas',                        // archivo: obras que se quedaron sin tomos (utils/retirar-grupo.js)
     'registro_actividad',                     // registro de actividad del panel (con TTL)
     'biblioteca_fusionados',                  // archivo: fichas ENTERAS retiradas al unir versiones de un libro
 ]);

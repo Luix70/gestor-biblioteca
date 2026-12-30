@@ -6715,3 +6715,86 @@ RESPUESTA AL ENCARGO 14 · 2026-12-30
     · POST /cuarentena/duplicado/resolver (entrante): `ok:false` nuevo cuando la ficha no tiene `ruta_base`.
     · GET /estado → subidas: `errores` ya no cuenta las unidades en segundo plano hasta que fallan.
     · GET /obras/:id: un segundo ejemplar de un tomo aparece entre los sin número (no en el hueco del tomo).
+
+RESPUESTA AL ENCARGO 15 · 2026-12-30
+    Selecciones, fichas de lectura y acciones por lotes (sección P). Todos los puntos se confirmaron en el código antes
+    de tocarlos. Estado: en el CÓDIGO (commit de este día), NO desplegado aún en el NAS. Sin scripts que ejecutar.
+    SE PIERDE ALGO
+    · P-1 · CORREGIDO. Re-extraer imágenes conserva las imágenes DEL USUARIO, no solo las `manual`: las fotos de la
+      cámara (`escaneo`), una portada subida, las añadidas a mano… El criterio es ahora uno solo, utils/origen-imagen.js
+      (lo usan también el reproceso y esta acción): es del sistema lo que sale de un PDF/EPUB/MOBI, de una portada
+      remota o de una re-extracción, y lo demás es del usuario (sin `origen`, también). Sin fichero del que sacar nada y
+      con fotos propias → `ok:false` sin tocar nada (antes ponía una portada bajada por el ISBN). El parche de
+      BiblioLud (negarse con libros de papel) ya no hace falta, aunque no estorba.
+    · P-2 · CORREGIDO. Enriquecer (reenriquecer), «Completar a fondo», «Completar sinopsis» y el cotejo pasan
+      `revista:true` a los catálogos cuando el documento es un número de revista (revistas·esNumeroDeRevista: tipo
+      revista y no cómic), igual que la entrada: ni Fichero de libros, ni OpenLibrary/Google por título.
+    · P-3 · CORREGIDO. La obra o colección que se queda vacía al agrupar, meter en obra o sacar se RETIRA: copia entera
+      (descripción, imágenes, ISSN…) en `obras_retiradas` / `colecciones_retiradas` con `retirada {fecha, origen,
+      motivo}` y luego se borra (utils/retirar-grupo.js; vuelve a comprobar que no tiene miembros; si la copia falla,
+      no se borra). `obras_retiradas` es nueva y va al segundo clúster, como `colecciones_retiradas`. Las fusiones
+      de obras/colecciones y «eliminar obra vacía» (pedidos a propósito) no cambian.
+    · P-4 · CORREGIDO. «Solo la portada» cambia solo la portada: se quedan las páginas de catalogación y las demás.
+    · P-5 · CORREGIDO. Borrar una selección (o varias) manda las imágenes de sus fichas de lectura a la Papelera, como
+      borrar una ficha, y la respuesta dice cuántas se borraron: `fichas_borradas` y, si eran de otra cuenta,
+      `fichas_ajenas`.
+    · P-6 · CORREGIDO a medias. Eliminar un documento lo quita de `selecciones.docs` (no al reprocesar conservando el
+      id: vuelve y sigue en ellas). Sus fichas de lectura NO se tocan: lo decide el propietario.
+    · P-7 · CORREGIDO. «Portada sospechosa» admite `registrar:false` (el panel tiene una casilla, marcada de serie):
+      la portada compartida no se apunta como falsa. Para deshacerlo: POST /documentos/portada-sospechosa/desmarcar
+      {ids} (quita del registro lo apuntado con esos documentos o con su portada actual; botón «✅ No era falsa» en el
+      diálogo), GET /portadas-artefacto (el registro, solo admin; `retirados=1` incluye los quitados) y POST
+      /portadas-artefacto/retirar {id|ids}. No se borra nada del registro: queda `activo:false` + `retirado`.
+    · P-18 · CORREGIDO. Eliminar ya reciclaba antes de borrar la ficha (encargo 13). Ahora, si la carpeta es
+      compartida, los ficheros de ESA ficha (principal y versiones) que ninguna otra de la carpeta nombra van a la
+      Papelera; si no los admite, `ok:false` y la ficha se queda. La respuesta añade `compartida:true` y
+      `ficheros_reciclados`. El borrado en lote cuenta aparte las fichas cuya carpeta no se recicló:
+      `sin_reciclar_carpeta`.
+    · P-19 · CORREGIDO. /ubicaciones/quitar solo toca los de papel, como «asignar» (`saltadosDigital`; todos digitales
+      → `ok:false`). Las dos guardan el sitio de antes en `ubicacion_anterior {ambito, estanteria, orden_estanteria,
+      fecha}`.
+    · P-20 · CORREGIDO. Marcar para adultos en lote sin `nsfw` (o con otro valor que true/false/1/0) → 400 `ok:false`.
+    LA RESPUESTA NO DICE LO QUE HA PASADO
+    · P-8 · CORREGIDO. `anadidos` = los que no estaban; `n` = el total después.
+    · P-9 · CORREGIDO. `vaciadas` de «meter en obra» = las obras retiradas, como en las colecciones.
+    · P-10 · CORREGIDO. Detener re-extraer imágenes, portada sospechosa, regenerar hash, extraer ISBN y completar
+      sinopsis sin trabajo en curso → `{ok:false, motivo}`, como eliminar-lote; con trabajo, `{ok:true, cancelando,
+      hechos, total}`.
+    · P-11 · CORREGIDO. Crear, editar y fusionar selecciones añaden `avisos` cuando el nombre (120) o la nota (2.000)
+      se recortan.
+    · P-12 · CORREGIDO. La CDU en lote pasa por `cduBienFormada`: «hola» → 400 `ok:false`.
+    QUIÉN PUEDE Y CUÁNTO
+    · P-13 · CORREGIDO. Solo admin: los estados de re-extraer imágenes, portada sospechosa y regenerar hash, y además
+      los de extraer ISBN, fusionar versiones, emparejar portadas y reclasificar editoriales (también llevan títulos).
+      No toqué /integridad/estado (el invitado puede lanzar el diagnóstico): si debe cerrarse, que lo diga el
+      propietario.
+    · P-14 · CORREGIDO. Tope común: cualquier POST /documentos|autores|editoriales/… con más de LOTE_ACCION_MAX `ids`
+      (5.000, config.js) → 413 `{ok:false, motivo, tope}` sin hacer nada (no cuentan /documentos/por-ids ni
+      /documentos/orden, que son lecturas). El rango de «Portada sospechosa»: como mucho PORTADA_RANGO_MAX_PAGINAS
+      (30) → si no, `ok:false` en ese documento.
+    · P-15 · CORREGIDO. Un turno común (utils/trabajos-lote.js) para eliminar en lote, re-extraer imágenes, portada
+      sospechosa, regenerar hash, extraer ISBN, completar sinopsis, fusionar versiones y unir capítulos: mientras
+      corre uno, los demás contestan `ok:false` (eliminar en lote: 409) con cuál está en marcha. Es aparte del turno
+      de trabajo pesado (la ingesta no se para por esto).
+    · P-16 · CORREGIDO. Esos ocho guardan su estado cada 5 s y al acabar en logs/trabajos/<trabajo>.json. Tras un
+      reinicio, su `…/estado` devuelve el último guardado con `anterior_al_reinicio:true` y, si se quedó a medias,
+      `interrumpido:true` (con `hechos`, `total`, `titulo`…), hasta que se lance otro.
+    · P-17 · CORREGIDO. POST /documentos/:id/conformar admite `sinIA:true`: ninguna llamada de IA; las tareas que la
+      necesitaban NO se sellan (la pasada normal las hará luego) y la respuesta añade `tareas_sin_ia`.
+    · Imágenes de las notas de lectura por /recursos sin sesión: sin cambios (decisión pendiente del propietario).
+    QUÉ CAMBIA PARA UN CLIENTE (campos nuevos y `ok:false` nuevos; ningún campo cambia de nombre)
+    · POST /documentos/reextraer-imagenes: un documento con fotos propias y sin fichero queda como fallido.
+    · POST /selecciones/:id/borrar y /selecciones/borrar-lote: `fichas_borradas` (y `fichas_ajenas` en la primera).
+    · POST /documentos/:id/eliminar, /descartar: `compartida`, `ficheros_reciclados`; GET /documentos/eliminar-lote/
+      estado: `sin_reciclar_carpeta`.
+    · POST /documentos/portada-sospechosa: `registrar`; rutas nuevas …/desmarcar, GET /portadas-artefacto, POST
+      /portadas-artefacto/retirar.
+    · POST /ubicaciones/quitar: `saltadosDigital`, `ok:false` si todos son digitales; ficha: `ubicacion_anterior`.
+    · POST /documentos/lote/metadatos: 400 sin `nsfw` (op nsfw) o con CDU mal formada (op cdu).
+    · Añadir a una selección: `anadidos` cambia de significado (los nuevos); `n` igual. Crear/editar/fusionar: `avisos`.
+    · Los …/cancelar de los cinco trabajos: `ok:false` sin trabajo; `cancelando`, `hechos`, `total` con él.
+    · Los …/estado de siete trabajos más: 403 a invitados. Todos los de la lista de P-15: `anterior_al_reinicio`,
+      `interrumpido`, `guardado`.
+    · Cualquier lanzamiento de esos ocho trabajos: `ok:false` si hay otro en curso.
+    · POST con más de 5.000 `ids`: 413.
+    · POST /documentos/:id/conformar: `sinIA`, `tareas_sin_ia`.

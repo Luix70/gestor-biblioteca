@@ -49,6 +49,7 @@ import { datosDeIsbnAjeno, aplicarRetirada, nombresDeAutores, FIRMA_RECLASIFICAR
 import { editorialCoherenteConISBN } from './editorial-por-prefijo.js';
 import { datosDeObraDeCandidatas } from './datos-de-obra.js';
 import { resolverEditorial as resolverEditorialComun } from './resolver-editorial.js';
+import { iniciarTrabajoLote, motivoOcupado, trabajoLoteEnCurso, estadoConHistorial } from './trabajos-lote.js';
 
 export { isbnDesdeArchivo } from './isbn-archivo.js'; // re-exportado por comodidad de los consumidores
 
@@ -988,8 +989,13 @@ export async function resolverCduDoc(db, doc, { conIA = false, forzar = false, a
 // Mismo patrón que reextraer-imagenes: lanzar / estado / cancelar + sondeo del front-end. Best-effort: nunca
 // tumba el servidor. Aplica SIEMPRE (la acción del panel es para arreglar de verdad, no dry-run).
 let trabajo = { en_curso: false, total: 0, hechos: 0, recuperados: 0, sin_isbn: 0, sin_fichero: 0, cdu: 0, otros: 0, titulo: '', cancelar: false, ts: null };
-export function estadoReidentificacion() { return { ...trabajo }; }
-export function cancelarReidentificacion() { if (trabajo.en_curso) trabajo.cancelar = true; return { ok: true }; }
+export function estadoReidentificacion() { return estadoConHistorial('reidentificar-isbn', { ...trabajo }); }
+export function cancelarReidentificacion() {
+    // Sin trabajo en curso se dice (P-10), como /documentos/eliminar-lote/cancelar.
+    if (!trabajo.en_curso) return { ok: false, motivo: 'no hay ningún trabajo en curso' };
+    trabajo.cancelar = true;
+    return { ok: true, cancelando: true, hechos: trabajo.hechos, total: trabajo.total };
+}
 
 export function lanzarReidentificacion({ ids, forzar = false, isbnManual = null, conIA = false, cdu = false } = {}) {
     if (trabajo.en_curso) return { ok: false, motivo: 'ya hay una re-identificación en curso' };
@@ -998,7 +1004,10 @@ export function lanzarReidentificacion({ ids, forzar = false, isbnManual = null,
     if (!lista.length) return { ok: false, motivo: 'no se recibió ningún documento válido' };
     // El ISBN manual solo tiene sentido para UN documento (si no, se aplicaría el mismo a todos): se ignora en lote.
     const manual = lista.length === 1 ? isbnManual : null;
+    // Un solo trabajo por lotes a la vez, sea cual sea (P-15; utils/trabajos-lote.js).
+    if (trabajoLoteEnCurso()) return { ok: false, motivo: motivoOcupado() };
     trabajo = { en_curso: true, total: lista.length, hechos: 0, recuperados: 0, portadas: 0, sin_isbn: 0, sin_fichero: 0, ambiguos: 0, cdu: 0, otros: 0, titulo: '', cancelar: false, ts: new Date().toISOString() };
+    const turno = iniciarTrabajoLote('reidentificar-isbn', 'Extraer ISBN', () => trabajo);   // guarda su estado en disco (P-16)
     (async () => {
         try {
             const db = await conectarDB();
@@ -1029,7 +1038,7 @@ export function lanzarReidentificacion({ ids, forzar = false, isbnManual = null,
                 trabajo.hechos++;
             }
         } catch { /* el lote nunca tumba el servidor */ }
-        finally { trabajo.en_curso = false; }
+        finally { trabajo.en_curso = false; turno?.fin(); }
     })();
     return { ok: true, total: lista.length };
 }

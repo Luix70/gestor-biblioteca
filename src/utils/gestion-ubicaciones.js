@@ -188,7 +188,7 @@ export async function asignarUbicacion(db, { ids = [], ambito, estanteria } = {}
     if (!idsFisicos.length) return { ok: false, motivo: `los ${saltadosDigital} seleccionado(s) son digitales: no van a un estante físico`, saltadosDigital };
     // Al cambiar de estantería, la posición física antigua deja de valer → se limpia (entrará al final de la nueva).
     const r = await bib.updateMany({ _id: { $in: idsFisicos } },
-        { $set: { ubicacion: { ambito: a, estanteria: e || SIN }, fecha_actualizacion: new Date() }, $unset: { orden_estanteria: '' } });
+        conSitioAnterior({ ubicacion: { ambito: a, estanteria: e || SIN } }));
     await reg.updateOne({ ambito: a, estanteria: e }, { $setOnInsert: { ambito: a, estanteria: e, fecha_creacion: new Date() } }, { upsert: true });
     // Orden automático por defecto: numera por fecha de ingreso los que quedaron sin posición (los recién
     // asignados, y de paso cualquier otro sin colocar de esa balda). El usuario puede reordenar luego a mano.
@@ -211,13 +211,36 @@ export async function ordenarEstanterias(db, { ambito, orden = [] } = {}) {
     return { ok: true, n: lista.length };
 }
 
-// QUITAR de estantería/ámbito: deja los libros SIN ubicación (no crea registro «Sin asignar»).
+/**
+ * Actualización (en forma de pipeline) que pone la ubicación nueva y DEJA APUNTADA la de antes en
+ * `ubicacion_anterior` {ambito, estanteria, orden_estanteria, fecha} (encargo 15, P-19: se perdía el sitio del libro
+ * en la balda). La posición física antigua deja de valer: se quita `orden_estanteria`.
+ */
+function conSitioAnterior(nueva) {
+    return [
+        { $set: {
+            ubicacion_anterior: {
+                ambito: '$ubicacion.ambito', estanteria: '$ubicacion.estanteria',
+                orden_estanteria: '$orden_estanteria', fecha: '$$NOW',
+            },
+            ...nueva,
+            fecha_actualizacion: '$$NOW',
+        } },
+        { $unset: 'orden_estanteria' },
+    ];
+}
+
+// QUITAR de estantería/ámbito: deja los libros SIN ubicación (no crea registro «Sin asignar»). Como «asignar», solo
+// toca los de PAPEL (P-19): la ubicación de un digital es su CDU, no se cambia desde aquí.
 export async function quitarUbicacion(db, { ids = [] } = {}) {
     const oids = (Array.isArray(ids) ? ids : []).map(oid).filter(Boolean);
     if (!oids.length) return { ok: false, motivo: 'sin documentos' };
-    const r = await db.collection('biblioteca').updateMany({ _id: { $in: oids } },
-        { $set: { ubicacion: { ambito: SIN, estanteria: SIN }, fecha_actualizacion: new Date() }, $unset: { orden_estanteria: '' } });
-    return { ok: true, n: r.modifiedCount };
+    const bib = db.collection('biblioteca');
+    const fisicos = (await bib.find({ _id: { $in: oids }, formatos: 'papel' }, { projection: { _id: 1 } }).toArray()).map((d) => d._id);
+    const saltadosDigital = oids.length - fisicos.length;
+    if (!fisicos.length) return { ok: false, motivo: `los ${saltadosDigital} seleccionado(s) son digitales: no tienen estante físico`, saltadosDigital };
+    const r = await bib.updateMany({ _id: { $in: fisicos } }, conSitioAnterior({ ubicacion: { ambito: SIN, estanteria: SIN } }));
+    return { ok: true, n: r.modifiedCount, saltadosDigital };
 }
 
 // Ordenar los LIBROS dentro de una estantería según su posición FÍSICA (para localizarlos y hacer inventario).

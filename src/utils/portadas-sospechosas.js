@@ -39,11 +39,12 @@ import { extraerMetadatosEpub } from './lector-epub.js';
 import { leerMobi } from './lector-mobi.js';
 import { bufferPortadaPorISBN } from './portadas-isbn.js';
 import {
-    cargarArtefactos, esImagenArtefacto, esHuellaArtefacto, shaImagen, registrarArtefacto,
+    cargarArtefactos, esImagenArtefacto, esHuellaArtefacto, shaImagen, registrarArtefacto, retirarArtefactos,
     huellaInformativa, distanciaHuellas,
 } from './portadas-artefacto.js';
 import { indexarDoc } from './indice-busqueda.js';
 import { regenerarSidecarsDoc } from './registro.js';
+import { iniciarTrabajoLote, motivoOcupado, trabajoLoteEnCurso, estadoConHistorial } from './trabajos-lote.js';
 
 const execFileP = promisify(execFile);
 const TINTA_MIN = Number(process.env.PDF_TINTA_MIN || 0.005);
@@ -328,6 +329,9 @@ async function reextraerRango(db, doc, original, tipo, { rango, portadaN = 1 }) 
     if (!total) return { ok: false, motivo: 'no se pudo contar las páginas del PDF' };
     const paginas = parsearRangoPaginas(rango, total);
     if (!paginas.length) return { ok: false, motivo: `el rango «${rango}» no da ninguna página (el PDF tiene ${total})` };
+    // Tope (P-14): «1-900» dibujaba el libro entero en el NAS.
+    const maxPaginas = Number(process.env.PORTADA_RANGO_MAX_PAGINAS) || 30;
+    if (paginas.length > maxPaginas) return { ok: false, motivo: `el rango «${rango}» da ${paginas.length} páginas; como mucho ${maxPaginas}` };
     const renders = await rasterizarPaginas(original, { paginas });
     if (!renders.length) return { ok: false, motivo: 'no se pudo rasterizar ninguna página' };
     const idx = Math.min(Math.max(1, Number(portadaN) || 1), renders.length) - 1;
@@ -424,17 +428,25 @@ export async function tratarPortadaSospechosa(db, doc, modo, opciones = {}) {
 // ── 5. LOTE en 2º plano ────────────────────────────────────────────────────────────────────────────────
 
 let trabajo = { en_curso: false, total: 0, hechos: 0, ok: 0, fallidos: 0, titulo: '', cancelar: false, modo: null, registrados: 0, motivos: [] };
-export function estadoPortadaSospechosa() { return { ...trabajo, motivos: trabajo.motivos.slice(-20) }; }
-export function cancelarPortadaSospechosa() { if (trabajo.en_curso) trabajo.cancelar = true; return { ok: true }; }
+export function estadoPortadaSospechosa() { return estadoConHistorial('portada-sospechosa', { ...trabajo, motivos: trabajo.motivos.slice(-20) }); }
+export function cancelarPortadaSospechosa() {
+    // Sin trabajo en curso se dice (P-10), como /documentos/eliminar-lote/cancelar.
+    if (!trabajo.en_curso) return { ok: false, motivo: 'no hay ningún trabajo en curso' };
+    trabajo.cancelar = true;
+    return { ok: true, cancelando: true, hechos: trabajo.hechos, total: trabajo.total };
+}
 
-export function lanzarPortadaSospechosa({ ids, modo, rango = null, portadaN = 1 } = {}) {
+export function lanzarPortadaSospechosa({ ids, modo, rango = null, portadaN = 1, registrar = true } = {}) {
     if (!['quitar', 'reextraer', 'texto', 'rango'].includes(modo)) return { ok: false, motivo: 'modo desconocido' };
     if (modo === 'rango' && !String(rango || '').trim()) return { ok: false, motivo: 'indica el rango de páginas' };
     if (trabajo.en_curso) return { ok: false, motivo: 'ya hay un tratamiento de portadas en curso' };
     const lista = (Array.isArray(ids) ? ids : String(ids || '').split(','))
         .map((x) => String(x).trim()).filter((x) => ObjectId.isValid(x)).map((x) => new ObjectId(x));
     if (!lista.length) return { ok: false, motivo: 'no se recibió ningún documento válido' };
+    // Un solo trabajo por lotes a la vez, sea cual sea (P-15; utils/trabajos-lote.js).
+    if (trabajoLoteEnCurso()) return { ok: false, motivo: motivoOcupado() };
     trabajo = { en_curso: true, total: lista.length, hechos: 0, ok: 0, fallidos: 0, titulo: 'registrando la portada compartida…', cancelar: false, modo, registrados: 0, motivos: [] };
+    const turno = iniciarTrabajoLote('portada-sospechosa', 'Portada sospechosa', () => trabajo);   // guarda su estado en disco (P-16)
     (async () => {
         try {
             const db = await conectarDB();
@@ -442,7 +454,9 @@ export function lanzarPortadaSospechosa({ ids, modo, rango = null, portadaN = 1 
             const docs = await col.find({ _id: { $in: lista } }).toArray();
             // Primero se registra lo que comparte el lote: así la re-extracción ya lo salta en todos.
             await cargarArtefactos();
-            if (docs.length >= 2) trabajo.registrados = await registrarArtefactosDelLote(db, docs).catch(() => 0);
+            // `registrar:false` (P-7): la portada compartida NO se apunta como falsa (dos ediciones del mismo libro
+            // pueden compartir una buena); solo se trata en estos documentos.
+            if (docs.length >= 2 && registrar !== false) trabajo.registrados = await registrarArtefactosDelLote(db, docs).catch(() => 0);
             for (const doc of docs) {
                 if (trabajo.cancelar) break;
                 trabajo.titulo = doc.titulo || '';
@@ -454,7 +468,23 @@ export function lanzarPortadaSospechosa({ ids, modo, rango = null, portadaN = 1 
                 trabajo.hechos++;
             }
         } catch { /* el lote nunca tumba el servidor */ }
-        finally { trabajo.en_curso = false; trabajo.titulo = ''; }
+        finally { trabajo.en_curso = false; trabajo.titulo = ''; turno?.fin(); }
     })();
     return { ok: true, total: lista.length };
+}
+
+/**
+ * «No era falsa» (P-7): quita del registro de portadas falsas las que se apuntaron viendo ESTOS documentos (por los
+ * `ejemplos` del registro y por el sha de su portada actual). La ingesta y la re-extracción dejan de saltarlas.
+ * No toca las fichas: si se les quitó la portada, se vuelve a poner con «Re-extraer imágenes».
+ */
+export async function desmarcarArtefactosDeDocs(db, ids) {
+    const lista = (Array.isArray(ids) ? ids : []).map((x) => String(x).trim()).filter((x) => ObjectId.isValid(x)).map((x) => new ObjectId(x));
+    if (!lista.length) return { ok: false, motivo: 'no se recibió ningún documento válido' };
+    const docs = await db.collection('biblioteca').find({ _id: { $in: lista } }, { projection: { portada: 1 } }).toArray();
+    const shas = [];
+    for (const d of docs) { const s = await shaPortadaActual(d); if (s) shas.push(s); }
+    const retirados = await retirarArtefactos(db, { docIds: lista, shas }, { motivo: 'desmarcada en el panel («no era falsa»)' });
+    await cargarArtefactos({ forzar: true });
+    return { ok: true, retirados };
 }

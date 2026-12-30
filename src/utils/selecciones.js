@@ -25,6 +25,7 @@
  * asignan con scripts/asignar-creada-por.js. Las respuestas añaden `creada_por` y `mia` (`conDueno`).
  */
 import { ObjectId } from 'mongodb';
+import { retirarFichasDe } from './fichas-lectura.js';
 
 /**
  * Cuenta del administrador «de la casa»: la de arranque del panel (como auth.js: PANEL_ADMIN_USER, o «Luis»). Dueña
@@ -74,6 +75,18 @@ export function idsValidos(lista) {
 
 const limpiar = (s, max) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, max);
 
+/**
+ * Avisos de lo que `limpiar` RECORTA (encargo 15, P-11: el nombre y la nota se cortaban a 120 y 2.000 letras sin
+ * decirlo). Solo lo que se pasó; la respuesta añade `avisos` cuando hay alguno.
+ */
+function avisosDeRecorte({ nombre, descripcion } = {}) {
+    const avisos = [];
+    const largo = (x) => String(x || '').replace(/\s+/g, ' ').trim().length;
+    if (nombre != null && largo(nombre) > 120) avisos.push(`el nombre se ha recortado a 120 caracteres (tenía ${largo(nombre)})`);
+    if (descripcion != null && largo(descripcion) > 2000) avisos.push(`la nota se ha recortado a 2.000 caracteres (tenía ${largo(descripcion)})`);
+    return avisos.length ? { avisos } : {};
+}
+
 /** Todas las selecciones con su nº de documentos (para la página «Selecciones»). Las EFÍMERAS (respaldo de un
  *  enlace compartido de una búsqueda/selección ad-hoc) NO se listan: no son colecciones curadas del usuario. */
 export async function listarSelecciones(db, { creadaPor = null, conDocs = false } = {}) {
@@ -108,7 +121,7 @@ export async function crearSeleccion(db, { nombre, descripcion, docs, efimera = 
     if (efimera) sel.efimera = true;
     if (efimera && Number.isFinite(ttlMs) && ttlMs > 0) sel.exp = new Date(Date.now() + ttlMs); // TTL: auto-purga
     const r = await db.collection('selecciones').insertOne(sel);
-    return { ok: true, _id: String(r.insertedId), nombre: sel.nombre, n: sel.docs.length, creada_por: sel.creada_por };
+    return { ok: true, _id: String(r.insertedId), nombre: sel.nombre, n: sel.docs.length, creada_por: sel.creada_por, ...avisosDeRecorte({ nombre, descripcion }) };
 }
 
 /** Renombra / re-describe una selección (los miembros se tocan con anadirDocs/quitarDocs). */
@@ -124,7 +137,7 @@ export async function editarSeleccion(db, id, { nombre, descripcion } = {}, { cr
     if (descripcion !== undefined) set.descripcion = limpiar(descripcion, 2000);
     const r = await db.collection('selecciones').updateOne({ _id, ...filtroDueno(creadaPor) }, { $set: set });
     if (!r.matchedCount) return { ok: false, motivo: 'selección no encontrada' };
-    return { ok: true };
+    return { ok: true, ...avisosDeRecorte({ nombre, descripcion }) };
 }
 
 /** Borra la selección. NO toca los documentos: una selección es solo una vista, nunca contiene los libros. */
@@ -133,9 +146,10 @@ export async function borrarSeleccion(db, id, { creadaPor = null } = {}) {
     if (!_id) return { ok: false, motivo: 'id inválido' };
     const r = await db.collection('selecciones').deleteOne({ _id, ...filtroDueno(creadaPor) });
     if (!r.deletedCount) return { ok: false, motivo: 'selección no encontrada' };
-    // Se llevan por delante también sus fichas de lectura (el «comentario» de la selección ya no aplica).
-    await db.collection('fichas_lectura').deleteMany({ ambito: 'seleccion', ref: _id }).catch(() => {});
-    return { ok: true };
+    // Se llevan por delante también sus fichas de lectura (el «comentario» de la selección ya no aplica); sus imágenes,
+    // a la Papelera. Se dice cuántas, y cuántas eran de otra cuenta (P-5).
+    const f = await retirarFichasDe(db, 'seleccion', [_id], { cuenta: creadaPor }).catch(() => ({ borradas: 0, ajenas: 0 }));
+    return { ok: true, fichas_borradas: f.borradas, ...(f.ajenas ? { fichas_ajenas: f.ajenas } : {}) };
 }
 
 /**
@@ -146,8 +160,8 @@ export async function borrarSelecciones(db, ids) {
     const lista = (Array.isArray(ids) ? ids : []).map(oid).filter(Boolean);
     if (!lista.length) return { ok: false, motivo: 'no se recibió ninguna selección' };
     const r = await db.collection('selecciones').deleteMany({ _id: { $in: lista } });
-    await db.collection('fichas_lectura').deleteMany({ ambito: 'seleccion', ref: { $in: lista } }).catch(() => {});
-    return { ok: true, borradas: r.deletedCount };
+    const f = await retirarFichasDe(db, 'seleccion', lista).catch(() => ({ borradas: 0 }));
+    return { ok: true, borradas: r.deletedCount, fichas_borradas: f.borradas };
 }
 
 /**
@@ -172,7 +186,7 @@ export async function fusionarSelecciones(db, ids, { nombre = null } = {}) {
     const idsOtras = otras.map((s) => s._id);
     await db.collection('fichas_lectura').updateMany({ ambito: 'seleccion', ref: { $in: idsOtras } }, { $set: { ref: destino._id } }).catch(() => {});
     await db.collection('selecciones').deleteMany({ _id: { $in: idsOtras } });
-    return { ok: true, _id: String(destino._id), nombre: nom || destino.nombre, n: docs.length, fusionadas: idsOtras.length };
+    return { ok: true, _id: String(destino._id), nombre: nom || destino.nombre, n: docs.length, fusionadas: idsOtras.length, ...avisosDeRecorte({ nombre }) };
 }
 
 /** AÑADE documentos ($addToSet: nunca duplica, así que «añadir otra vez» es inofensivo). */
@@ -184,11 +198,14 @@ export async function anadirDocs(db, id, ids, { creadaPor = null } = {}) {
     const r = await db.collection('selecciones').findOneAndUpdate(
         { _id, ...filtroDueno(creadaPor) },
         { $addToSet: { docs: { $each: nuevos } }, $set: { fecha_actualizacion: new Date() } },
-        { returnDocument: 'after' },
+        { returnDocument: 'before' },
     );
     const sel = r?.value ?? r;
     if (!sel) return { ok: false, motivo: 'selección no encontrada' };
-    return { ok: true, nombre: sel.nombre, n: (sel.docs || []).length, anadidos: nuevos.length };
+    // `anadidos` = los que NO estaban (P-8; antes contaba los enviados). Se mira la selección de ANTES del cambio.
+    const yaEstaban = new Set((sel.docs || []).map(String));
+    const anadidos = new Set(nuevos.map(String).filter((x) => !yaEstaban.has(x))).size;
+    return { ok: true, nombre: sel.nombre, n: (sel.docs || []).length + anadidos, anadidos };
 }
 
 /** QUITA documentos de la selección (los libros no se tocan). */

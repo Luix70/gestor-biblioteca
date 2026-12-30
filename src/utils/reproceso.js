@@ -13,10 +13,11 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import AdmZip from 'adm-zip';
 import { carpetaDeDoc, EXT_DOC, MARCA_RUTA_FIJA } from '../mantenimiento/util-mantenimiento.js';
-import { reciclarCarpeta } from './papelera.js';
+import { reciclar, reciclarCarpeta } from './papelera.js';
 import { desindexarDoc } from './indice-busqueda.js';
 import { otroDocEnCarpeta } from './carpeta-en-uso.js';
 import { recontarRefsDeDocs } from './recuentos-entidades.js';
+import { esImagenDeUsuario } from './origen-imagen.js';
 import { escribirGuia } from './guia-ingesta.js'; // folder-drop «libro-material» (el material viaja al reprocesar)
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -33,7 +34,7 @@ const existe = (p) => fs.access(p).then(() => true).catch(() => false);
  * queda como estaba y se contesta `ok:false`.
  * @returns {Promise<{ok:boolean, reciclada?:boolean, motivo?:string}>}
  */
-async function desvincularYReciclar(db, doc, etiqueta) {
+async function desvincularYReciclar(db, doc, etiqueta, { vuelveConSuId = false } = {}) {
     const carpeta = carpetaDeDoc(doc);
 
     // NO reciclar la carpeta si OTRO documento sigue apuntando a ella: es una carpeta COMPARTIDA por colisión
@@ -43,12 +44,24 @@ async function desvincularYReciclar(db, doc, etiqueta) {
     // hace SEGURO el botón «Reprocesar» del panel sobre una carpeta compartida, que antes no lo era.
     // También si otro vive DENTRO (carpeta anidada): reciclarla se llevaría la suya (utils/carpeta-en-uso.js).
     let reciclada = false;
+    let ficherosReciclados = 0;
     const otro = await otroDocEnCarpeta(db, doc.ruta_base, [doc._id]);
     if (!doc.ruta_base) {
         // Sin `ruta_base` la carpeta se CALCULA por su CDU y puede ser la de otra ficha: no se recicla nada.
         console.log('  ↔ la ficha no tiene carpeta registrada (ruta_base): NO se recicla ninguna carpeta.');
     } else if (otro) {
         console.log(`  ↔ otros documentos viven en esta carpeta o dentro de ella («${otro.titulo}»): NO se recicla.`);
+        // Pero SUS ficheros (el principal y sus versiones) no deben quedarse en ella sin ficha que los nombre (P-18):
+        // van a la Papelera los que ninguna otra ficha de la carpeta nombra. Si la Papelera no los admite, se
+        // contesta ok:false y la ficha se queda.
+        const propios = await ficherosPropiosEnCompartida(db, doc, carpeta);
+        if (propios.length) {
+            await reciclar(propios, `${etiqueta}-${String(doc._id).slice(-6)}`).catch(() => null);
+            const siguen = [];
+            for (const f of propios) if (await existe(f)) siguen.push(path.basename(f));
+            if (siguen.length) return { ok: false, motivo: `la Papelera no admitió ${siguen.join(', ')} (carpeta compartida): no se ha borrado la ficha` };
+            ficherosReciclados = propios.length;
+        }
     } else if (carpeta && (await existe(carpeta))) {
         reciclada = !!(await reciclarCarpeta(carpeta, etiqueta, path.basename(path.dirname(carpeta))));
         if (!reciclada && (await existe(carpeta))) {
@@ -59,6 +72,9 @@ async function desvincularYReciclar(db, doc, etiqueta) {
     await db.collection('biblioteca').deleteOne({ _id: doc._id });
     await desindexarDoc(doc._id);   // quitar del índice de búsqueda (re-ingesta lo re-añade)
     await recontarRefsDeDocs(db, doc); // sus autores/editorial tienen un libro menos (utils/recuentos-entidades.js)
+    // Fuera de las SELECCIONES (P-6): la seguían contando. No si vuelve con su mismo _id (reproceso conservador: al
+    // re-catalogarse sigue en ellas). Las fichas de lectura del documento se quedan (decisión pendiente del dueño).
+    if (!vuelveConSuId) await db.collection('selecciones').updateMany({ docs: doc._id }, { $pull: { docs: doc._id } }).catch(() => {});
 
     // Quitar de la cabecera/colección (números) y recalcular su recuento.
     if (doc.coleccion) {
@@ -86,7 +102,29 @@ async function desvincularYReciclar(db, doc, etiqueta) {
             } });
         }
     }
-    return { ok: true, reciclada };
+    return { ok: true, reciclada, ...(otro && doc.ruta_base ? { compartida: true, ficheros_reciclados: ficherosReciclados } : {}) };
+}
+
+/**
+ * Ficheros de `doc` (principal + versiones) en una carpeta COMPARTIDA que ninguna otra ficha de esa carpeta nombra
+ * (como principal o versión). Son los que se quedarían sin dueño al borrar la ficha.
+ */
+async function ficherosPropiosEnCompartida(db, doc, carpeta) {
+    if (!carpeta) return [];
+    const mios = [doc.nombre_archivo, ...(doc.versiones || []).map((v) => v?.nombre_archivo)].filter(Boolean);
+    if (!mios.length) return [];
+    const otros = await db.collection('biblioteca').find(
+        { _id: { $ne: doc._id }, ruta_base: doc.ruta_base },
+        { projection: { nombre_archivo: 1, 'versiones.nombre_archivo': 1 } }).toArray();
+    const ajenos = new Set(otros.flatMap((o) => [o.nombre_archivo, ...(o.versiones || []).map((v) => v?.nombre_archivo)])
+        .filter(Boolean).map((n) => String(n).normalize('NFC')));
+    const out = [];
+    for (const n of new Set(mios)) {
+        if (ajenos.has(String(n).normalize('NFC'))) continue;
+        const abs = path.join(carpeta, n);
+        if (await existe(abs)) out.push(abs);
+    }
+    return out;
 }
 
 // ── Qué hay en la carpeta y qué se quedaría atrás al reprocesar (M-1/M-11) ──────────────────────────────────────
@@ -145,8 +183,8 @@ function rehusarPorRestos(quedan, cuando) {
 // rasterizado, portadas embebidas de EPUB o descargadas de la web son derivadas → se re-generan al re-
 // ingerir (con las mejoras de extracción/número actuales). Los ESCANEOS del usuario ('escaneo', 'covers',
 // 'subida'…) son el DATO ORIGINAL → hay que conservarlos.
-const ORIGEN_SISTEMA = /^(pdf:|rasteriz|embebida|openlibrary|apple|fichero_local|remot|isbn-web)/i;
-const esImagenUsuario = (origen) => !ORIGEN_SISTEMA.test(String(origen || ''));
+// (Criterio único en utils/origen-imagen.js, compartido con reextraer-imagenes.)
+const esImagenUsuario = (origen) => esImagenDeUsuario(origen);
 // Nombre de fichero seguro a partir del título (para el zip/imagen que se suelta en el Inbox).
 const nombreSeguro = (s) => (String(s || '').replace(/[<>:"/\\|?*\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'escaneo');
 
@@ -294,7 +332,7 @@ async function reprocesarLibroConMaterial(db, doc, { conservar, carpeta, nombre,
         const versiones = await enviarVersiones(doc, carpeta, id6, creados);
 
         // 5) TODO copiado al Inbox → ahora sí se recicla la carpeta CDU original (lo suyo ya está duplicado).
-        const fin = await desvincularYReciclar(db, doc, 'reprocesado');
+        const fin = await desvincularYReciclar(db, doc, 'reprocesado', { vuelveConSuId: !!conservar });
         if (!fin.ok) { await deshacerInbox(creados); return fin; }
         return {
             ok: true, inbox: path.basename(dropDir), material: adjuntosMeta.length, materialAusente: 0,
@@ -367,7 +405,7 @@ export async function reprocesarDocumento(db, doc, { conservar = true, datos = n
             await fs.copyFile(origen, destino);
             creados.push(destino);
             const versionesEnviadas = await enviarVersiones(doc, carpeta, id6, creados);
-            const fin = await desvincularYReciclar(db, doc, 'reprocesado');
+            const fin = await desvincularYReciclar(db, doc, 'reprocesado', { vuelveConSuId: !!conservar });
             if (!fin.ok) { await deshacerInbox(creados); return fin; }
             return { ok: true, inbox: path.basename(destino), versiones: versionesEnviadas, reciclada: fin.reciclada, conservar };
         } catch (e) {
@@ -441,7 +479,7 @@ export async function reprocesarDocumento(db, doc, { conservar = true, datos = n
             inbox = path.basename(destino);
         }
         const versiones = await enviarVersiones(doc, carpeta, id6, creados);
-        const fin = await desvincularYReciclar(db, doc, 'reprocesado');
+        const fin = await desvincularYReciclar(db, doc, 'reprocesado', { vuelveConSuId: !!conservar });
         if (!fin.ok) { await deshacerInbox(creados); return fin; }
         return { ok: true, inbox, imagenes: imgs.length, ...(versiones.length ? { versiones } : {}), reciclada: fin.reciclada, conservar };
     } catch (e) {

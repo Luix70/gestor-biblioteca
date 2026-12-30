@@ -22,6 +22,8 @@ import { buscarMetadatosExternos } from './proveedor-metadatos.js';
 import { buscarEnFicheroLocal } from './buscador-local.js';
 import { variantesISBN } from './identificadores.js';
 import { limpiarTextoHtml } from './entidades-html.js';
+import { esNumeroDeRevista } from './revistas.js';
+import { iniciarTrabajoLote, motivoOcupado, trabajoLoteEnCurso, estadoConHistorial } from './trabajos-lote.js';
 
 /** Sinopsis mínima aceptable: descarta restos tipo «.» o «Sin descripción» que no aportan nada. */
 const SINOPSIS_MIN = 40;
@@ -55,6 +57,7 @@ export async function buscarSinopsis(doc, { soloFichero = false } = {}) {
         const datos = await buscarMetadatosExternos(doc.titulo || '', '', null, {
             incluirSinopsis: true,
             incluirCdu: false,          // la CDU es asunto de re-clasificar-cdu; aquí solo estorbaría
+            revista: esNumeroDeRevista(doc),   // un número de revista no se busca entre los libros (P-2)
             isbnsArchivo: isbnVar,
             idioma: doc.idioma || null,
             sinIA: true,                // explícito: esta vía NUNCA gasta IA
@@ -108,8 +111,13 @@ let trabajo = {
     titulo: '', cancelar: false, ts: null,
 };
 
-export function estadoCompletarSinopsis() { return { ...trabajo }; }
-export function cancelarCompletarSinopsis() { if (trabajo.en_curso) trabajo.cancelar = true; return { ok: true }; }
+export function estadoCompletarSinopsis() { return estadoConHistorial('completar-sinopsis', { ...trabajo }); }
+export function cancelarCompletarSinopsis() {
+    // Sin trabajo en curso se dice (P-10), como /documentos/eliminar-lote/cancelar.
+    if (!trabajo.en_curso) return { ok: false, motivo: 'no hay ningún trabajo en curso' };
+    trabajo.cancelar = true;
+    return { ok: true, cancelando: true, hechos: trabajo.hechos, total: trabajo.total };
+}
 
 /**
  * Lanza el proceso para una lista de documentos. Devuelve enseguida; el progreso se consulta con
@@ -125,19 +133,22 @@ export function lanzarCompletarSinopsis({ ids, forzar = false, soloFichero = fal
         .map((x) => String(x).trim()).filter((x) => ObjectId.isValid(x)).map((x) => new ObjectId(x));
     if (!lista.length) return { ok: false, motivo: 'no se recibió ningún documento válido' };
 
+    // Un solo trabajo por lotes a la vez, sea cual sea (P-15; utils/trabajos-lote.js).
+    if (trabajoLoteEnCurso()) return { ok: false, motivo: motivoOcupado() };
     trabajo = {
         en_curso: true, total: lista.length, hechos: 0,
         recuperadas: 0, ya_tenia: 0, sin_isbn: 0, sin_fuente: 0,
         titulo: '', cancelar: false, ts: new Date().toISOString(),
     };
 
+    const turno = iniciarTrabajoLote('completar-sinopsis', 'Completar sinopsis', () => trabajo);   // guarda su estado en disco (P-16)
     (async () => {
         try {
             const db = await conectarDB();
             const col = db.collection('biblioteca');
             for (const _id of lista) {
                 if (trabajo.cancelar) break;
-                const doc = await col.findOne({ _id }, { projection: { titulo: 1, isbn: 1, sinopsis: 1, idioma: 1 } });
+                const doc = await col.findOne({ _id }, { projection: { titulo: 1, isbn: 1, sinopsis: 1, idioma: 1, tipo_recurso: 1, naturaleza: 1 } });
                 if (!doc) { trabajo.hechos++; continue; }
                 trabajo.titulo = doc.titulo || '';
                 try {
@@ -152,6 +163,7 @@ export function lanzarCompletarSinopsis({ ids, forzar = false, soloFichero = fal
         } finally {
             trabajo.en_curso = false;
             trabajo.titulo = '';
+            turno?.fin();
         }
     })();
 
