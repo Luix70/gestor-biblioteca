@@ -115,8 +115,23 @@ const app = express();
 // podía falsear X-Forwarded-For (la IP del registro) y X-Forwarded-Proto. TRUST_PROXY (config.js / .env) admite lo
 // que admite Express: «loopback, linklocal, uniquelocal» (por defecto: el proxy de DSM y el PC de BiblioLud están en
 // la red de casa), una lista de IP/redes, o «true» para fiarse de todos como antes.
-const confianzaProxy = String(process.env.TRUST_PROXY || 'loopback, linklocal, uniquelocal').trim();
-app.set('trust proxy', confianzaProxy === 'true' ? true : confianzaProxy.split(',').map((x) => x.trim()).filter(Boolean));
+// Mejor las IP concretas del proxy de DSM y del PC de BiblioLud que «uniquelocal» (que se fía de cualquier equipo de
+// casa). «false»/«0» = no fiarse de ninguno; un número = saltos. Un valor que Express no entiende ya no tumba el
+// arranque (encargo 26, menor): se avisa y se usa el de por defecto.
+const CONFIANZA_PROXY_DEFECTO = 'loopback, linklocal, uniquelocal';
+const confianzaProxy = String(process.env.TRUST_PROXY || CONFIANZA_PROXY_DEFECTO).trim();
+function valorConfianzaProxy(txt) {
+    if (txt === 'true') return true;
+    if (txt === 'false' || txt === '0') return false;
+    if (/^\d+$/.test(txt)) return Number(txt);
+    return txt.split(',').map((x) => x.trim()).filter(Boolean);
+}
+try {
+    app.set('trust proxy', valorConfianzaProxy(confianzaProxy));
+} catch (e) {
+    console.warn(`⚠️ TRUST_PROXY no válido («${confianzaProxy}»: ${e.message}); se usa «${CONFIANZA_PROXY_DEFECTO}».`);
+    app.set('trust proxy', valorConfianzaProxy(CONFIANZA_PROXY_DEFECTO));
+}
 app.use(express.json({ limit: '25mb' })); // 25mb: admite imágenes editadas (rotar/recortar/perspectiva) en base64
 
 // AUTO-LOGIN POR URL (https://user:pwd@host): el navegador manda esas credenciales como cabecera

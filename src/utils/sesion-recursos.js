@@ -24,6 +24,7 @@
 import { ObjectId } from 'mongodb';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import parseurl from 'parseurl';
 import { testigoRecursos, validarTestigoRecursos, validarPrefijoRecursos, validarCompartir, validar } from '../auth.js';
 
 export const COOKIE_RECURSOS = 'recursos_sesion';
@@ -308,7 +309,9 @@ export function crearPuertaRecursos({ conectarDB, puedeNsfw, raiz = null }) {
     if (!recursosConSesion()) return next();
     // Con sesión, nada de cachés compartidas (R: un intermediario no debe guardar lo de una cuenta para otra).
     res.setHeader('Cache-Control', 'private, max-age=0');
-    const segs = segmentosDeRuta(req.path || '');
+    // La ruta se toma con la MISMA función que usa el estático (parseurl: corta en «?» y en «#»), para que lo que se
+    // decide sea lo que se sirve (encargo 26, AA-1).
+    const segs = segmentosDeRuta(rutaComoElEstatico(req.url));
     if (!segs) return res.status(400).json({ ok: false, motivo: 'ruta no válida' });
     try {
       // Lo que se decide es lo que se sirve: un enlace simbólico (o, en Windows, otra grafía) no lleva a otro sitio.
@@ -346,7 +349,9 @@ export function crearPuertaRecursosFirmado({ estatico, conectarDB, puedeNsfw = a
     const firma = validarPrefijoRecursos(m[1]);
     if (!firma) return res.status(401).json({ ok: false, motivo: 'enlace caducado o no válido' });
     const resto = m[2] || '/';
-    const segs = segmentosDeRuta(resto.split('?')[0]);
+    // Como la otra puerta: parseurl, no `split('?')` — «priv.pdf#» llegaba al estático como «priv.pdf» sin pasar por
+    // el filtro del invitado (encargo 26, AA-1).
+    const segs = segmentosDeRuta(rutaComoElEstatico(resto));
     if (!segs) return res.status(400).json({ ok: false, motivo: 'ruta no válida' });
     const prefijo = firma.prefijo.replace(/^\/recursos\/?/, '').split('/').filter(Boolean);
     if (segs.length <= prefijo.length || prefijo.some((p, i) => !mismoNombre(segs[i], p)))
@@ -380,6 +385,11 @@ async function ocultoPorNsfwSuelto(db, d) {
   if (d.obra && (await db.collection('obras').findOne({ _id: d.obra }, { projection: { nsfw: 1 } }))?.nsfw) return true;
   if (d.coleccion && (await db.collection('colecciones').findOne({ _id: d.coleccion }, { projection: { nsfw: 1 } }))?.nsfw) return true;
   return false;
+}
+
+/** La ruta de `url` tal como la entiende express.static (parseurl); '' si no se puede leer. */
+export function rutaComoElEstatico(url) {
+  try { return parseurl({ url: String(url || '/') })?.pathname || ''; } catch { return ''; }
 }
 
 /** Dirección firmada de un fichero bajo la carpeta de un documento: «/recursos-firmado/<t>/<ruta codificada>». */

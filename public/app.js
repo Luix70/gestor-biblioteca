@@ -3522,6 +3522,7 @@ async function verDoc(id, ctx) {
   $('#p-detalle').innerHTML = '<div class="card"><div class="muted">Cargando ficha…</div></div>';
   try {
     const r = await api('/documentos/' + encodeURIComponent(id));
+    recordarTestigoDescarga(id, r);
     pintarDoc(r, ctx);
   } catch (e) {
     $('#p-detalle').innerHTML =
@@ -4100,7 +4101,7 @@ function pintarDoc(r, ctx) {
     // La descarga va por la API (?que=archivo: fichero crudo, tamaño exacto) en vez de por /recursos directo,
     // para que quede REGISTRADA. Lleva &token= porque un <a download> no manda el Bearer.
     descargaUrl: r.archivo_url
-      ? '/api/descargar/' + encodeURIComponent(d._id) + '?que=archivo' + (TOKEN ? '&token=' + encodeURIComponent(TOKEN) : '')
+      ? '/api/descargar/' + encodeURIComponent(d._id) + '?que=archivo' + testigoDescarga(d._id)
       : '',
     descargaNombre: r.nombre_archivo || '',
     descargaBytes: d.tamanos ? d.tamanos.principal : null,
@@ -7768,8 +7769,8 @@ function reproductorAudioHtml(audios, id, tamanos) {
   const tz = tamanos || {};
   const sufZip = (b) => (b ? ` · ~${fmtBytes(b)}` : '');
   const descargas = id
-    ? `<a class="btn" href="/api/descargar/${esc(id)}?que=audio${esc(testigoDescarga())}" download title="Descargar todas las pistas en un ZIP" style="padding:4px 10px;font-size:12px">⬇ Playlist${sufZip(tz.audio)}</a>
-       <a class="btn" href="/api/descargar/${esc(id)}?que=todo${esc(testigoDescarga())}" download title="Descargar TODO el contenido (audio + imágenes + extras) en un ZIP" style="padding:4px 10px;font-size:12px">⬇ Todo (ZIP)${sufZip(tz.total)}</a>`
+    ? `<a class="btn" href="/api/descargar/${esc(id)}?que=audio${esc(testigoDescarga(id))}" download title="Descargar todas las pistas en un ZIP" style="padding:4px 10px;font-size:12px">⬇ Playlist${sufZip(tz.audio)}</a>
+       <a class="btn" href="/api/descargar/${esc(id)}?que=todo${esc(testigoDescarga(id))}" download title="Descargar TODO el contenido (audio + imágenes + extras) en un ZIP" style="padding:4px 10px;font-size:12px">⬇ Todo (ZIP)${sufZip(tz.total)}</a>`
     : '';
   // «Reordenar» (admin): ordenar por pista/título/duración y/o mover a mano; se persiste.
   const reord = (id && ROL === 'admin')
@@ -8065,14 +8066,26 @@ let _expR = null; // { id, sub }
 // (para dejar —o no— bajar lo «solo admin»).
 // La sesión en un enlace de descarga (`&token=`): un <a download> no manda cabeceras, y `/descargar` la necesita para
 // los adjuntos «solo admin» y, desde el 29-dic, para el material para adultos.
-function testigoDescarga() {
+// Desde el encargo 26 de BiblioLud la ficha trae su testigo de descarga FIRMADO (`descarga_testigo`, 30 min, solo
+// ese documento, muere al cerrar sesión): los enlaces de la ficha abierta lo usan en vez de poner la SESIÓN (2 días,
+// vale para toda la API) en la dirección, que queda en el historial y en los registros del proxy. Si la ficha lleva
+// abierta casi media hora (o es otro documento), se vuelve a la sesión para que el enlace no falle.
+let _testigoFicha = null; // { id, token, caduca(ms) }
+function recordarTestigoDescarga(id, r) {
+  _testigoFicha = r && r.descarga_testigo
+    ? { id: String(id), token: r.descarga_testigo, caduca: Date.parse(r.descarga_caduca) || 0 }
+    : null;
+}
+function testigoDescarga(id) {
+  const t = _testigoFicha;
+  if (t && id && String(id) === t.id && t.caduca - Date.now() > 2 * 60000) return '&s=' + encodeURIComponent(t.token);
   return TOKEN ? '&token=' + encodeURIComponent(TOKEN) : '';
 }
 
 function materialSeccionHTML(d) {
   const id = d._id;
   const admin = ROL === 'admin';
-  const tk = TOKEN ? '&token=' + encodeURIComponent(TOKEN) : '';
+  const tk = testigoDescarga(id);
   const dl = (params) => `/api/descargar/${encodeURIComponent(id)}?${params}${tk}`;
   // Tamaños esperados que calcula el servidor (recorriendo la carpeta): total del ZIP, fichero principal y por
   // adjunto (una carpeta adjunta no trae `bytes` en el inventario, así que su tamaño sale de aquí).
@@ -8717,7 +8730,7 @@ function previewArchivoBase(r) {
   // SOFTWARE (paquete verbatim en bloque): no hay un fichero único → EXPLORADOR de ficheros de SOLO LECTURA.
   const esSoftware = r.tipo_recurso === 'software' || (r.doc && r.doc.tipo_recurso === 'software') || r.naturaleza === 'software';
   if (esSoftware && id) {
-    const zip = `<a class="btn" href="/api/descargar/${esc(id)}?que=todo${esc(testigoDescarga())}" download title="Descargar todo el paquete en un ZIP">⬇ Paquete (ZIP)${sufZip(tz.total)}</a>`;
+    const zip = `<a class="btn" href="/api/descargar/${esc(id)}?que=todo${esc(testigoDescarga(id))}" download title="Descargar todo el paquete en un ZIP">⬇ Paquete (ZIP)${sufZip(tz.total)}</a>`;
     return (
       audio +
       `<div class="fileprev"><h3 style="margin:16px 0 8px;color:var(--mut);font-size:13px">💿 Paquete de software</h3>
@@ -8734,10 +8747,10 @@ function previewArchivoBase(r) {
   // Solo "Descargar": PDF y EPUB se LEEN EMBEBIDOS aquí (visores propios). Ya no se ofrece "Abrir en
   // pestaña" (en PC, según la config del navegador, descargaba el PDF en vez de previsualizarlo).
   // «Carpeta (ZIP)» descarga TODA la carpeta ruta_base (el fichero + portadas + extras) en streaming.
-  const zip = id ? `<a class="btn" href="/api/descargar/${esc(id)}?que=todo${esc(testigoDescarga())}" download title="Descargar toda la carpeta en un ZIP">⬇ Carpeta (ZIP)${sufZip(tz.total)}</a>` : '';
+  const zip = id ? `<a class="btn" href="/api/descargar/${esc(id)}?que=todo${esc(testigoDescarga(id))}" download title="Descargar toda la carpeta en un ZIP">⬇ Carpeta (ZIP)${sufZip(tz.total)}</a>` : '';
   // La descarga va por la API (?que=archivo: fichero crudo, registrado); `url` (/recursos) se reserva para los
   // visores embebidos. &token= porque el <a download> no manda el Bearer.
-  const urlDescarga = id ? '/api/descargar/' + encodeURIComponent(id) + '?que=archivo' + (TOKEN ? '&token=' + encodeURIComponent(TOKEN) : '') : url;
+  const urlDescarga = id ? '/api/descargar/' + encodeURIComponent(id) + '?que=archivo' + testigoDescarga(id) : url;
   const acc = `<div class="row" style="margin-top:12px;gap:8px"><a class="btn pri" href="${esc(urlDescarga)}" download="${esc(nombre)}">⬇ Descargar${sufEx(tz.principal)}</a>${zip}</div>`;
   // VÍDEO: reproductor nativo <video> para los formatos que el navegador SÍ decodifica (mp4/webm/ogv/m4v/
   // mov-H.264). Para .avi/.mkv/.wmv/.flv/.mpg (sin códec en el navegador) → aviso + descarga (o el ZIP).

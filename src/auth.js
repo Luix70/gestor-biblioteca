@@ -28,6 +28,11 @@ const TTL_MS = Number(process.env.PANEL_SESION_MS || 2 * 24 * 3600 * 1000); // 2
 // contraseñas) → los tokens siguen válidos tras un deploy. Cambiar una contraseña invalida los tokens.
 const SECRET = process.env.PANEL_TOKEN_SECRET
     || crypto.createHash('sha256').update('gestor-panel|' + ADMIN_USER + '|' + ADMIN_PASS + '|' + GUEST_PASS).digest('hex');
+// Sin PANEL_TOKEN_SECRET la clave sale de las contraseñas, sin sal (encargo 26, AA-4): quien tenga un QR o un enlace
+// puede probar contraseñas contra su firma fuera de línea y, si acierta, fabricar una sesión de administrador. Se
+// avisa al arrancar; fijarla a un valor aleatorio largo es decisión del propietario (anula QR, enlaces y sesiones).
+if (!process.env.PANEL_TOKEN_SECRET)
+    console.warn('⚠️ PANEL_TOKEN_SECRET no está definida: la clave de firma se deriva de las contraseñas (ver .env.example).');
 
 /*
  * SESIONES CERRADAS (encargo 19 de BiblioLud, menor): el logout anota la HUELLA del testigo (no el testigo) con su
@@ -38,20 +43,53 @@ const SECRET = process.env.PANEL_TOKEN_SECRET
 const RUTA_REVOCADOS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'logs', 'sesiones-revocadas.json');
 const huellaSesion = (token) => crypto.createHash('sha256').update(String(token)).digest('base64url').slice(0, 16);
 const revocadas = new Map();   // huella → caducidad (ms)
-try {
-    const guardadas = JSON.parse(fs.readFileSync(RUTA_REVOCADOS, 'utf8'));
-    for (const [h, exp] of Object.entries(guardadas || {})) if (Number(exp) > Date.now()) revocadas.set(h, Number(exp));
-} catch { /* sin fichero (primera vez) o ilegible: se empieza vacío */ }
-
+// CORTE: si la lista no se pudo leer, las sesiones emitidas antes de ese momento dejan de valer (encargo 26, menor).
+// Antes un fichero truncado se ignoraba sin avisar y las sesiones cerradas volvían a valer: ahora falla CERRADO
+// (todos vuelven a entrar una vez), se avisa y el fichero dañado se conserva al lado. Se guarda en la propia lista
+// (clave «_corte») para que un reinicio no lo olvide, y se olvida solo cuando ya han caducado todas las de antes.
+const CLAVE_CORTE = '_corte';
+let corteSesiones = 0;
 function guardarRevocadas() {
     const ahora = Date.now();
     for (const [h, exp] of revocadas) if (exp <= ahora) revocadas.delete(h);   // las caducadas ya no hace falta recordarlas
+    if (corteSesiones && corteSesiones + TTL_MS < ahora) corteSesiones = 0;     // ya caducaron todas las de antes
+    const datos = Object.fromEntries(revocadas);
+    if (corteSesiones) datos[CLAVE_CORTE] = corteSesiones;
     try {
         fs.mkdirSync(path.dirname(RUTA_REVOCADOS), { recursive: true });
-        fs.writeFileSync(RUTA_REVOCADOS, JSON.stringify(Object.fromEntries(revocadas)));
+        // Escritura ATÓMICA: un temporal y rename (un corte de luz a medias no deja la lista truncada).
+        const tmp = RUTA_REVOCADOS + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify(datos));
+        fs.renameSync(tmp, RUTA_REVOCADOS);
     } catch (e) { console.warn('⚠️ No se pudo guardar la lista de sesiones cerradas:', e.message); }
 }
+(function cargarRevocadas() {
+    let texto;
+    try { texto = fs.readFileSync(RUTA_REVOCADOS, 'utf8'); } catch (e) {
+        if (e.code === 'ENOENT') return;   // primera vez: nada que recordar
+        console.warn('⚠️ No se pudo leer la lista de sesiones cerradas:', e.message, '— se cierran las sesiones abiertas.');
+        corteSesiones = Date.now();
+        return;
+    }
+    try {
+        const guardadas = JSON.parse(texto);
+        if (!guardadas || typeof guardadas !== 'object' || Array.isArray(guardadas)) throw new Error('no es una lista');
+        for (const [h, exp] of Object.entries(guardadas)) {
+            if (h === CLAVE_CORTE) { if (Number(exp) + TTL_MS > Date.now()) corteSesiones = Number(exp); continue; }
+            if (Number(exp) > Date.now()) revocadas.set(h, Number(exp));
+        }
+    } catch (e) {
+        const danado = RUTA_REVOCADOS + '.danado-' + new Date().toISOString().replace(/[:.]/g, '-');
+        try { fs.renameSync(RUTA_REVOCADOS, danado); } catch { /* se queda donde está */ }
+        console.warn(`⚠️ La lista de sesiones cerradas está dañada (${e.message}); se conserva en ${path.basename(danado)}`
+            + ' y se cierran todas las sesiones abiertas (hay que volver a entrar).');
+        corteSesiones = Date.now();
+        guardarRevocadas();
+    }
+})();
 const huellaRevocada = (h) => !!h && revocadas.has(h);
+// ¿Emitido antes del corte? (`emitida` en ms; sin dato, no se puede saber: se trata como anterior)
+const anteriorAlCorte = (emitida) => !!corteSesiones && !(Number(emitida) >= corteSesiones);
 
 // Los ÚNICOS roles de una sesión. Un testigo sin uno de ellos no es una sesión (T-1).
 const ROLES = new Set(['admin', 'guest']);
@@ -163,6 +201,7 @@ function datosSesion(token) {
     if (data.s !== undefined && data.s !== 1) return null;
     if (!ROLES.has(data.r)) return null;
     const emitida = Number.isFinite(data.i) ? data.i : data.exp - TTL_MS;
+    if (anteriorAlCorte(emitida)) return null;   // la lista de sesiones cerradas se perdió: se vuelve a entrar
     if (!cuentaVigente(data.u, data.r, emitida)) return null;   // cuenta borrada/desactivada/cambiada (V-8)
     return { usuario: data.u, rol: data.r, exp: data.exp };
 }
@@ -219,6 +258,7 @@ export function validarTestigoRecursos(valor) {
     const d = leerFirmado(SECRET_RECURSOS, valor);
     if (!d || d.rs !== 1 || !d.u || !Number.isFinite(d.exp) || Date.now() > d.exp) return null;
     if (huellaRevocada(d.h)) return null;
+    if (anteriorAlCorte(d.exp - TTL_MS)) return null;
     const rol = d.r === 'admin' ? 'admin' : 'guest';
     if (!cuentaVigente(d.u, rol, d.exp - TTL_MS)) return null;   // la cookie muere con la cuenta (V-8)
     return { usuario: d.u, rol };
@@ -243,6 +283,7 @@ export function validarPrefijoRecursos(token) {
     const d = leerFirmado(SECRET_RECURSOS, token);
     if (!d || d.rp !== 1 || !d.p || !Number.isFinite(d.exp) || Date.now() > d.exp) return null;
     if (huellaRevocada(d.h)) return null;   // la sesión que lo pidió se cerró
+    if (anteriorAlCorte(d.i)) return null;
     const rol = d.r === 'admin' ? 'admin' : 'guest';
     // Y muere con la cuenta (V-8): cualquier cambio de la cuenta posterior a su emisión (`i`) lo anula.
     if (d.u && !cuentaVigente(d.u, rol, Number.isFinite(d.i) ? d.i : 0)) return null;
@@ -277,6 +318,13 @@ function datosDeCompartir(data, { esDescarga }) {
     if (!data || data.c !== 1 || !data.d) return null;   // no es un token de compartir
     if (Number.isFinite(data.exp) && Date.now() > data.exp) return null;   // enlace CADUCADO
     if (esDescarga && !Number.isFinite(data.exp)) return null;   // una descarga firmada siempre caduca
+    if (esDescarga) {
+        // Muere con la sesión que la pidió (encargo 26, menor: antes sobrevivía 30 min al cierre de sesión) y con su
+        // cuenta, como el testigo de un libro HTML.
+        if (huellaRevocada(data.h)) return null;
+        if (corteSesiones && anteriorAlCorte(data.i)) return null;
+        if (data.u && !cuentaVigente(data.u, data.r === 'admin' ? 'admin' : 'guest', Number.isFinite(data.i) ? data.i : 0)) return null;
+    }
     return {
         docId: data.d, descarga: !!data.dl, adjuntos: !!data.adj,
         tipo: ['coleccion', 'obra', 'seleccion'].includes(data.t) ? data.t : 'doc',
@@ -308,10 +356,12 @@ export function validarCompartir(token, { descarga = false } = {}) {
  * enlace de compartir de un solo documento, con descarga, adjuntos y caducidad; `admin` si quien lo pide es
  * administrador. DESCARGA_FIRMADA_MIN (config.js) fija cuánto vale; solo se comprueba al EMPEZAR la descarga.
  */
-export function firmarDescarga(id, { admin = false, usuario = null, rol = null } = {}) {
+export function firmarDescarga(id, { admin = false, usuario = null, rol = null, sesion = null } = {}) {
     const minutos = Number(process.env.DESCARGA_FIRMADA_MIN) || 30;
     const exp = Date.now() + minutos * 60000;
-    const datos = { c: 1, d: String(id), dl: true, t: 'doc', adj: true, exp };
+    const datos = { c: 1, d: String(id), dl: true, t: 'doc', adj: true, exp, i: Date.now() };
+    // `h`: la huella de la sesión que lo pidió; cerrarla lo anula (encargo 26).
+    if (sesion) datos.h = huellaSesion(sesion);
     // `adm`: la descarga se sirve como al administrador (adjuntos «solo admin» y sidecars) y solo de ESE documento.
     if (admin) datos.adm = 1;
     // `u`/`r`: la cuenta que pidió el testigo, SOLO para el registro de descargas (N-3). No da ningún permiso.
@@ -328,7 +378,11 @@ export async function verificarPasswordAdmin(password) {
 
 function tokenDe(req) {
     const a = req.headers.authorization || '';
-    return a.startsWith('Bearer ') ? a.slice(7) : (req.query.token || '');
+    if (a.startsWith('Bearer ')) return a.slice(7);
+    // `?token=` en la dirección (un <a download>, un <img> del proxy de imágenes): solo para LEER (encargo 26, menor).
+    // Una escritura siempre lleva la cabecera: la dirección queda en el historial y en los registros del proxy.
+    if (req.method !== 'GET' && req.method !== 'HEAD') return '';
+    return typeof req.query?.token === 'string' ? req.query.token : '';
 }
 
 // POST de SOLO LECTURA (no mutan nada): se permiten a invitados pese a la puerta de mutaciones. `/catalogo` es

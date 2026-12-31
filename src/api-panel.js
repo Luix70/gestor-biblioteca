@@ -18,6 +18,7 @@ import { normalizarArxiv } from './utils/arxiv-id.js';
 import { variantesISBN, validarISSN } from './utils/identificadores.js';
 import { verificarPasswordAdmin, firmarCompartir, firmarDescarga, validarCompartir, validar, tokenDe, hayAdminBootstrap, listarUsuarios as listarUsuariosArranque, firmarPrefijoRecursos } from './auth.js';
 import { urlFirmadaRecurso, conTestigoRecurso, recursosConSesion } from './utils/sesion-recursos.js';
+import { vetoDeCarpeta, esAdjuntoDeFicha, argBsdtar } from './utils/descarga-carpeta.js';
 import { registrar, ipDe, registrarVista, registrarDescarga, debeRegistrar, listarActividad, resumenActividad, usuariosDelRegistro, ultimoAccesoPorUsuario } from './utils/registro-actividad.js';
 import { listarUsuariosBD, crearUsuario, editarUsuario, borrarUsuario, contarAdminsActivosBD, buscarUsuario } from './utils/usuarios-db.js';
 import { compararDuplicado, resolverDuplicado } from './utils/duplicados.js';
@@ -2385,12 +2386,15 @@ export function rutasPanel() {
             // no tiene nada que bajar (null).
             const idTxt = String(doc._id);
             const esDigitalFicha = !(doc.formatos || []).includes('papel') || !!doc.nombre_archivo;
-            const firma = esDigitalFicha && doc.ruta_base ? firmarDescarga(idTxt, { admin: req.usuario?.rol === 'admin', usuario: req.usuario?.usuario, rol: req.usuario?.rol }) : null;
+            const firma = esDigitalFicha && doc.ruta_base ? firmarDescarga(idTxt, { admin: req.usuario?.rol === 'admin', usuario: req.usuario?.usuario, rol: req.usuario?.rol, sesion: tokenDe(req) }) : null;
             const firmada = (consulta) => (firma ? `/api/descargar/${idTxt}?${consulta}&s=${encodeURIComponent(firma.token)}` : null);
             const descargas = {
                 descarga_url: doc.nombre_archivo ? firmada('que=archivo') : firmada('que=principal'),
                 descarga_todo_url: firmada('que=todo'),
                 descarga_caduca: firma ? new Date(firma.exp).toISOString() : null,
+                // El testigo solo, para que el panel arme sus otras descargas (pistas, solo el libro) con `&s=` en vez
+                // de poner la sesión en la dirección (encargo 26, menor). Campo añadido.
+                descarga_testigo: firma ? firma.token : null,
             };
             if (firma && Array.isArray(limpio.adjuntos)) {
                 limpio.adjuntos = limpio.adjuntos.map((a) => (a && a.nombre && !/[\\/]/.test(a.nombre)
@@ -4488,12 +4492,53 @@ async function materiasConLibros(db) {
  * o invitado con permiso NSFW) o con el testigo `s` de un enlace compartido que permite descargar y cubre este
  * documento (es él, o es de la obra/colección/selección compartida). El testigo de la sesión viaja en `token`.
  */
+// Lo que /descargar necesita de una ficha (y de las que comparten su carpeta).
+const PROY_DESCARGA = {
+    titulo: 1, ruta_base: 1, audios: 1, textos: 1, imagenes: 1, portada: 1, nombre_archivo: 1,
+    'versiones.nombre_archivo': 1, adjuntos: 1, nsfw: 1, obra: 1, coleccion: 1,
+};
+
+/** Las fichas cuya carpeta es la de `doc` (él incluido). Casi siempre solo él. */
+async function fichasDeCarpeta(db, doc) {
+    const base = String(doc.ruta_base || '').replace(/\/+$/, '');
+    if (!base) return [doc];
+    const otras = await db.collection('biblioteca').find(
+        { ruta_base: { $in: [base, base + '/'] }, _id: { $ne: doc._id } }, { projection: PROY_DESCARGA }).limit(500).toArray();
+    return [doc, ...otras];
+}
+
+/**
+ * El veto de /descargar para la carpeta de `doc` (encargo 26, AA-2): otra ficha de la misma carpeta se ve si quien
+ * descarga es el administrador, si su sesión puede verla (no oculta por NSFW, o con permiso NSFW) o, sin sesión, si
+ * su enlace la cubre. Sus ficheros, versiones, adjuntos, pistas e imágenes no entran si no se ve; lo «solo admin» de
+ * cualquiera, solo para el administrador.
+ */
+async function vetoCarpetaDeDescarga(db, doc, { esAdmin, sess, enlace }) {
+    if (esAdmin) return () => false;
+    const fichas = await fichasDeCarpeta(db, doc);
+    if (fichas.length === 1) return vetoDeCarpeta([{ doc, propia: true }]);
+    const conNsfw = sess ? await usuarioPuedeNsfw(sess.usuario) : false;
+    const lista = [{ doc, propia: true }];
+    for (const f of fichas.slice(1)) {
+        let visible = false;
+        if (sess) visible = conNsfw || !(await docOcultoPorNsfw(db, f));
+        else if (enlace) visible = await enlaceCubreDoc(db, enlace, f);
+        lista.push({ doc: f, propia: false, visible });
+    }
+    return vetoDeCarpeta(lista);
+}
+
 async function puedeDescargarOculto(db, req, doc) {
     const sess = validar(tokenDe(req));
     if (sess?.rol === 'admin') return true;
     if (sess && await usuarioPuedeNsfw(sess.usuario)) return true;
     const enlace = validarCompartir(String(req.query.s || ''), { descarga: true });
-    return !!(enlace && enlace.descarga && await enlaceCubreDoc(db, enlace, doc));
+    if (!enlace || !enlace.descarga || !(await enlaceCubreDoc(db, enlace, doc))) return false;
+    // El testigo de descarga de la FICHA vale lo que la cuenta que lo pidió: si el documento se marcó para adultos
+    // después de abrirla, un invitado sin permiso ya no lo baja (encargo 26, menor; como html_url). Un enlace
+    // compartido sí: compartir lo oculto es decisión de quien lo compartió.
+    if (enlace.es_descarga && !enlace.admin) return !!(enlace.usuario && await usuarioPuedeNsfw(enlace.usuario));
+    return true;
 }
 
 /**
@@ -4643,7 +4688,7 @@ export function rutasPublicas() {
             if (!ObjectId.isValid(req.params.id)) return res.status(400).send('id inválido');
             const db = await conectarDB();
             const doc = await db.collection('biblioteca').findOne(
-                { _id: new ObjectId(req.params.id) }, { projection: { titulo: 1, ruta_base: 1, audios: 1, nombre_archivo: 1, adjuntos: 1, nsfw: 1, obra: 1, coleccion: 1 } });
+                { _id: new ObjectId(req.params.id) }, { projection: PROY_DESCARGA });
             if (!doc || !doc.ruta_base) return res.status(404).send('documento sin carpeta descargable');
             // Material para adultos (29-dic, informe de BiblioLud): la ruta es pública (un <a download> no manda
             // cabeceras), pero lo oculto solo se descarga con una sesión que pueda verlo o con el testigo `s` del
@@ -4682,6 +4727,9 @@ export function rutasPublicas() {
                 ? { usuario: enlaceDescarga.usuario, rol: enlaceDescarga.rol } : null);
             const adjSoloAdmin = new Set((doc.adjuntos || []).filter((a) => a.soloAdmin).map((a) => a.nombre));
             const segmentoSimple = (n) => !!n && !/[\\/]/.test(n) && n !== '..' && n !== '.';
+            // Carpeta compartida por varias fichas (encargo 26, AA-2): lo de primer nivel que es de otra ficha que quien
+            // descarga no puede ver (oculta, o no cubierta por su enlace), y lo «solo admin» de cualquiera, no entra.
+            const vetado = await vetoCarpetaDeDescarga(db, doc, { esAdmin, sess, enlace: enlaceDescarga });
 
             // FICHERO PRINCIPAL en crudo (sin ZIP): la descarga «⬇ Descargar» de la ficha. Se sirve el archivo
             // tal cual (tamaño exacto) y se registra la descarga. Va aquí para no pasar por bsdtar.
@@ -4698,7 +4746,10 @@ export function rutasPublicas() {
             if (que === 'audio') {
                 const base = String(doc.ruta_base).replace(/\/$/, '');
                 objetivos = (doc.audios || []).map((a) => String(a.ruta || ''))
-                    .filter((u) => u.startsWith(base + '/')).map((u) => u.slice(base.length + 1));
+                    .filter((u) => u.startsWith(base + '/')).map((u) => u.slice(base.length + 1))
+                    .map((rel) => { try { return decodeURIComponent(rel); } catch { return rel; } })
+                    // Las pistas de una carpeta marcada «solo admin» tampoco salen por aquí (AA-3), como en /recursos.
+                    .filter((rel) => !vetado(rel.split('/')[0]));
                 if (!objetivos.length) return res.status(404).send('el documento no tiene pistas de audio');
                 etq = ' (audio)';
             } else if (que === 'principal') {
@@ -4709,14 +4760,19 @@ export function rutasPublicas() {
                 // UN adjunto concreto (carpeta o fichero de primer nivel). Un invitado no puede bajar los «solo admin».
                 if (!segmentoSimple(adjuntoQ)) return res.status(400).send('adjunto no válido');
                 if (!esAdmin && adjSoloAdmin.has(adjuntoQ)) return res.status(403).send('adjunto solo para administradores');
+                // Quien no es administrador solo baja un adjunto INVENTARIADO de esta ficha (AA-2): no el fichero de
+                // otra ficha que comparta la carpeta, ni una carpeta suelta cualquiera.
+                if (!esAdmin && (!esAdjuntoDeFicha(doc, adjuntoQ) || vetado(adjuntoQ))) return res.status(404).send('adjunto no encontrado');
                 if (!(await stat(path.join(baseDir, adjuntoQ)).then(() => true, () => false))) return res.status(404).send('adjunto no encontrado');
                 objetivos = [adjuntoQ];
                 etq = ` (${adjuntoQ})`;
             } else {
                 // TODA la carpeta: entradas de primer nivel (sin «./» que mete bsdtar con «.»). Un INVITADO no se
                 // lleva los adjuntos marcados «solo admin».
-                objetivos = (await readdir(baseDir).catch(() => [])).filter((n) => esAdmin || !adjSoloAdmin.has(n));
-                if (!objetivos.length) objetivos = ['.'];
+                objetivos = (await readdir(baseDir).catch(() => []))
+                    .filter((n) => esAdmin || !adjSoloAdmin.has(n))
+                    .filter((n) => !vetado(n));
+                if (!objetivos.length) return res.status(404).send('no hay nada descargable');
             }
             // FUGA DE DATOS PERSONALES: `registro.json` es una COPIA del documento y solo se le quitan unos
             // pocos campos internos — conserva `leido` (progreso de lectura), `like`, `nsfw`, la UBICACIÓN
@@ -4733,7 +4789,7 @@ export function rutasPublicas() {
             res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(nombreZip)}`);
             // ZIP en streaming de TODA la carpeta (o solo las pistas). Se incluye todo verbatim (los
             // marcadores .ruta_fija/.portadas son inocuos; .portadas incluso trae la carátula extraída).
-            const args = ['-c', '--format', 'zip', '-f', '-', '-C', baseDir, ...objetivos];
+            const args = ['-c', '--format', 'zip', '-f', '-', '-C', baseDir, ...objetivos.map(argBsdtar)];
             const tar = spawn('bsdtar', args);
             tar.stdout.pipe(res);
             tar.stderr.on('data', (d) => console.warn('[descargar] bsdtar:', String(d).trim()));
@@ -4773,18 +4829,30 @@ export function rutasPublicas() {
             if (!ids.length) return res.status(404).send('no hay documentos');
 
             const docs = await db.collection('biblioteca')
-                .find({ _id: { $in: ids } }, { projection: { ruta_base: 1, nombre_archivo: 1, formatos: 1, adjuntos: 1 } }).toArray();
+                .find({ _id: { $in: ids } }, { projection: { ...PROY_DESCARGA, formatos: 1 } }).toArray();
             const raizCdu = path.resolve(DIR_CDU);
             const objetivos = [];   // rutas relativas al árbol CDU
+            // Los sidecars de cualquier nivel (los nombres son literales: sin caracteres de patrón).
             const excluir = ['--exclude', 'registro.json', '--exclude', 'registro.marc.xml'];
+            const delGrupo = new Set(docs.map((d) => String(d._id)));
+            const carpetasVistas = new Set();
             for (const d of docs) {
                 if (!d.ruta_base || (d.formatos || []).includes('papel')) continue;   // el papel no se descarga
                 const carpeta = path.resolve(carpetaDeDoc(d));
                 if (!carpeta.startsWith(raizCdu)) continue;                            // nunca fuera del árbol
                 const relCarpeta = path.relative(raizCdu, carpeta).split(path.sep).join('/');
                 if (info.adjuntos) {
-                    objetivos.push(relCarpeta);
-                    for (const a of (d.adjuntos || [])) if (a.soloAdmin) excluir.push('--exclude', `${relCarpeta}/${a.nombre}`);
+                    // Con el material: las entradas de primer nivel UNA A UNA (W-4/AA, antes la carpeta entera y los
+                    // «solo admin» por --exclude, que bsdtar lee como PATRÓN: «Notas [privadas].pdf» salía). Fuera los
+                    // sidecars, lo «solo admin» de cualquier ficha y lo de las fichas de la carpeta que no son del grupo
+                    // (AA-2). Dos miembros en la misma carpeta: una sola vez.
+                    if (carpetasVistas.has(relCarpeta)) continue;
+                    carpetasVistas.add(relCarpeta);
+                    const deLaCarpeta = await fichasDeCarpeta(db, d);
+                    const vetado = vetoDeCarpeta(deLaCarpeta.map((f) => ({ doc: f, propia: delGrupo.has(String(f._id)), visible: false })));
+                    const entradas = (await readdir(carpeta).catch(() => []))
+                        .filter((n) => n !== 'registro.json' && n !== 'registro.marc.xml' && !vetado(n));
+                    for (const n of entradas) objetivos.push(`${relCarpeta}/${n}`);
                 } else if (d.nombre_archivo) {
                     objetivos.push(`${relCarpeta}/${d.nombre_archivo}`);
                 }
@@ -4798,7 +4866,7 @@ export function rutasPublicas() {
             const nombreZip = String(nombreGrupo || 'documentos').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 100) + '.zip';
             res.setHeader('Content-Type', 'application/zip');
             res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(nombreZip)}`);
-            const hijo = spawn('bsdtar', ['-c', '--format', 'zip', ...excluir, '-f', '-', '-C', raizCdu, ...objetivos], { stdio: ['ignore', 'pipe', 'pipe'] });
+            const hijo = spawn('bsdtar', ['-c', '--format', 'zip', ...excluir, '-f', '-', '-C', raizCdu, ...objetivos.map(argBsdtar)], { stdio: ['ignore', 'pipe', 'pipe'] });
             hijo.stdout.pipe(res);
             hijo.stderr.on('data', (b) => console.warn(`[zip compartido] ${String(b).trim()}`));
             hijo.on('error', () => { if (!res.headersSent) res.status(500).send('no se pudo generar el ZIP'); });

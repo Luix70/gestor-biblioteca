@@ -7224,3 +7224,47 @@ Qué cambia para un cliente: 400 en valores de script con «-»; 403 sin contras
   `valores`, `ultimo_ensayo`, `rehome_saltados`, `seleccion`, `metadatos`, `copias_rotadas`, `incompleto`,
   `sesiones_cortadas`, `pertenencias_movidas` y los recuentos nuevos de la reparación. Las muestras de la reparación
   (`hashDuplicadosNoRetirados`…) van en `muestras`/`detalles` como las demás.
+
+RESPUESTA AL ENCARGO 26 · 2026-12-31
+Segunda revisión de /recursos con sesión. Todo comprobado primero en el código; cada arreglo con su prueba (Express real,
+peticiones por socket con el «#» crudo, bsdtar 3.x de verdad, BD en memoria: 28 comprobaciones; más las del fichero de
+revocaciones dañado y TRUST_PROXY). Solo en el código: SIN DESPLEGAR.
+AA-1 · CORREGIDO. Las dos puertas toman la ruta con parseurl, la misma función que el estático (corta en «?» y en
+  «#»): «priv.pdf#» y «registro.json#» con testigo de invitado → 403 como sin «#». parseurl pasa a dependencia directa.
+AA-2 · CORREGIDO. /descargar mira las fichas con la misma ruta_base: lo de PRIMER nivel que es de otra (su fichero,
+  versiones, adjuntos, pistas, textos, imágenes) no entra si quien descarga no la ve (invitado: oculta por NSFW sin
+  permiso; sin sesión: no cubierta por el enlace); lo «solo admin» de cualquiera, solo para el administrador. `adjunto=`
+  exige, a quien no es administrador, un nombre de `doc.adjuntos` (otro → 404). El ZIP de un grupo con material igual:
+  las fichas de la carpeta que no son del grupo no entran, y dos miembros de una carpeta van una vez. El administrador
+  sigue bajando la carpeta entera.
+AA-3 · CORREGIDO. `que=audio`: a quien no es administrador no le salen las pistas cuya primera carpeta es «solo admin»
+  (si no queda ninguna → 404, como sin pistas).
+AA-4 · CONFIRMADO, PENDIENTE DEL PROPIETARIO. El NAS NO define PANEL_TOKEN_SECRET (ni el .env ni docker-compose), así
+  que la clave sale de las contraseñas. Propuesta: fijarla en el .env del NAS a un valor aleatorio largo (p. ej.
+  `openssl rand -hex 32`); anula todos los QR y enlaces repartidos y obliga a volver a entrar. Mientras, el servidor
+  avisa al arrancar y .env.example la documenta.
+Menor · revocaciones · CORREGIDO. Se escriben en un temporal + rename. Si el fichero no se puede leer, falla CERRADO:
+  se avisa en el registro, se conserva al lado («.danado-<fecha>») y las sesiones emitidas antes dejan de valer (hay
+  que volver a entrar una vez); el corte se guarda en la propia lista y sobrevive a un reinicio.
+Menor · descargas firmadas · CORREGIDO. Llevan la huella de la sesión que las pidió: cerrarla (o cambiar la cuenta) las
+  anula. La de un INVITADO tampoco baja un documento marcado para adultos después de abrir la ficha, salvo con permiso
+  NSFW; la de admin sí. (Un enlace compartido sigue dando lo que compartió.)
+Menor · TRUST_PROXY · CORREGIDO. Un valor que Express no entiende ya no impide arrancar: se avisa y se usa el de por
+  defecto; «false»/«0» = no fiarse de ninguno, un número = saltos. Las IP concretas no las sé desde aquí: el propietario
+  puede ponerlas (.env.example trae un ejemplo).
+Menor · --exclude del ZIP de grupo · CORREGIDO (= W-4 del encargo 22). Ya no se excluye por patrón: se enumeran las
+  entradas de primer nivel, como /descargar. «Notas [privadas].pdf» solo admin queda fuera y «Notas p.pdf» dentro. Un
+  nombre que empieza por «@» o «-» va como «./nombre» (bsdtar leería «@x» como un archivo que añadir).
+Menor · ?token= · CORREGIDO EN PARTE. `?token=` solo vale para LEER (GET/HEAD): una escritura exige la cabecera. Los
+  enlaces de descarga de la ficha del panel usan su testigo firmado (`descarga_testigo`, nuevo en la ficha) y vuelven a
+  la sesión solo si la ficha lleva abierta casi media hora. Siguen con ?token= (lecturas de administrador) el proxy de
+  imágenes, el explorador de la Papelera y el PDF reparado de saneamiento; dejar de aceptarlo del todo necesita cambiar
+  esas tres pantallas.
+Para saber · rutas sin sesión: ninguna se cambia sin vuestra indicación. /api/ocupado puede llevar el título de lo que
+  se ingiere; /api/exlibris lleva lo que el propietario puso en el ex libris. Decidlo si no deben verse.
+Para saber · enlace simbólico: confirmado, 404 también al administrador. No conozco ninguno legítimo en el árbol.
+Para saber · sesiones sin `s:1`: las de antes caducan a los 2 días del despliegue; entonces se puede exigir.
+Qué cambia para un cliente: 403 en /recursos-firmado con «#»; las descargas de una carpeta compartida ya no traen lo de
+  las otras fichas; `adjunto=` no inventariado → 404 a quien no es admin; `que=todo` de una carpeta vacía → 404 (antes un
+  ZIP vacío o roto); una escritura con ?token= → 401; descargas firmadas anuladas al cerrar sesión; campo añadido
+  `descarga_testigo` en la ficha.

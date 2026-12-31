@@ -156,6 +156,14 @@ instructions.txt «ENCARGOS I/J/K» y «AUTORES CON EL ROL PEGADO».
   con el alternativo sucio) → `--ejecutar`
 - [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt «ENCARGOS I/J/K»)
 
+### 0.48704 Encargo 26 de BiblioLud: segunda revisión de la cookie (31-dic) — desplegar
+Un «#» saltaba el filtro de /recursos-firmado (AA-1); las descargas daban la carpeta compartida entera, con lo de la
+otra ficha y sus «solo admin» (AA-2), y las pistas de una carpeta «solo admin» (AA-3). Corregido, con los menores.
+- [ ] Desplegar (lleva `parseurl` como dependencia directa: el `npm install` del Dockerfile lo pone; ya venía con express)
+- [ ] DECIDIR (AA-4): fijar PANEL_TOKEN_SECRET a un valor aleatorio largo en el .env del NAS (hoy NO está: la clave
+  sale de las contraseñas). Anula TODOS los QR/enlaces repartidos y cierra las sesiones
+- [ ] Opcional: TRUST_PROXY con las IP concretas del proxy de DSM y del PC de BiblioLud (hoy «uniquelocal»)
+
 ### 0.48703 Encargo 21 de BiblioLud: Integridad, scripts, cuentas (31-dic) — desplegar
 La reparación de Integridad podía mandar a la Papelera el único ejemplar de un libro (V-2, V-22, V-6), decidir la
 Cuarentena por tamaño (V-3) y borrar sin Papelera carpetas con ficheros «#…»/«@…» (V-23). Corregido, con lo demás.
