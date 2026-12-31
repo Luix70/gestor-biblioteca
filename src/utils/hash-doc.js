@@ -83,6 +83,9 @@ export async function regenerarHashDoc(db, doc, { aplicar = true } = {}) {
     if (!ruta) return { ok: false, motivo: 'sin fichero original (papel, audiolibro de pistas o no está en su carpeta)' };
     let st;
     try { st = await fs.stat(ruta); } catch { return { ok: false, motivo: 'el fichero no se puede leer' }; }
+    // Un fichero VACÍO no recibe huella (encargo 27, AB-6): la de 0 bytes es la misma para cualquier libro truncado, y
+    // Integridad los tomaría por copias idénticas. La que tuviera se queda (era la del fichero sano).
+    if (!st.size) return { ok: false, vacio: true, motivo: 'el fichero está vacío (0 bytes): no se le calcula huella' };
     const hash = await calcularHashArchivo(ruta);
     const antes = doc.hash_contenido || null;
     const cambiado = !!antes && antes !== hash;

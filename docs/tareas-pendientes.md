@@ -156,6 +156,14 @@ instructions.txt «ENCARGOS I/J/K» y «AUTORES CON EL ROL PEGADO».
   con el alternativo sucio) → `--ejecutar`
 - [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt «ENCARGOS I/J/K»)
 
+### 0.48708 Encargo 27 de BiblioLud: Integridad, lecturas de admin y descargas anidadas (31-dic) — desplegar
+La reparación de Integridad se llevaba la carpeta entera de la ficha repetida (AB-1) y decidía con una foto vieja
+(AB-2); un invitado leía rutas de admin con mayúsculas o barra final (AB-3, ABIERTO EN PRODUCCIÓN hasta desplegar);
+las descargas y /recursos-firmado entraban en carpetas de fichas anidadas (AB-4, AB-5). Corregido, con AB-6/7/8 y menores.
+- [ ] Desplegar (urgente por AB-3)
+- [ ] Tarea de DSM de Integridad: SIN `--reparar` (el CLI ya lo rechaza sin `--app-parada`)
+- [ ] Tras desplegar, un diagnóstico de Integridad desde el panel y revisar «Duplicados por hash no retirados» antes de Reparar
+
 ### 0.48707 Encargo 25 de BiblioLud: referencias colgantes (31-dic) — desplegar y ensayar
 Lo que apunta a obras, colecciones, autores, editoriales o documentos que ya no existen (restos de antes del encargo 16).
 Ensayo del PC: 599 casos (447 obras con la serie rota, 129 fichas archivadas con el principal fundido después, 9 en

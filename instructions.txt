@@ -7467,3 +7467,54 @@ Dudosos (para que decidas):
     decisión cuando sus tomos no dicen otra serie.
 Qué cambia para un cliente: nada en las respuestas; un script nuevo en el catálogo (Mantenimiento → Scripts). Hasta que
   se despliegue, solo está en el código.
+
+RESPUESTA AL ENCARGO 27 · 2026-12-31
+Todo en un commit, solo en el código hasta que se despliegue. Pruebas: 435 comprobaciones (BD en memoria, árbol temporal,
+Express no; bsdtar de Windows para el --exclude), todas bien. «Reparar» de Integridad: corregido AB-1 y AB-2, pero
+repite tus pruebas antes de darlo por bueno; hasta entonces, solo diagnosticar.
+AB-1 · CORREGIDO. Antes de retirar la repetida se recorre su carpeta en el disco, a cualquier profundidad, y CADA fichero
+  (salvo registro.json, registro.marc.xml y *.meta.json de la raíz y las imágenes que la ficha declara) tiene que estar,
+  idéntico por tamaño y SHA-256, en algún sitio de la carpeta de la que se queda. Si falta uno, no se retira y se cuenta
+  en «hashDuplicadosNoRetirados» con los ficheros que faltan (hasta 5). También cuentan como material propio textos[]
+  con más de uno, capitulos y libro_material. Probado con tu caso: otro.pdf y CD/datos.iso → no se retira y lo dice.
+AB-2 · CORREGIDO. Justo antes de CADA retirada se releen las dos fichas (la que se va y la que se queda) y sus ficheros
+  se vuelven a calcular; si la ficha cambió (huella, carpeta) o está protegida (locked), no se retira. El borrado es con
+  comparación (huella + ruta_base); si falla en el último momento, la carpeta vuelve de la Papelera y se quita el
+  archivo. Probado con tu caso: la ficha gana UNICA.epub mientras la reparación espera el turno → no se retira.
+  El script «integridad» de Scripts del panel queda solo para diagnosticar (sin «aplicar»): reparar, desde la tarjeta
+  Integridad, que toma el turno. Por consola, --reparar se rechaza salvo con --app-parada. CLAUDE.md y la ayuda del
+  script dicen que la tarea de DSM va SIN --reparar. «Las acciones sueltas del panel» no las he tocado: no sé cuáles
+  quieres decir (la reparación de Integridad del panel ya tomaba el turno); dime cuáles y las miro.
+AB-3 · CORREGIDO. lecturaSoloAdmin compara la ruta normalizada (minúsculas, sin barras finales, barras dobles juntas,
+  %XX deshechos). No he cambiado el enrutado de Express (case sensitive / strict): cambiaría lo que responde a todos los
+  clientes y no puedo comprobar que ninguno dependa de ello. La prueba recorre las 3 listas enteras (exactas, prefijos,
+  patrones) con 8 variantes cada una (MAYÚSCULAS, Capitalizada, «/» final, «//» final, «//» delante, todas las barras
+  dobles, una letra en %XX) y comprueba que el catálogo sigue abierto.
+AB-4 · CORREGIDO. /descargar (que=todo, y adjunto= si el adjunto es una carpeta) consulta también las fichas con ruta_base
+  POR DEBAJO. Para quien no es admin, la subcarpeta de una ficha anidada que no ve no entra; si la ve, entra con el
+  mismo veto (fuera su «solo admin» y lo de otra ficha oculta de esa carpeta). Los sidecars, fuera a CUALQUIER nivel
+  (bsdtar --exclude registro.json casa todas las profundidades; comprobado). El ZIP de un grupo hace lo mismo: la
+  anidada que no es del grupo (o es para adultos con «sin adultos») no entra; la que es del grupo la mete su propia
+  vuelta (no sale dos veces). El admin descarga como antes.
+AB-5 · CORREGIDO. /recursos-firmado pasa la ruta real por el mismo filtro del invitado que /recursos (motivoInvitado):
+  el PDF oculto de otra ficha de la carpeta, el de una anidada oculta y el «solo admin» de una anidada → 403. El libro y
+  lo de una anidada visible siguen sirviéndose; el admin, todo.
+AB-6 · CORREGIDO. Recalcular huellas viejas pasa del diagnóstico a la reparación (con el turno). Un fichero de 0 bytes
+  no recibe huella (regenerarHashDoc → vacio, contado en «hashesVaciosNoRegenerados») y la huella del fichero vacío no
+  forma grupo. Un grupo con una ficha recién recalculada no se toca en esa pasada (se mira en la siguiente; motivo dicho).
+AB-7 · CORREGIDO. resolver-duplicados.js manda a la Papelera con reciclarCarpeta (el depósito entero; nunca fs.rm) y
+  compara con el fichero nombre_archivo de la ficha. Sin probar contra la base (es un script; solo revisado y --check).
+AB-8 · CORREGIDO. La ficha retirada se archiva entera en biblioteca_fusionados (principal = la que se queda, motivo
+  «duplicado por hash (Integridad)») ANTES de tocar nada; si no se puede archivar, no se retira. A la que se queda
+  pasan valoración, «me gusta», leído, NFC y notas donde no los tenga; la marca de adultos se suma; la ubicación, si no
+  tiene; dos ubicaciones distintas quedan dichas en sus alertas. Sigue la redirección y se mueven notas y selecciones.
+Menores · CORREGIDOS. otroDocEnCarpeta quita las barras finales antes de buscar. Un testigo cuyo «e» no está en la
+  colección enlaces cuenta como retirado (la lista en memoria guarda todos los conocidos, más los recién creados).
+  Papelera: tras copiar y escribir el manifiesto, el origen se renombra aparte y se vuelve a contar; si entró algo
+  después de la copia, se devuelve a su nombre, se quita la copia y no se recicla. (Probado solo el camino normal; la
+  carrera no la he podido provocar en la prueba.)
+Qué cambia para un cliente: un invitado recibe 403 en las variantes de rutas de admin que antes daban 200; las descargas
+  de quien no es admin pueden traer menos (sin las subcarpetas de fichas anidadas que no ve, sin sidecars de ningún
+  nivel); /recursos-firmado da 403 en esos ficheros; el informe de Integridad trae «hashesVaciosNoRegenerados» y más
+  motivos en «hashDuplicadosNoRetirados»; el script «integridad» del catálogo ya no tiene «aplicar». Ninguna respuesta
+  cambia de forma.

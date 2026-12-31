@@ -164,9 +164,29 @@ export async function reciclarCarpeta(dirOrigen, etiqueta = '', subruta = '') {
         // El manifiesto ANTES de borrar el origen: si el borrado se queda a medias, la copia completa de la Papelera
         // ya sabe de dónde vino (encargo 14 de BiblioLud, N-6).
         await anotarManifiesto(sub, [{ rel: path.relative(sub, destino), origen: path.resolve(dirOrigen), tipo: 'dir' }]);
+        // Lo que se borra es lo que se copió (encargo 27): el origen se APARTA primero con un rename (atómico; lo que
+        // alguien escriba después ya no cae dentro) y se vuelve a contar. Si entre la copia y aquí entró o cambió algo,
+        // el origen vuelve a su sitio intacto y la copia se quita. Si el rename no se puede (Windows con un fichero
+        // abierto), se recuenta en su sitio, justo antes de borrar.
+        const quitarCopia = async () => {
+            await fs.rm(destino, { recursive: true, force: true }).catch(() => {});
+            await quitarDelManifiesto(sub, path.relative(sub, destino)).catch(() => {});
+        };
+        let aBorrar = dirOrigen;
+        const aparte = path.join(path.dirname(dirOrigen), `.papelera-borrando-${Date.now()}-${path.basename(dirOrigen)}`);
+        try { await fs.rename(dirOrigen, aparte); aBorrar = aparte; } catch { /* se recuenta en su sitio */ }
+        const ahora = await _resumenArbol(aBorrar);
+        if (ahora.n !== o.n || ahora.bytes !== o.bytes) {
+            if (aBorrar === aparte) await fs.rename(aparte, dirOrigen).catch(() => {});
+            await quitarCopia();
+            console.error(`♻️  Papelera (carpeta): ${path.basename(dirOrigen)} cambió mientras se copiaba (${o.n}→${ahora.n} ficheros) → se CONSERVA.`);
+            return null;
+        }
         try {
-            await fs.rm(dirOrigen, { recursive: true, force: true });
+            await fs.rm(aBorrar, { recursive: true, force: true });
         } catch (eBorrar) {
+            // El resto que quedó vuelve a su nombre antes de rehacerlo (el usuario lo busca donde estaba).
+            if (aBorrar === aparte) await fs.rename(aparte, dirOrigen).catch(() => {});
             // Borrado A MEDIAS: se rehace el origen desde la copia (sin pisar lo que quedó) y, si vuelve a estar
             // entero, se quita la copia: así `null` sigue queriendo decir «el origen está como estaba». Si no se
             // puede rehacer, la carpeta entera está en la Papelera con su manifiesto: se da por reciclada (lo que

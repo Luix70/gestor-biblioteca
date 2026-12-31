@@ -1,7 +1,8 @@
 /**
  * Resuelve AUTOMÁTICAMENTE el backlog de Cuarentena/duplicados con esta política:
  *
- *   · mismo HASH (fichero idéntico al catalogado)      → BORRAR el entrante.
+ *   · mismo HASH (fichero idéntico al catalogado)      → el depósito ENTERO a la Papelera (encargo 27, AB-7: antes
+ *                                                         se borraba con fs.rm, sin Papelera).
  *   · formatos DISTINTOS (pdf vs epub…)                → CONSERVAR AMBOS (el entrante vuelve al
  *                                                         Inbox; la dedup por ISBN+formato lo cataloga
  *                                                         como documento aparte).
@@ -29,6 +30,7 @@ import { conectarDB } from '../src/database.js';
 import { carpetaDeDoc, archivoOriginal } from '../src/mantenimiento/util-mantenimiento.js';
 import { calcularHashArchivo } from '../src/utils/hash-archivo.js';
 import { metricasFichero } from '../src/utils/duplicados.js';
+import { reciclarCarpeta } from '../src/utils/papelera.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ = path.resolve(__dirname, '..');
@@ -49,7 +51,12 @@ function decidir(ex, en, hashIgual, nFicheros) {
     return ['revisar', `mismo formato y contenido distinto (${mb(en.bytes)} vs ${mb(ex.bytes)}): decídelo en Cuarentena`];
 }
 
-async function borrar(rutas) { for (const r of rutas) { await fs.chmod(r, 0o666).catch(() => {}); await fs.rm(r, { force: true }).catch(() => {}); } }
+/** El depósito ENTERO a la Papelera (con manifiesto, restaurable). Nunca fs.rm: si no la acepta, se queda donde está. */
+async function aLaPapelera(depDir, etiqueta) {
+    const r = await reciclarCarpeta(depDir, etiqueta);
+    if (!r) console.error(`      ⚠ la Papelera no aceptó el depósito: se queda en Cuarentena`);
+    return !!r;
+}
 async function nombreLibre(dir, nombre) {
     const ext = path.extname(nombre), base = path.basename(nombre, ext);
     let d = path.join(dir, nombre);
@@ -84,7 +91,8 @@ async function main() {
 
         const idExist = estado.documento_existente_id;
         const doc = (idExist && ObjectId.isValid(idExist)) ? await db.collection('biblioteca').findOne({ _id: new ObjectId(idExist) }) : null;
-        const exFichero = doc ? await archivoOriginal(carpetaDeDoc(doc)) : null;
+        // El fichero de ESTA ficha (por su nombre), no el primero de la carpeta: en una carpeta compartida sería el de otra.
+        const exFichero = doc ? await archivoOriginal(carpetaDeDoc(doc), doc.nombre_archivo || null) : null;
         const ex = await metricasFichero(exFichero);
 
         let hashIgual = false;
@@ -98,8 +106,9 @@ async function main() {
 
         if (!EJECUTAR) continue;
         try {
-            if (accion === 'borrar') { await borrar(ficheros); await fs.rm(depDir, { recursive: true, force: true }); }
-            else if (accion === 'ambos' || accion === 'reingestar') { if (await aInbox(ficheros)) await fs.rm(depDir, { recursive: true, force: true }); }
+            if (accion === 'borrar') await aLaPapelera(depDir, 'cuarentena-duplicado-identico');
+            // Copiado (y comprobado) al Inbox, lo que queda del depósito va a la Papelera, no se borra.
+            else if (accion === 'ambos' || accion === 'reingestar') { if (await aInbox(ficheros)) await aLaPapelera(depDir, 'cuarentena-reingestado'); }
             // 'revisar' → se deja el depósito intacto
         } catch (e) { console.error(`      ⛔ error al aplicar: ${e.message}`); }
     }

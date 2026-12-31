@@ -3,13 +3,16 @@
  * — consolida auditoria-integridad + resolver-duplicados + dedup por hash.
  *
  *   node scripts/integridad.js                        → DIAGNÓSTICO (no toca nada)
- *   node scripts/integridad.js --reparar              → DIAGNÓSTICO + REPARACIÓN SEGURA (todo a la Papelera)
+ *   node scripts/integridad.js --reparar --app-parada → DIAGNÓSTICO + REPARACIÓN SEGURA (todo a la Papelera), SOLO con
+ *                                                       la app parada: este es OTRO proceso y no comparte el turno con
+ *                                                       la ingesta del servidor (encargo 27, AB-2). Con la app en marcha,
+ *                                                       repara desde el panel (Mantenimiento → Integridad → Reparar).
  *   node scripts/integridad.js --informe informe.txt  → además, escribe el informe DETALLADO (todos los casos,
  *                                                       con qué hacer con cada uno) en ese fichero
  *
  * En el NAS, dentro del contenedor:
- *   docker exec gestor-biblioteca node scripts/integridad.js [--reparar] [--informe /app/informe.txt]
- * Para programarlo (diario/semanal): Programador de tareas de DSM con ese mismo comando.
+ *   docker exec gestor-biblioteca node scripts/integridad.js [--informe /app/informe.txt]
+ * Para programarlo (diario/semanal): Programador de tareas de DSM con ese mismo comando, SIN --reparar.
  *
  * Por consola sale solo el RESUMEN: en una tarea programada, volcar 120.000 líneas al log no ayuda a nadie.
  * El detalle va al fichero (o se descarga del panel). Las dos salidas las rinde el MISMO módulo
@@ -24,6 +27,12 @@ import { verificarIntegridad } from '../src/integridad.js';
 import { informeTexto, informeHtml } from '../src/utils/informe-integridad.js';
 
 const REPARAR = process.argv.includes('--reparar');
+if (REPARAR && !process.argv.includes('--app-parada')) {
+    console.error('❌ --reparar desde la consola es otro proceso: no comparte el turno con la ingesta ni con los trabajos del');
+    console.error('   panel, y podría retirar una carpeta que la app está tocando. Repara desde el panel (Mantenimiento →');
+    console.error('   Integridad → Reparar). Solo con la app PARADA: --reparar --app-parada. El diagnóstico (sin --reparar) es seguro.');
+    process.exit(1);
+}
 const iFlag = process.argv.indexOf('--informe');
 const RUTA_INFORME = iFlag >= 0 ? process.argv[iFlag + 1] : null;
 if (iFlag >= 0 && !RUTA_INFORME) {

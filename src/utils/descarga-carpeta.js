@@ -10,8 +10,18 @@
  *   · lo «solo admin» de cualquiera de las fichas de la carpeta no entra si quien descarga no es administrador.
  * Lo que no es de nadie (una carpeta «Material» antigua sin inventario, `.portadas`…) sigue entrando como antes.
  *
- * Módulo PURO (sin BD): api-panel le pasa las fichas ya leídas y lo que cada una deja ver.
+ * Módulo sin BD: api-panel le pasa las fichas ya leídas y lo que cada una deja ver. `entradasDescargables` lee el
+ * disco (los nombres de las carpetas), el resto es puro.
+ *
+ * FICHAS ANIDADAS (encargo 27, AB-4): hay carpetas de ficha DENTRO de la carpeta de otra (118 contadas: un tomo
+ * dentro de la carpeta de su obra, un libro dentro de la de una colección mal clasificada). Bajar «todo» de la de
+ * fuera metía la subcarpeta entera — con el libro de la de dentro aunque estuviera oculta, su «solo admin» y su
+ * registro.json. Ahora la subcarpeta de una ficha anidada se recorre como la de primer nivel: fuera si quien
+ * descarga no la ve; si la ve, con el mismo veto (lo «solo admin» y lo de otra ficha oculta que la comparta).
  */
+
+import { readdir } from 'node:fs/promises';
+import path from 'node:path';
 
 const EN_WINDOWS = process.platform === 'win32';
 
@@ -86,4 +96,75 @@ export function esAdjuntoDeFicha(d, nombre) {
 export function argBsdtar(nombre) {
   const n = String(nombre);
   return /^[-@]/.test(n) ? './' + n : n;
+}
+
+/** Los sidecars, que son una copia del registro (progreso de lectura, ubicación, inventario de lo «solo admin»). */
+export const ES_SIDECAR_DESCARGA = (n) => n === 'registro.json' || n === 'registro.marc.xml';
+
+/** Argumentos de bsdtar que dejan fuera los sidecars A CUALQUIER NIVEL (comprobado: «--exclude registro.json»
+ *  casa también «a/b/registro.json»; los nombres son literales, sin caracteres de patrón). */
+export const EXCLUIR_SIDECARS_BSDTAR = ['--exclude', 'registro.json', '--exclude', 'registro.marc.xml'];
+
+async function leerCarpetaPorDefecto(abs) {
+  const ents = await readdir(abs, { withFileTypes: true }).catch(() => []);
+  return ents.map((e) => ({ nombre: e.name, dir: e.isDirectory() }));
+}
+
+/**
+ * Las entradas (rutas RELATIVAS a `baseDir`, con «/») que pueden entrar en el ZIP de la carpeta de una ficha
+ * (encargo 27, AB-4).
+ *  · `fichas`: las de la propia carpeta, como para `vetoDeCarpeta` (`{doc, propia, visible}`).
+ *  · `anidadas`: las fichas cuya carpeta está POR DEBAJO: `{doc, rel, propia, visible}` con `rel` su ruta relativa
+ *    a `baseDir`.
+ *  · `sinSidecars`: fuera registro.json/.marc.xml de cualquier nivel recorrido (para las carpetas que entran
+ *    enteras, el llamante añade `EXCLUIR_SIDECARS_BSDTAR`).
+ *  · `omitirAnidadasPropias`: la subcarpeta de una ficha `propia` no se mete aquí (el ZIP de grupo la mete en la
+ *    vuelta de esa ficha; así no sale dos veces).
+ * Una carpeta sin fichas anidadas debajo entra ENTERA (un solo argumento para bsdtar, como antes); solo se baja a
+ * las que llevan alguna dentro.
+ */
+export async function entradasDescargables({
+  baseDir, fichas, anidadas = [], esAdmin = false, sinSidecars = !esAdmin, omitirAnidadasPropias = false,
+  leerCarpeta = leerCarpetaPorDefecto,
+}) {
+  const porRuta = new Map();
+  for (const a of anidadas) {
+    const rel = String(a?.rel || '').replace(/^\/+|\/+$/g, '');
+    if (!rel) continue;
+    const k = clave(rel);
+    if (!porRuta.has(k)) porRuta.set(k, []);
+    porRuta.get(k).push(a);
+  }
+  const contieneAnidada = (rel) => {
+    const k = clave(rel) + '/';
+    for (const r of porRuta.keys()) if (r.startsWith(k)) return true;
+    return false;
+  };
+  const salida = [];
+
+  async function recorrer(rel, veto) {
+    const abs = rel ? path.join(baseDir, ...rel.split('/')) : baseDir;
+    for (const e of await leerCarpeta(abs)) {
+      const n = e.nombre;
+      const r = rel ? `${rel}/${n}` : n;
+      if (sinSidecars && !e.dir && ES_SIDECAR_DESCARGA(n)) continue;
+      if (veto(n)) continue;
+      if (e.dir) {
+        const aqui = porRuta.get(clave(r));
+        if (aqui) {
+          if (omitirAnidadasPropias && aqui.some((a) => a.propia)) continue;
+          // Nadie de los de esa carpeta se ve: fuera entera (no se baja a mirar).
+          if (!esAdmin && !aqui.some((a) => a.propia || a.visible)) continue;
+          await recorrer(r, vetoDeCarpeta(aqui.map((a) => ({ doc: a.doc, propia: !!a.propia, visible: !!a.visible })), { esAdmin }));
+          continue;
+        }
+        // Lleva una ficha anidada más abajo: se recorre (lo que no es de nadie no tiene veto propio).
+        if (contieneAnidada(r)) { await recorrer(r, () => false); continue; }
+      }
+      salida.push(r);
+    }
+  }
+
+  await recorrer('', vetoDeCarpeta(fichas, { esAdmin }));
+  return salida;
 }

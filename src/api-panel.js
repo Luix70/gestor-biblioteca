@@ -20,7 +20,7 @@ import { normalizarArxiv } from './utils/arxiv-id.js';
 import { variantesISBN, validarISSN } from './utils/identificadores.js';
 import { verificarPasswordAdmin, firmarCompartir, firmarDescarga, validarCompartir, validar, tokenDe, hayAdminBootstrap, listarUsuarios as listarUsuariosArranque, firmarPrefijoRecursos } from './auth.js';
 import { urlFirmadaRecurso, conTestigoRecurso, recursosConSesion } from './utils/sesion-recursos.js';
-import { vetoDeCarpeta, esAdjuntoDeFicha, argBsdtar } from './utils/descarga-carpeta.js';
+import { vetoDeCarpeta, esAdjuntoDeFicha, argBsdtar, entradasDescargables, EXCLUIR_SIDECARS_BSDTAR } from './utils/descarga-carpeta.js';
 import { registrarEnlace, listarEnlaces, revocarEnlace, refrescarRetirados, antiguosValen as antiguosValenEnlaces } from './utils/enlaces-compartidos.js';
 
 // La lista de enlaces retirados se lee al arrancar (validarCompartir la consulta en memoria).
@@ -490,12 +490,30 @@ const PATRONES_SOLO_ADMIN = [
     /^\/documentos\/[^/]+\/salud$/,          // diagnóstico de mantenimiento de una ficha (S-2; el panel ya la enseñaba solo al admin)
 ];
 
+/**
+ * La ruta TAL COMO LA ENRUTA EXPRESS (encargo 27, AB-3). Express casa las rutas sin distinguir mayúsculas y con la
+ * barra final opcional, así que «/api/Compartidos» o «/api/uso-ia/» llegaban a su ruta de admin y la comparación
+ * exacta de abajo no las reconocía. Se compara en minúsculas, sin barras finales, con las barras repetidas juntas y
+ * con los %XX deshechos (si una secuencia no se puede deshacer se compara tal cual: sigue cerrada por prefijo).
+ */
+export function rutaNormalizadaParaVeto(ruta) {
+    let r = String(ruta || '');
+    try { r = decodeURIComponent(r); } catch { /* secuencia rota: se compara tal cual */ }
+    r = r.toLowerCase().replace(/\/{2,}/g, '/');
+    while (r.length > 1 && r.endsWith('/')) r = r.slice(0, -1);
+    return r || '/';
+}
+
 /** ¿Es esta lectura (GET) solo para el administrador? Pura: la usa el middleware y se puede probar sola. */
-export function lecturaSoloAdmin(ruta) {
+export function lecturaSoloAdmin(rutaOriginal) {
+    const ruta = rutaNormalizadaParaVeto(rutaOriginal);
     if (LECTURAS_SOLO_ADMIN.has(ruta)) return true;
     if (PATRONES_SOLO_ADMIN.some((re) => re.test(ruta))) return true;
     return PREFIJOS_SOLO_ADMIN.some((p) => (p.endsWith('/') ? ruta.startsWith(p) : ruta === p || ruta.startsWith(p + '/')));
 }
+
+/** Para las pruebas: las tres listas (exactas, prefijos, patrones). */
+export const _listasSoloAdmin = { exactas: LECTURAS_SOLO_ADMIN, prefijos: PREFIJOS_SOLO_ADMIN, patrones: PATRONES_SOLO_ADMIN };
 
 /**
  * ¿Por qué esta ficha ya no es solo «el alta que acabo de subir»? Texto del motivo, o null si se puede descartar.
@@ -4745,25 +4763,37 @@ async function fichasDeCarpeta(db, doc) {
     return [doc, ...otras];
 }
 
+/** Las fichas cuya carpeta cuelga POR DEBAJO de la de `doc` (encargo 27, AB-4), con su ruta relativa `rel`. */
+async function fichasAnidadas(db, doc) {
+    const base = String(doc.ruta_base || '').replace(/\/+$/, '');
+    if (!base) return [];
+    const esc = base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const debajo = await db.collection('biblioteca').find(
+        { ruta_base: { $regex: '^' + esc + '/.' }, _id: { $ne: doc._id } }, { projection: PROY_DESCARGA }).limit(2000).toArray();
+    return debajo.map((f) => ({ doc: f, rel: String(f.ruta_base).replace(/\/+$/, '').slice(base.length + 1) }))
+        .filter((a) => a.rel);
+}
+
 /**
  * El veto de /descargar para la carpeta de `doc` (encargo 26, AA-2): otra ficha de la misma carpeta se ve si quien
  * descarga es el administrador, si su sesión puede verla (no oculta por NSFW, o con permiso NSFW) o, sin sesión, si
  * su enlace la cubre. Sus ficheros, versiones, adjuntos, pistas e imágenes no entran si no se ve; lo «solo admin» de
- * cualquiera, solo para el administrador.
+ * cualquiera, solo para el administrador. Devuelve `{ vetado, fichas, anidadas }`: también las FICHAS ANIDADAS por
+ * debajo (encargo 27, AB-4), cada una con su `visible`. El admin lo ve todo.
  */
-async function vetoCarpetaDeDescarga(db, doc, { esAdmin, sess, enlace }) {
-    if (esAdmin) return () => false;
-    const fichas = await fichasDeCarpeta(db, doc);
-    if (fichas.length === 1) return vetoDeCarpeta([{ doc, propia: true }]);
+async function planCarpetaDeDescarga(db, doc, { esAdmin, sess, enlace }) {
+    if (esAdmin) return { vetado: () => false, fichas: [{ doc, propia: true }], anidadas: [] };
     const conNsfw = sess ? await usuarioPuedeNsfw(sess.usuario) : false;
-    const lista = [{ doc, propia: true }];
-    for (const f of fichas.slice(1)) {
-        let visible = false;
-        if (sess) visible = conNsfw || !(await docOcultoPorNsfw(db, f));
-        else if (enlace) visible = await enlaceCubreDoc(db, enlace, f);
-        lista.push({ doc: f, propia: false, visible });
-    }
-    return vetoDeCarpeta(lista);
+    const seVe = async (f) => {
+        if (sess) return conNsfw || !(await docOcultoPorNsfw(db, f));
+        if (enlace) return enlaceCubreDoc(db, enlace, f);
+        return false;
+    };
+    const fichas = [{ doc, propia: true }];
+    for (const f of (await fichasDeCarpeta(db, doc)).slice(1)) fichas.push({ doc: f, propia: false, visible: await seVe(f) });
+    const anidadas = [];
+    for (const a of await fichasAnidadas(db, doc)) anidadas.push({ ...a, propia: false, visible: await seVe(a.doc) });
+    return { vetado: vetoDeCarpeta(fichas), fichas, anidadas };
 }
 
 async function puedeDescargarOculto(db, req, doc) {
@@ -4978,7 +5008,10 @@ export function rutasPublicas() {
             const segmentoSimple = (n) => !!n && !/[\\/]/.test(n) && n !== '..' && n !== '.';
             // Carpeta compartida por varias fichas (encargo 26, AA-2): lo de primer nivel que es de otra ficha que quien
             // descarga no puede ver (oculta, o no cubierta por su enlace), y lo «solo admin» de cualquiera, no entra.
-            const vetado = await vetoCarpetaDeDescarga(db, doc, { esAdmin, sess, enlace: enlaceDescarga });
+            // Y las fichas ANIDADAS (encargo 27, AB-4): la subcarpeta de una ficha que quien descarga no ve no entra.
+            const plan = await planCarpetaDeDescarga(db, doc, { esAdmin, sess, enlace: enlaceDescarga });
+            const vetado = plan.vetado;
+            const entradasPermitidas = () => entradasDescargables({ baseDir, fichas: plan.fichas, anidadas: plan.anidadas, esAdmin });
 
             // FICHERO PRINCIPAL en crudo (sin ZIP): la descarga «⬇ Descargar» de la ficha. Se sirve el archivo
             // tal cual (tamaño exacto) y se registra la descarga. Va aquí para no pasar por bsdtar.
@@ -5014,13 +5047,20 @@ export function rutasPublicas() {
                 if (!esAdmin && (!esAdjuntoDeFicha(doc, adjuntoQ) || vetado(adjuntoQ))) return res.status(404).send('adjunto no encontrado');
                 if (!(await stat(path.join(baseDir, adjuntoQ)).then(() => true, () => false))) return res.status(404).send('adjunto no encontrado');
                 objetivos = [adjuntoQ];
+                // Un adjunto-carpeta con una ficha anidada dentro (AB-4): solo lo que de ella se puede ver.
+                if (!esAdmin && plan.anidadas.some((a) => a.rel === adjuntoQ || a.rel.startsWith(adjuntoQ + '/'))) {
+                    objetivos = (await entradasPermitidas()).filter((rel) => rel === adjuntoQ || rel.startsWith(adjuntoQ + '/'));
+                    if (!objetivos.length) return res.status(404).send('adjunto no encontrado');
+                }
                 etq = ` (${adjuntoQ})`;
             } else {
                 // TODA la carpeta: entradas de primer nivel (sin «./» que mete bsdtar con «.»). Un INVITADO no se
                 // lleva los adjuntos marcados «solo admin».
-                objetivos = (await readdir(baseDir).catch(() => []))
-                    .filter((n) => esAdmin || !adjSoloAdmin.has(n))
-                    .filter((n) => !vetado(n));
+                // Quien no es administrador: entrada a entrada, bajando a las subcarpetas que llevan una ficha anidada
+                // (AB-4); el admin, la carpeta tal cual.
+                objetivos = esAdmin
+                    ? await readdir(baseDir).catch(() => [])
+                    : (await entradasPermitidas()).filter((n) => !adjSoloAdmin.has(n));
                 if (!objetivos.length) return res.status(404).send('no hay nada descargable');
             }
             // FUGA DE DATOS PERSONALES: `registro.json` es una COPIA del documento y solo se le quitan unos
@@ -5028,6 +5068,7 @@ export function rutasPublicas() {
             // física y hasta el inventario `adjuntos[]` con los nombres de los marcados «solo admin». Nadie que
             // no sea admin debe recibirlo: ni un invitado ni, sobre todo, alguien con un enlace compartido.
             // (El .marc.xml se deriva de lo mismo.) El admin sí se los lleva: son SUS datos.
+            // (A CUALQUIER NIVEL, AB-4: también el de una subcarpeta o el de una ficha anidada — EXCLUIR_SIDECARS_BSDTAR.)
             if (!esAdmin) objetivos = objetivos.filter((n) => n !== 'registro.json' && n !== 'registro.marc.xml');
 
             registrarDescarga(req, quien, doc._id, { titulo: doc.titulo, modo: adjuntoQ ? 'adjunto:' + adjuntoQ : que }); // registro de actividad
@@ -5038,7 +5079,7 @@ export function rutasPublicas() {
             res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(nombreZip)}`);
             // ZIP en streaming de TODA la carpeta (o solo las pistas). Se incluye todo verbatim (los
             // marcadores .ruta_fija/.portadas son inocuos; .portadas incluso trae la carátula extraída).
-            const args = ['-c', '--format', 'zip', '-f', '-', '-C', baseDir, ...objetivos.map(argBsdtar)];
+            const args = ['-c', '--format', 'zip', ...(esAdmin ? [] : EXCLUIR_SIDECARS_BSDTAR), '-f', '-', '-C', baseDir, ...objetivos.map(argBsdtar)];
             const tar = spawn('bsdtar', args);
             tar.stdout.pipe(res);
             tar.stderr.on('data', (d) => console.warn('[descargar] bsdtar:', String(d).trim()));
@@ -5087,7 +5128,7 @@ export function rutasPublicas() {
             const raizCdu = path.resolve(DIR_CDU);
             const objetivos = [];   // rutas relativas al árbol CDU
             // Los sidecars de cualquier nivel (los nombres son literales: sin caracteres de patrón).
-            const excluir = ['--exclude', 'registro.json', '--exclude', 'registro.marc.xml'];
+            const excluir = EXCLUIR_SIDECARS_BSDTAR;
             const delGrupo = new Set(docs.map((d) => String(d._id)));
             const carpetasVistas = new Set();
             for (const d of docs) {
@@ -5102,10 +5143,16 @@ export function rutasPublicas() {
                     // (AA-2). Dos miembros en la misma carpeta: una sola vez.
                     if (carpetasVistas.has(relCarpeta)) continue;
                     carpetasVistas.add(relCarpeta);
+                    // Las fichas ANIDADAS por debajo (AB-4): la subcarpeta de una que no es del grupo no entra (con
+                    // «sin adultos», las ocultas ya no están en el grupo); la de una del grupo la mete su propia vuelta.
                     const deLaCarpeta = await fichasDeCarpeta(db, d);
-                    const vetado = vetoDeCarpeta(deLaCarpeta.map((f) => ({ doc: f, propia: delGrupo.has(String(f._id)), visible: false })));
-                    const entradas = (await readdir(carpeta).catch(() => []))
-                        .filter((n) => n !== 'registro.json' && n !== 'registro.marc.xml' && !vetado(n));
+                    const anidadas = (await fichasAnidadas(db, d))
+                        .map((a) => ({ ...a, propia: delGrupo.has(String(a.doc._id)), visible: false }));
+                    const entradas = await entradasDescargables({
+                        baseDir: carpeta,
+                        fichas: deLaCarpeta.map((f) => ({ doc: f, propia: delGrupo.has(String(f._id)), visible: false })),
+                        anidadas, esAdmin: false, sinSidecars: true, omitirAnidadasPropias: true,
+                    });
                     for (const n of entradas) objetivos.push(`${relCarpeta}/${n}`);
                 } else if (d.nombre_archivo) {
                     objetivos.push(`${relCarpeta}/${d.nombre_archivo}`);

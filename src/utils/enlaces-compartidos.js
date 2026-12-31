@@ -22,9 +22,13 @@ const COLECCION = 'enlaces';
 const REFRESCO_MS = 15000;
 
 let retirados = new Set();
+// Los que constan en la colección (vigentes o no). Un testigo con un `e` que NO consta es como si se hubiera retirado
+// (encargo 27): si se pierde su registro, ya no habría forma de retirarlo.
+let conocidos = new Set();
 let cargado = false;
 let ultimaCarga = 0;
 let cargando = null;
+const recienApuntados = new Set();
 
 /** Identificador corto y aleatorio (72 bits, base64url): no se puede adivinar ni enumerar. */
 export function nuevoIdEnlace() {
@@ -37,8 +41,11 @@ export async function refrescarRetirados() {
   cargando = (async () => {
     try {
       const db = await conectarDB();
-      const filas = await db.collection(COLECCION).find({ revocado: true }, { projection: { _id: 1 } }).toArray();
-      retirados = new Set(filas.map((f) => String(f._id)));
+      const filas = await db.collection(COLECCION).find({}, { projection: { _id: 1, revocado: 1 } }).toArray();
+      retirados = new Set(filas.filter((f) => f.revocado === true).map((f) => String(f._id)));
+      // Los apuntados en este proceso mientras se leía siguen valiendo (la relectura no los pierde).
+      conocidos = new Set([...filas.map((f) => String(f._id)), ...recienApuntados]);
+      recienApuntados.clear();
       cargado = true;
       ultimaCarga = Date.now();
     } catch (e) {
@@ -57,7 +64,8 @@ export async function refrescarRetirados() {
 export function enlaceRetirado(id) {
   if (Date.now() - ultimaCarga > REFRESCO_MS) refrescarRetirados();
   if (!cargado) return true;
-  return retirados.has(String(id));
+  const k = String(id);
+  return retirados.has(k) || !conocidos.has(k);
 }
 
 /** ¿Siguen valiendo los enlaces de antes del registro (sin identificador)? Decisión del propietario. */
@@ -86,6 +94,8 @@ export async function registrarEnlace(db, datos) {
   if (Number.isFinite(datos.exp) && datos.exp > 0) fila.caduca = new Date(datos.exp);
   if (datos.creadoPor) fila.creado_por = String(datos.creadoPor);
   await db.collection(COLECCION).insertOne(fila);
+  conocidos.add(_id);
+  recienApuntados.add(_id);
   return _id;
 }
 
@@ -144,5 +154,5 @@ export async function revocarEnlacesDe(db, objetivo, quien = null) {
 
 /** Para las pruebas: deja la lista en memoria como recién arrancada. */
 export function _reiniciarParaPruebas() {
-  retirados = new Set(); cargado = false; ultimaCarga = 0;
+  retirados = new Set(); conocidos = new Set(); recienApuntados.clear(); cargado = false; ultimaCarga = 0;
 }

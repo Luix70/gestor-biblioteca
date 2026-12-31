@@ -58,9 +58,11 @@ export const CATALOGO_SCRIPTS = [
         proposito: 'Para arreglar el «404 model_not_found» cuando Groq jubila un modelo: consulta GET /models con tu clave del .env, marca los multimodales y te dice si el GROQ_MODELO configurado ya no está en la lista. Luego pones el nuevo en .env y reinicias. No escribe nada ni imprime la clave.', params: [] }),
 
     // ── Integridad y disco ───────────────────────────────────────────────────
-    S({ id: 'integridad', cat: 'Integridad y disco', escribe: true, aplica: '--reparar', peligroso: true,
-        resumen: 'Diagnostica y (al aplicar) repara DB↔disco en una pasada',
-        proposito: 'Consolida auditoría + duplicados + recolector + dedup por hash. En modo DIAGNÓSTICO no toca nada. En modo REPARAR poda solo ramas literalmente vacías y dedup por hash exacto (todo a la Papelera); una carpeta CON ficheros NO se toca. Escribe además un informe detallado si das ruta.',
+    // Solo DIAGNÓSTICO desde aquí (encargo 27, AB-2): un script del panel es OTRO proceso, sin el turno de la ingesta.
+    // La reparación se lanza desde la tarjeta Integridad del panel, que sí lo comparte.
+    S({ id: 'integridad', cat: 'Integridad y disco', escribe: false, aplica: null,
+        resumen: 'Diagnostica DB↔disco en una pasada (la reparación, desde la tarjeta Integridad)',
+        proposito: 'Consolida auditoría + duplicados + recolector + dedup por hash. Aquí solo DIAGNOSTICA: no toca nada. Para reparar, usa la tarjeta Integridad de Mantenimiento (comparte el turno con la ingesta). Escribe además un informe detallado si das nombre.',
         // El informe se escribe SIEMPRE en logs/informes/ con el nombre que des (encargo 21, V-21): antes valía
         // cualquier ruta, también en el ensayo y sin contraseña.
         params: [{ nombre: 'informe', flag: '--informe', tipo: 'texto', soloNombreEnLogs: true, etiqueta: 'Nombre del informe (opcional; se guarda en logs/informes/)', ejemplo: 'integridad.txt' }] }),

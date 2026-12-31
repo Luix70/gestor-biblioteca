@@ -10,10 +10,14 @@ const escaparRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** El primer documento (distinto de `exceptoIds`) cuya carpeta es `rutaBase` o cuelga de ella, o null. */
 export async function otroDocEnCarpeta(db, rutaBase, exceptoIds = []) {
-  if (!rutaBase) return null;
+  // Sin barras finales (encargo 27): «/recursos/x/» y «/recursos/x» son la MISMA carpeta. Sin esto, la ficha que se
+  // retiraba con la barra no veía a la que se quedaba sin ella, y su carpeta —la del único ejemplar— se reciclaba.
+  const base = String(rutaBase || '').replace(/\/+$/, '');
+  if (!base) return null;
   const fuera = (Array.isArray(exceptoIds) ? exceptoIds : [exceptoIds]).filter(Boolean);
   return db.collection('biblioteca').findOne({
     _id: { $nin: fuera },
-    $or: [{ ruta_base: rutaBase }, { ruta_base: { $regex: `^${escaparRegex(rutaBase)}/` } }],
+    // `^base/` cubre también «base/» (la misma con barra) y todas las de dentro.
+    $or: [{ ruta_base: base }, { ruta_base: { $regex: `^${escaparRegex(base)}/` } }],
   }, { projection: { _id: 1, titulo: 1, ruta_base: 1 } });
 }

@@ -306,7 +306,7 @@ export function crearPuertaRecursos({ conectarDB, puedeNsfw, raiz = null }) {
     return null;
   }
 
-  return async function puertaRecursos(req, res, next) {
+  async function puertaRecursos(req, res, next) {
     if (!recursosConSesion()) return next();
     // Con sesión, nada de cachés compartidas (R: un intermediario no debe guardar lo de una cuenta para otra).
     res.setHeader('Cache-Control', 'private, max-age=0');
@@ -333,15 +333,23 @@ export function crearPuertaRecursos({ conectarDB, puedeNsfw, raiz = null }) {
       // La BD no responde: el admin no ha llegado aquí (pasa antes); a un invitado no se le abre a ciegas.
       return res.status(503).json({ ok: false, motivo: 'no se pudo comprobar el permiso: ' + e.message });
     }
-  };
+  }
+  // El mismo filtro del invitado, para la otra puerta (encargo 27, AB-5).
+  puertaRecursos.motivoInvitado = motivoInvitado;
+  return puertaRecursos;
 }
 
 /**
  * Middleware para `app.use('/recursos-firmado', …)`: «/<testigo>/<ruta bajo /recursos>». Comprueba el testigo de
  * prefijo (auth·firmarPrefijoRecursos), que la ruta esté bajo SU prefijo y, si es de invitado, que no pida un
  * sidecar ni material «solo admin» del primer nivel; luego reescribe la URL y la sirve el mismo estático.
+ *
+ * Encargo 27, AB-5: además pasa la ruta REAL por el mismo filtro del invitado que /recursos (`motivoInvitado`): el
+ * testigo de un libro HTML servía el PDF oculto de otra ficha de la misma carpeta, el de una ficha anidada por
+ * debajo y lo «solo admin» de esta.
  */
 export function crearPuertaRecursosFirmado({ estatico, conectarDB, puedeNsfw = async () => false, raiz = null }) {
+  const { motivoInvitado } = crearPuertaRecursos({ conectarDB, puedeNsfw, raiz });
   return async function puertaFirmada(req, res, next) {
     // Que el testigo de la ruta no salga en la cabecera Referer de lo que el libro pida fuera (T-6).
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -370,6 +378,10 @@ export function crearPuertaRecursosFirmado({ estatico, conectarDB, puedeNsfw = a
         // Marcada NSFW DESPUÉS de abrir el libro (T-5): el invitado sin permiso ya no sigue leyéndolo.
         if (d && await ocultoPorNsfwSuelto(db, d) && !(await puedeNsfw(firma.usuario).catch(() => false)))
           return res.status(404).json({ ok: false, motivo: 'no encontrado' });
+        // El filtro del invitado sobre la ruta real (AB-5): la ficha dueña es la de la carpeta MÁS honda que la
+        // contiene (otra que comparta la carpeta, o una anidada).
+        const motivo = await motivoInvitado(db, { usuario: firma.usuario, rol: firma.rol }, segs);
+        if (motivo) return res.status(403).json({ ok: false, motivo });
       }
     } catch (e) {
       return res.status(503).json({ ok: false, motivo: 'no se pudo comprobar el permiso: ' + e.message });
