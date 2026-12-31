@@ -28,6 +28,43 @@ const PAUSA_MS = Number(process.env.MANTENIMIENTO_PAUSA_MS || 800); // ritmo ent
 const EN_CONTENEDOR = fs.existsSync('/.dockerenv');
 const PUEDE_MANTENER = EN_CONTENEDOR || process.env.MANTENIMIENTO_FORZAR === '1';
 
+/*
+ * POLÍTICA DE IA DEL CONFORMADOR (encargo 20 de BiblioLud, U-3): como las campañas, «todas» / «gratis» (solo los
+ * proveedores gratuitos) / «ninguna». Antes no tenía ninguna y usaba también los de pago, sin más freno que apagarlos
+ * para todos. La de serie la da CONFORMADOR_IA (config.js); la que se elige en el panel la guarda el vigilante con el
+ * modo (ajustes/_id:'conformador'). Una tarea que la política (o la falta de servicio) deja sin IA NO se sella: el
+ * documento no queda «conforme» y se aparta unas horas (abajo) para que no atasque la cola.
+ */
+export const MODOS_IA_CONFORMADOR = ['todas', 'gratis', 'ninguna'];
+let modoIA = MODOS_IA_CONFORMADOR.includes(process.env.CONFORMADOR_IA) ? process.env.CONFORMADOR_IA : 'todas';
+export function modoIAConformador() { return modoIA; }
+export function fijarModoIAConformador(modo) {
+    if (!MODOS_IA_CONFORMADOR.includes(modo)) return false;
+    modoIA = modo;
+    return true;
+}
+
+// Documentos que se quedaron sin IA: id → hasta cuándo se apartan (en memoria). Sin esto, los primeros 25 sin IA
+// encabezaban cada lote para siempre y el resto de la cola no avanzaba.
+const esperandoIA = new Map();
+const ESPERA_IA_MS = (Number(process.env.CONFORMADOR_ESPERA_IA_MIN) || 120) * 60000;
+function idsEsperandoIA() {
+    const ahora = Date.now();
+    const ids = [];
+    for (const [id, { hasta, _id }] of esperandoIA) {
+        if (hasta <= ahora) esperandoIA.delete(id);
+        else ids.push(_id);
+    }
+    return ids;
+}
+/** Cuándo vence la primera espera por IA (para despertar al Conformador), o null. */
+export function proximaEsperaIAConformador() {
+    idsEsperandoIA();
+    let min = null;
+    for (const { hasta } of esperandoIA.values()) if (min === null || hasta < min) min = hasta;
+    return min;
+}
+
 /**
  * Una pasada de mantenimiento: toma un lote de documentos aún no conformes a la firma actual,
  * ejecuta sobre cada uno las tareas que le falten (a su versión) y los sella. Cede el turno
@@ -43,8 +80,15 @@ async function ejecutarMantenimientoInterno({ debeAbortar = async () => false } 
     const col = db.collection('biblioteca');
 
     // `locked` = fijado por intervención humana → el Conformador NO lo toca (ni lo cuenta como pendiente).
-    const docs = await col.find({ ...NO_CONFORME, locked: { $ne: true } }).limit(LOTE).toArray();
-    if (!docs.length) return { revisados: 0, cambios: 0, pendientes: 0, abortado: false };
+    // Los que se quedaron sin IA hace poco esperan (idsEsperandoIA): se cuentan como pendientes, pero no se toman.
+    const apartados = idsEsperandoIA();
+    const filtroLote = { ...NO_CONFORME, locked: { $ne: true }, ...(apartados.length ? { _id: { $nin: apartados } } : {}) };
+    const docs = await col.find(filtroLote).limit(LOTE).toArray();
+    if (!docs.length) {
+        if (!apartados.length) return { revisados: 0, cambios: 0, pendientes: 0, abortado: false };
+        const pendientes = await col.countDocuments({ ...NO_CONFORME, locked: { $ne: true } });
+        return { revisados: 0, cambios: 0, pendientes, en_espera_ia: apartados.length, abortado: false };
+    }
 
     console.log(`🧹 [Mantenimiento] Conformando hasta ${docs.length} documento(s)...`);
     let revisados = 0, cambios = 0;
@@ -60,8 +104,10 @@ async function ejecutarMantenimientoInterno({ debeAbortar = async () => false } 
     }
 
     const pendientes = await col.countDocuments({ ...NO_CONFORME, locked: { $ne: true } });
-    console.log(`🧹 [Mantenimiento] Lote: ${revisados} revisados · ${cambios} cambios · ${pendientes} pendientes.`);
-    return { revisados, cambios, pendientes, abortado: false };
+    const enEspera = idsEsperandoIA().length;
+    console.log(`🧹 [Mantenimiento] Lote: ${revisados} revisados · ${cambios} cambios · ${pendientes} pendientes`
+        + (enEspera ? ` (${enEspera} esperando IA con la política «${modoIA}»)` : '') + '.');
+    return { revisados, cambios, pendientes, abortado: false, ...(enEspera ? { en_espera_ia: enEspera } : {}) };
 }
 
 /**
@@ -111,6 +157,7 @@ async function conformarDocumento(db, doc) {
     }
 
     await col.updateOne({ _id: doc._id }, { $set: { mantenimiento: sello, mantenimiento_firma: sinSellar ? null : FIRMA } });
+    if (sinSellar) esperandoIA.set(String(doc._id), { hasta: Date.now() + ESPERA_IA_MS, _id: doc._id });
     return cambios;
 }
 
@@ -178,13 +225,20 @@ async function conformarAlIngerirInterno(docId, { sinIA = false } = {}) {
             return { ok: true, cambios, ...(sinIa ? { tareas_sin_ia: sinIa } : {}) };
         });
     }
-    const cambios = await conformarDocumento(db, doc);
-    return { ok: true, cambios };
+    // Sin «sin IA» explícito, la política del Conformador (U-3).
+    return conPoliticaIA(modoIA, async () => {
+        const cambios = await conformarDocumento(db, doc);
+        const sinIa = politicaIA()?.bloqueos || 0;
+        return { ok: true, cambios, ...(sinIa ? { tareas_sin_ia: sinIa } : {}) };
+    });
 }
 
-/** ejecutarMantenimiento con su IA anotada a nombre de «conformador» en el contador de uso (utils/uso-ia.js). */
+/**
+ * ejecutarMantenimiento con su IA anotada a nombre de «conformador» en el contador de uso (utils/uso-ia.js) y bajo
+ * la política de IA del Conformador (U-3).
+ */
 export function ejecutarMantenimiento(...args) {
-    return conOrigenIA('conformador', () => ejecutarMantenimientoInterno(...args));
+    return conOrigenIA('conformador', () => conPoliticaIA(modoIA, () => ejecutarMantenimientoInterno(...args)));
 }
 
 /** conformarAlIngerir con su IA anotada a nombre de «conformador» en el contador de uso (utils/uso-ia.js). */

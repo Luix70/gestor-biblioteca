@@ -79,6 +79,8 @@ export const AJUSTES = {
     // --- Mantenimiento (Conformador) ---
     MANTENIMIENTO_REPOSO_MS: 300000, // Inbox inactivo necesario antes de una pasada (5 min)
     MANTENIMIENTO_LOTE: 25,          // documentos por pasada (disparo automático)
+    CONFORMADOR_IA: 'todas',         // IA que puede usar el Conformador: todas | gratis | ninguna (el panel la cambia y la guarda; encargo 20, U-3 — la de serie la decide el propietario)
+    CONFORMADOR_ESPERA_IA_MIN: 120,  // minutos que se aparta una ficha que se quedó sin IA antes de reintentarla
     // Recuento de libros guardado en autores/editoriales (utils/recuentos-entidades.js): la campaña «recuentos» lo
     // rehace COMPLETO cada tantas horas (las acciones del panel, la edición, el borrado y la ingesta ya lo
     // actualizan al momento; esto concilia lo que cambian el Conformador, otras campañas y los scripts).

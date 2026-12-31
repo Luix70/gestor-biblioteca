@@ -136,7 +136,9 @@ function descubrir(prefijos) {
     for (const c of out.sort((a, b) => a.env.localeCompare(b.env, undefined, { numeric: true }))) if (!vistos.has(c.valor)) { vistos.add(c.valor); u.push(c); }
     return u;
 }
-const mask = (s) => s.length <= 10 ? '••••' : `${s.slice(0, 4)}…${s.slice(-4)}`;
+// Nada de la clave sale al navegador (encargo 20, U-13: antes iban sus 4 primeros y 4 últimos caracteres): la
+// identifica el nombre de su variable (`id`). El campo `masked` se conserva por forma de la respuesta.
+const mask = () => '••••';
 
 /** Lista de CANDIDATOS (una entrada por clave) en orden base de config (free→paid). id = nombre de la env. */
 function candidatos() {
@@ -484,6 +486,11 @@ export async function estadoVision() {
     const ahora = Date.now();
     return candidatos().map(c => ({
         id: c.id, etiqueta: c.etiqueta, tier: c.tier, modelo: c.modelo, masked: c.masked,
+        // Para qué sirve (encargo 20, U-16): `soloTexto` = no ve imágenes (Groq: solo la rotación de texto, CDU y
+        // descripciones); `soloTranscribe` = su modelo de visión solo transcribe y otro de texto interpreta (Qwen-OCR).
+        // Con solo uno de estos activo NO queda un gratuito para la visión. Campos añadidos.
+        soloTexto: !!c.prov.soloTexto,
+        soloTranscribe: c.prov.tipo === 'ocr-texto',
         enabled: activoSegun(aj, c),
         nuevo: !!c.prov.desactivadoDeSerie,   // apagado hasta que lo actives (mídelo antes: scripts/comparar-vision.js)
         cooldown: (cooldownHasta[c.id] || 0) > ahora ? new Date(cooldownHasta[c.id]).toISOString() : null,

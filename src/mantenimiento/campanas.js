@@ -23,6 +23,7 @@
  */
 import fs from 'node:fs';
 import { conectarDB } from '../database.js';
+import { ObjectId } from 'mongodb';
 import { buscarMetadatosExternos } from '../utils/proveedor-metadatos.js';
 import { resolverPersona } from '../utils/resolver-persona.js';
 import { esAutorArtefacto, esTituloArtefacto } from '../utils/parsear-nombre.js';
@@ -654,7 +655,7 @@ export const CAMPANAS = [
             return (await contarDeweyPendientes(db)).total;
         },
         async ejecutarLote(db, { limite, onProgreso }) {
-            if (politicaIA()?.modo === 'ninguna') return { procesados: 0, cambios: 0, pendientes: (await contarDeweyPendientes(db)).total };
+            if (politicaIA()?.modo === 'ninguna') return { procesados: 0, cambios: 0, pendientes: (await contarDeweyPendientes(db)).total, sinIA: true };
             const r = await revisarTandaDewey(db, { limite, soloGratis: politicaIA()?.modo !== 'todas', onProgreso });
             if (r.sinIA) console.log('🎯 [Campaña revisar-dewey] IA no disponible ahora: sigue más tarde.');
             return { procesados: r.procesados, cambios: r.cambios, pendientes: r.pendientes, sinIA: !!r.sinIA };
@@ -675,18 +676,26 @@ export const CAMPANAS = [
             return db.collection('biblioteca').countDocuments(FILTRO_SIDECARS_DESACTUALIZADOS);
         },
         async ejecutarLote(db, { limite, onProgreso }) {
-            const docs = await db.collection('biblioteca').find(FILTRO_SIDECARS_DESACTUALIZADOS).limit(limite).toArray();
-            let procesados = 0, cambios = 0;
+            // Los que fallan (una carpeta sin permiso de escritura…) se apartan unas horas en memoria y se DICE: antes el
+            // fallo se tragaba y el mismo documento encabezaba cada tanda para siempre (encargo 20, U-1).
+            const apartados = idsSidecarsApartados();
+            const filtro = apartados.length ? { $and: [FILTRO_SIDECARS_DESACTUALIZADOS, { _id: { $nin: apartados } }] } : FILTRO_SIDECARS_DESACTUALIZADOS;
+            const docs = await db.collection('biblioteca').find(filtro).limit(limite).toArray();
+            let procesados = 0, cambios = 0, fallidos = 0;
             for (const doc of docs) {
                 try {
                     const r = await regenerarSidecarsDoc(db, doc, carpetaDeDoc(doc));
                     if (r.ok) cambios++;   // (sinCarpeta también se sella, para que la cola drene)
-                } catch { /* omitir este doc; se reintentará en la próxima pasada */ }
+                } catch (e) {
+                    fallidos++;
+                    sidecarsFallidos.set(String(doc._id), Date.now() + SIDECARS_APARTADO_MS);
+                    console.warn(`   ⚠️ sidecars de «${doc.titulo || doc._id}» (${doc._id}): ${e.message} — apartado ${SIDECARS_APARTADO_MS / 3600000} h`);
+                }
                 procesados++;
                 if (onProgreso) onProgreso(procesados, docs.length);
             }
             const pendientes = await db.collection('biblioteca').countDocuments(FILTRO_SIDECARS_DESACTUALIZADOS);
-            return { procesados, cambios, pendientes };
+            return { procesados, cambios, pendientes, ...(fallidos ? { fallidos } : {}), apartados: idsSidecarsApartados().length };
         },
     },
 
@@ -772,7 +781,7 @@ export const CAMPANAS = [
         },
         async ejecutarLote(db, { limite, onProgreso }) {
             // Sin IA no hay nada que deducir (los códigos que la tabla sabe traducir ya no están pendientes).
-            if (politicaIA()?.modo === 'ninguna') return { procesados: 0, cambios: 0, pendientes: await contarEquivalenciasPendientes(db) };
+            if (politicaIA()?.modo === 'ninguna') return { procesados: 0, cambios: 0, pendientes: await contarEquivalenciasPendientes(db), sinIA: true };
             const r = await precalentarEquivalencias(db, { limite, onProgreso });
             return { procesados: r.procesados, cambios: r.cambios, pendientes: r.pendientes };
         },
@@ -823,23 +832,56 @@ export async function fijarCampanasEncendidas(db, encendidas) {
 }
 
 /** Guarda el ajuste de UNA campaña (activa/lote/cadenciaMin). Solo campos válidos. */
+// Topes de lo que se puede guardar (encargo 20, U-5): fuera de ellos → 400, nunca un recorte callado.
+export const LOTE_CAMPANA_MAX = 2000;
+export const CADENCIA_CAMPANA_MAX_MIN = 7 * 24 * 60;   // una semana
+
+/**
+ * Guarda el ajuste de UNA campaña (activa/lote/cadenciaMin/ia). Lo que no vale se RECHAZA con su motivo (antes se
+ * recortaba o ignoraba contestando ok) y la respuesta trae `ajuste`, cómo ha quedado.
+ */
 export async function guardarAjusteCampana(db, id, cambios = {}) {
-    if (!PORID.has(id)) return { ok: false, motivo: 'campaña desconocida' };
+    if (!PORID.has(id)) return { ok: false, codigo: 404, motivo: 'campaña desconocida' };
+    const camp = PORID.get(id);
     const set = {};
-    if (typeof cambios.activa === 'boolean') set[`campanas.${id}.activa`] = cambios.activa;
-    if (Number.isFinite(Number(cambios.lote))) set[`campanas.${id}.lote`] = Math.max(1, Math.min(2000, Number(cambios.lote)));
-    if (Number.isFinite(Number(cambios.cadenciaMin))) set[`campanas.${id}.cadenciaMin`] = Math.max(1, Number(cambios.cadenciaMin));
-    if (MODOS_IA.includes(cambios.ia) && usaIA(PORID.get(id))) set[`campanas.${id}.ia`] = cambios.ia;
+    const errores = [];
+    const entero = (v) => (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')) && Number.isInteger(Number(v));
+    if ('activa' in cambios) {
+        if (typeof cambios.activa === 'boolean') set[`campanas.${id}.activa`] = cambios.activa;
+        else errores.push('activa: true o false');
+    }
+    if ('lote' in cambios) {
+        if (entero(cambios.lote) && Number(cambios.lote) >= 1 && Number(cambios.lote) <= LOTE_CAMPANA_MAX) set[`campanas.${id}.lote`] = Number(cambios.lote);
+        else errores.push(`lote: un entero de 1 a ${LOTE_CAMPANA_MAX}`);
+    }
+    if ('cadenciaMin' in cambios) {
+        if (entero(cambios.cadenciaMin) && Number(cambios.cadenciaMin) >= 1 && Number(cambios.cadenciaMin) <= CADENCIA_CAMPANA_MAX_MIN) set[`campanas.${id}.cadenciaMin`] = Number(cambios.cadenciaMin);
+        else errores.push(`cadenciaMin: un entero de 1 a ${CADENCIA_CAMPANA_MAX_MIN} minutos`);
+    }
+    if ('ia' in cambios) {
+        if (!usaIA(camp)) errores.push('ia: esta campaña no usa IA');
+        else if (MODOS_IA.includes(cambios.ia)) set[`campanas.${id}.ia`] = cambios.ia;
+        else errores.push(`ia: ${MODOS_IA.join(', ')}`);
+    }
+    if (errores.length) return { ok: false, motivo: errores.join('; '), errores };
     if (!Object.keys(set).length) return { ok: false, motivo: 'nada que guardar' };
     await db.collection('ajustes').updateOne({ _id: AJUSTES_ID }, { $set: set }, { upsert: true });
-    return { ok: true };
+    return { ok: true, ajuste: (await leerAjustesCampanas(db))[id] };
+}
+
+/** ¿Existe una campaña con ese id? (ejecutar/completar contestan 404 si no: encargo 20, U-2). */
+export function existeCampana(id) {
+    return PORID.has(id);
 }
 
 // ── CONTEO DE PENDIENTES ────────────────────────────────────────────────────────────────────
 
 /** Filtro completo (candidatos + NO sellados a la versión actual) de una campaña por-documento. */
 function filtroConSello(camp, base) {
-    return { $and: [base, { $or: [{ [`campanas.${camp.id}`]: { $exists: false } }, { [`campanas.${camp.id}`]: { $ne: camp.version } }] }] };
+    const partes = [base, { $or: [{ [`campanas.${camp.id}`]: { $exists: false } }, { [`campanas.${camp.id}`]: { $ne: camp.version } }] }];
+    // Con el CANDADO (`locked`, fijado por una persona) ninguna campaña de fichas lo toca, como el Conformador (U-8).
+    if (camp.coleccion === 'biblioteca') partes.push({ locked: { $ne: true } });
+    return { $and: partes };
 }
 
 /** Nº de elementos que le quedan por procesar a una campaña (para el contador del panel). */
@@ -926,6 +968,24 @@ function esperaSinIA(id) {
 }
 const progreso = new Map();        // id → { enCurso, procesados, objetivo, cambios, inicio, fin } de la tanda
 
+/** Anota la espera sin IA de una campaña (la usa también «Completar»: encargo 20, U-1) y devuelve hasta cuándo. */
+export function registrarEsperaSinIA(id) {
+    return esperaSinIA(id);
+}
+
+// Sidecars que fallan: id → hasta cuándo se apartan (en memoria; un reinicio los vuelve a intentar).
+const sidecarsFallidos = new Map();
+const SIDECARS_APARTADO_MS = 6 * 3600000;
+function idsSidecarsApartados() {
+    const ahora = Date.now();
+    const ids = [];
+    for (const [id, hasta] of sidecarsFallidos) {
+        if (hasta <= ahora) sidecarsFallidos.delete(id);
+        else ids.push(new ObjectId(id));
+    }
+    return ids;
+}
+
 /**
  * Ejecuta UNA tanda (hasta `limite`) de una campaña. Cede el turno si `debeAbortar()` (llegó ingesta).
  * Publica su avance en `progreso` (lo lee el panel para pintar una barra).
@@ -952,6 +1012,7 @@ async function ejecutarTanda(db, camp, { limite, debeAbortar = async () => false
     try {
         if (camp.especial) {
             // Campaña sin iteración de documentos (descripciones): avanza por su propio callback.
+            const bloqueosAntes = politicaIA()?.bloqueos || 0;
             const r = await camp.ejecutarLote(db, {
                 limite,
                 // `cambios` (opcional): las campañas que saben en vivo cuántos llevan lo pasan, y el panel lo enseña.
@@ -964,7 +1025,13 @@ async function ejecutarTanda(db, camp, { limite, debeAbortar = async () => false
             prog.cambios = r.cambios || 0;
             prog.procesados = r.procesados ?? prog.procesados;
             if (Number.isFinite(r.pendientes)) conteos.set(id, r.pendientes);
-            return { ...r, abortado: false };
+            // Sin IA, aunque la campaña no lo diga (encargo 20, U-1: equivalencias-cdu y descripciones nunca devolvían
+            // `sinIA`): la política le negó la IA en la tanda y no cambió nada → el planificador espera, no repite.
+            const negada = (politicaIA()?.bloqueos || 0) > bloqueosAntes;
+            const sinIA = !!r.sinIA || (negada && !r.cambios);
+            // «ninguna» y la tanda no hizo NADA (refinar-cdu sin IA sí avanza: sella lo que decide sin ella).
+            const porPolitica = usaIA(camp) && politicaIA()?.modo === 'ninguna' && !r.procesados && !r.cambios && r.pendientes > 0;
+            return { ...r, abortado: false, ...(sinIA || porPolitica ? { sinIA: true } : {}), ...(porPolitica ? { sinIAPorPolitica: true } : {}) };
         }
 
         const base = await camp.candidatos(db);
@@ -1031,11 +1098,12 @@ export async function ejecutarCampanasDebidas({ debeAbortar = async () => false,
     if (!PUEDE_CAMPANAS) return { lanzadas: 0, cambios: 0 };
     let db;
     try { db = await conectarDB(); } catch { return { lanzadas: 0, cambios: 0 }; }
-    if (!(await campanasEncendidas(db))) return { lanzadas: 0, cambios: 0 };   // interruptor general apagado
-    const cfg = await leerAjustesCampanas(db);
     let lanzadas = 0, cambios = 0;
     for (const camp of CAMPANAS) {
-        const c = cfg[camp.id];
+        // El interruptor general y los ajustes se vuelven a leer ANTES DE CADA campaña (encargo 20, U-15): quien apaga
+        // una, o todas, porque está gastando no debe ver empezar la siguiente de la pasada en curso.
+        if (!(await campanasEncendidas(db))) break;   // interruptor general apagado
+        const c = (await leerAjustesCampanas(db))[camp.id];
         if (!c.activa) continue;
         const ultima = ultimaEjecucion.get(camp.id) || 0;
         if (Date.now() - ultima < c.cadenciaMin * 60000) continue; // aún no toca

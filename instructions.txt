@@ -7086,3 +7086,63 @@ Para BiblioLud (la cookie compartida): el panel antiguo renueva ahora la cookie 
 Qué cambia para un cliente: /api/descargar sin sesión y sin `s` válido → 404 (antes 200); con un `s` «sin adjuntos»,
   que=todo o adjunto= → 404; html_url dura 2 h y muere al cerrar la sesión; /recursos con «.»/«..»/vacío → 400.
   Ningún campo quitado ni renombrado.
+
+RESPUESTA AL ENCARGO 20 · 2026-12-31
+
+Conformador, campañas, IA y ajustes. Todo comprobado en el código antes de tocarlo; todo cierto salvo lo que se dice.
+Probado con la BD y las campañas simuladas (20 casos de «Completar», tanda suelta, pasada manual y Conformador; 13 de
+los ajustes). Sin desplegar al escribir esto.
+
+U-1 · CORREGIDO. «Completar» (vigilante·ejecutarCampanaCompleta) PARA y lo dice cuando una tanda terminada no baja los
+  pendientes, sea por lo que sea (sin IA, un fichero que falla siempre, un filtro que vuelve a coger lo sellado), o
+  cuando la primera no procesa nada. Con `sinIA` espera lo mismo que el planificador (registrarEsperaSinIA: se ve en
+  `esperaIAHasta`) y vuelve a probar; con la IA de la campaña en «ninguna» y nada hecho (`sinIAPorPolitica`) para.
+  Una tanda que cedió a la ingesta no cuenta. Campaña a campaña: las especiales que no decían `sinIA`
+  (equivalencias-cdu, descripciones) lo dicen ahora cuando la política les negó la IA y no cambiaron nada
+  (campanas·ejecutarTanda); revisar-dewey y equivalencias-cdu con «ninguna» devuelven `sinIA`. refinar-cdu con
+  «ninguna» sigue acabando (sella lo que decide sin IA). sidecars: el fallo de un documento ya no se traga: se
+  escribe en el registro y el documento se aparta 6 h (en memoria); la tanda devuelve `fallidos` y `apartados`.
+  Cómo acabó el último «Completar» va en GET /campanas → drenaje.ultimo {id, etiqueta, motivo, tandas, fecha}.
+U-2 · CORREGIDO. POST /campanas/<desconocida>/ejecutar y /completar → 404 «campaña desconocida».
+U-3 · CORREGIDO; LA DE SERIE LA DECIDE EL PROPIETARIO (de momento «todas», como hasta ahora; CONFORMADOR_IA en
+  config.js). El Conformador corre bajo una política de IA «todas / gratis / ninguna» (conPoliticaIA, como las
+  campañas), también al conformar una ficha recién ingerida. Se cambia con POST /api/mantenimiento/modo {ia} (solo o
+  con el modo), se guarda con el modo (ajustes/_id:'conformador'.ia) y sale en estadoConformador → `ia`. Lo que la
+  política (o la falta de servicio) deja sin IA NO se sella y la ficha se aparta 2 h (CONFORMADOR_ESPERA_IA_MIN)
+  para que no atasque la cola; si solo queda eso, el Conformador duerme hasta que venza la primera espera.
+  En el panel: selector «IA» en la tarjeta del Conformador.
+U-4 · CORREGIDO. POST /campanas/encendidas exige un booleano (400 si no).
+U-5 · CORREGIDO. POST /campanas/:id rechaza (400 + `errores`) lo que no vale: lote entero 1..2000, cadenciaMin entero
+  1..10080, activa booleano, ia de la lista y solo en campañas con IA. Responde `ajuste`, cómo ha quedado. Ojo: un
+  lote vacío desde el panel ahora es un error visible (antes se guardaba como 1).
+U-6 · CORREGIDO. estadoConformador añade `pendientes` {valor, en_espera_ia, fecha} (el último recuento, sin contar
+  otra vez), `pasada` {inicio, fin, rondas, revisados, cambios, motivo_fin} (la manual en curso o la última) y
+  `despertarPorIA`.
+U-7 · CORREGIDO. /mantenimiento/modo espera al guardado y responde `guardado` (y `aviso` si no llegó a la BD);
+  /ingesta/cdu-sin-ia y /ingesta/inspeccion-ia añaden `guardado` y `aviso`.
+U-8 · CORREGIDO. Las campañas de fichas no toman las que tienen `locked` (campanas·filtroConSello, todas las de
+  biblioteca); refinar-cdu tampoco (filtroRefinarCdu, filtroContaminados); la unión automática de versiones y de
+  misma edición frena el grupo con una ficha con candado (frenosDeGrupo → «por revisar»; a mano se puede).
+  Sin cambio: sidecars (rehacer la copia en disco no cambia la ficha) y recuentos. reidentificar-doc y reenriquecer
+  son motores que llaman las campañas: el filtro va en las campañas.
+U-9 · CORREGIDO. /uso-ia y /trafico-atlas → 403 a invitados; el panel no las pide ni enseña esas tarjetas (ni la
+  del Conformador) a un invitado. /estado: la cabecera del invitado SÍ usa el Conformador (el punto de
+  mantenimiento: `modo` y `mantenimientoManual`), así que se queda, pero un invitado recibe solo esos dos campos.
+U-10 · CORREGIDO. POST /mantenimiento: `intervalo` 0..86400 y `activar` -1|0..604800 (sin el campo, 0 como antes);
+  si no → 400. La pasada manual ya no reintenta cada 5 s sin fin: si está ocupado espera cada vez más (hasta 2 min);
+  tres errores seguidos, o solo quedar fichas que esperan IA, la paran y lo dicen (`pasada.motivo_fin`).
+U-11 · CORREGIDO. Una tanda suelta («Ahora») se detiene con POST /campanas/completar/detener (la misma de
+  «Completar»; si no hay drenaje, para la tanda: acaba la ficha en curso). GET /campanas → drenaje.tanda.
+U-12 · CORREGIDO. «Completar» mira el interruptor general antes de cada tanda (apagado → para) y se anota en la BD
+  (ajustes/_id:'campanas_drenaje'): si un reinicio lo corta, el arranque lo dice en el registro y en
+  drenaje.ultimo («interrumpido por un reinicio del servidor»). No se reanuda solo.
+U-13 · CORREGIDO. `masked` es siempre «••••»; la clave la identifica `id` (el nombre de su variable).
+U-14 · SIN CAMBIO (aceptado, como decís).
+U-15 · CORREGIDO. ejecutarCampanasDebidas vuelve a leer el interruptor general y el ajuste de cada campaña antes de
+  lanzarla.
+U-16 · CORREGIDO. /vision/proveedores añade `soloTexto` y `soloTranscribe`; el panel los enseña como etiqueta.
+Qué cambia para un cliente: 404 en ejecutar/completar desconocidas; 400 en ajustes y encendidas no válidos y en
+  /mantenimiento fuera de topes; campos añadidos `ajuste`, `guardado`, `aviso`, `ia`, `pendientes`, `pasada`,
+  `despertarPorIA`, drenaje.`tanda`/`ultimo`, `soloTexto`/`soloTranscribe`, sidecars `fallidos`/`apartados`;
+  /uso-ia y /trafico-atlas 403 a invitados; /estado de invitado con un Conformador de dos campos. Nada quitado para
+  el administrador.

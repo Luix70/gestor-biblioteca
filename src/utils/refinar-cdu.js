@@ -64,6 +64,7 @@ export function filtroContaminados({ conIA = true } = {}) {
   return {
     mantenimiento_firma: FIRMA_CONTAMINADA,
     cdu_manual: { $ne: true },
+    locked: { $ne: true },
     obra: { $in: [null] },
     $or: [{ 'refinar_cdu.v': { $ne: VERSION_REFINAR } }, ...(conIA ? [{ 'refinar_cdu.ia': { $ne: true } }] : [])],
   };
@@ -73,6 +74,7 @@ export function filtroRefinarCdu({ conIA = true } = {}) {
   return {
     tipo_recurso: 'libro',
     cdu_manual: { $ne: true },
+    locked: { $ne: true },   // con el candado, nada automático le cambia la materia (encargo 20, U-8)
     obra: { $in: [null] },
     cdu: { $regex: RE_CDU_GRUESA },
     $or: [{ 'refinar_cdu.v': { $ne: VERSION_REFINAR } }, ...(conIA ? [{ 'refinar_cdu.ia': { $ne: true } }] : [])],

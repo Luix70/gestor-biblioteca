@@ -61,7 +61,7 @@ import { enriquecerAutor } from './utils/enriquecer-autor.js';
 import { listarUbicacionesGestion, crearUbicaciones, renombrarUbicacion, moverEstanteria, fusionarEstanteria, explotarUbicacion, eliminarUbicacion, asignarUbicacion, quitarUbicacion, ordenarEstanterias, ordenarLibros, librosDeEstanteria, registrarNfcUbicacion } from './utils/gestion-ubicaciones.js';
 import { reenriquecerDoc } from './utils/reenriquecer.js';
 import { investigarIdentificador, aplicarCotejo, alcanceCompartidos } from './utils/cotejo.js';
-import { cduSinIAActivo, setCduSinIA, inspeccionIAActiva, setInspeccionIA } from './utils/ajustes-ingesta.js';
+import { cduSinIAActivo, setCduSinIA, inspeccionIAActiva, setInspeccionIA, ajusteIngestaGuardado } from './utils/ajustes-ingesta.js';
 import { analizarAFondo, aplicarAFondo } from './mantenimiento/enriquecer-a-fondo.js';
 import { conformarAlIngerir, saludDocumento, dessellarTareas } from './mantenimiento/conformador.js';
 import { carpetaDeDoc, DIR_CDU, archivoOriginal } from './mantenimiento/util-mantenimiento.js';
@@ -454,7 +454,8 @@ export function fusionarArchivosGuia(actuales, entrantes) {
 // todo lo que hay en el Inbox, la Cuarentena y la Papelera. Estas rutas son del trabajo de administración (no
 // del catálogo): mismo 403 que las demás rutas de admin, la forma de su respuesta para el admin no cambia.
 // Se quedan abiertas a invitados las lecturas del CATÁLOGO (que ya filtran NSFW) y los indicadores agregados
-// sin nombres que el panel les enseña a propósito (cabecera /estado, Dashboard, tráfico de Atlas, uso de IA).
+// sin nombres que el panel les enseña a propósito (cabecera /estado, Dashboard). El tráfico de Atlas y el uso de IA
+// pasaron a ser solo del administrador (encargo 20, U-9: «diagnósticos y mantenimiento, solo administradores»).
 //  · exactas: la ruta tal cual;  · prefijos: la ruta y todo lo que cuelga de ella («/cuarentena/…»).
 // Tipos de documento que admite el $jsonSchema de `biblioteca` (tipo_recurso): «🔀 Cambiar tipo» no guarda otro.
 const TIPOS_RECURSO = ['libro', 'revista', 'articulo', 'apuntes', 'capitulo', 'software'];
@@ -469,6 +470,8 @@ const LECTURAS_SOLO_ADMIN = new Set([
     '/editoriales/reclasificar/estado',
     // Diagnósticos (encargo 18, S-2: «el invitado no necesita ejecutar diagnósticos»): el índice de búsqueda.
     '/busqueda/estado',
+    // Consumo de IA y tráfico con Atlas (encargo 20, U-9).
+    '/uso-ia', '/trafico-atlas',
 ]);
 // (Las SELECCIONES no van aquí: cada cuenta lee las suyas y el admin todas — se filtran en sus propias rutas.)
 const PREFIJOS_SOLO_ADMIN = ['/logs', '/inbox', '/cuarentena', '/papelera', '/saneamiento', '/isbn/', '/portadas-artefacto',
@@ -540,7 +543,11 @@ export function rutasPanel() {
         } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
     });
     r.get('/estado', (req, res) => {
-        res.json({ vigilante: estadoVigilante(), conformador: estadoConformador(), cduSinIA: cduSinIAActivo(), inspeccionIA: inspeccionIAActiva(), subidas: estadoSubidas() });
+        // A un invitado, del Conformador solo lo que pinta el punto de la cabecera (modo y si hay una pasada manual):
+        // el resto (pendientes, política de IA, pasada) es de mantenimiento (encargo 20, U-9).
+        const conf = estadoConformador();
+        const conformador = req.usuario?.rol === 'admin' ? conf : { modo: conf.modo, mantenimientoManual: conf.mantenimientoManual };
+        res.json({ vigilante: estadoVigilante(), conformador, cduSinIA: cduSinIAActivo(), inspeccionIA: inspeccionIAActiva(), subidas: estadoSubidas() });
     });
 
     // Pausar / reanudar el vigilante. Body { activo: bool }.
@@ -550,11 +557,16 @@ export function rutasPanel() {
         res.json({ ok: true, ...configurarVigilante({ activo }) });
     });
 
+    // ¿Llegó a la BD? (encargo 20, U-7): `guardado` y, si no, un aviso — tras un reinicio volvería lo de antes.
+    const avisoGuardado = () => (ajusteIngestaGuardado() ? { guardado: true }
+        : { guardado: false, aviso: 'No se pudo guardar en la base de datos: vale hasta el próximo reinicio.' });
+
     // «CDU sin IA» en la ingesta: interruptor EN CALIENTE (junto al del Vigilante). Body { activo: bool }.
     r.post('/ingesta/cdu-sin-ia', async (req, res) => {
         const { activo } = req.body || {};
         if (typeof activo !== 'boolean') return res.status(400).json({ ok: false, motivo: 'falta { activo: true|false }' });
-        res.json({ ok: true, cduSinIA: await setCduSinIA(activo) });
+        const cduSinIA = await setCduSinIA(activo);
+        res.json({ ok: true, cduSinIA, ...avisoGuardado() });
     });
 
     // «Inspección con IA» de las carpetas complejas del Inbox antes de ingerirlas (agente de estructura, de serie).
@@ -562,7 +574,8 @@ export function rutasPanel() {
     r.post('/ingesta/inspeccion-ia', async (req, res) => {
         const { activo } = req.body || {};
         if (typeof activo !== 'boolean') return res.status(400).json({ ok: false, motivo: 'falta { activo: true|false }' });
-        res.json({ ok: true, inspeccionIA: await setInspeccionIA(activo) });
+        const inspeccionIA = await setInspeccionIA(activo);
+        res.json({ ok: true, inspeccionIA, ...avisoGuardado() });
     });
 
     // Ingesta por día (gráfica). ?dias=30
@@ -955,26 +968,28 @@ export function rutasPanel() {
     // Interruptor GENERAL (todas a la vez). Declarada ANTES de '/campanas/:id' para que «encendidas» no se tome por un id.
     r.post('/campanas/encendidas', async (req, res) => {
         if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
-        try { res.json(await fijarCampanasEncendidas(await conectarDB(), req.body?.encendidas !== false)); }
+        // Un booleano o nada (encargo 20, U-4): antes «"false"», 0 o null las ENCENDÍAN todas.
+        if (typeof req.body?.encendidas !== 'boolean') return res.status(400).json({ ok: false, motivo: 'encendidas: true o false' });
+        try { res.json(await fijarCampanasEncendidas(await conectarDB(), req.body.encendidas)); }
         catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     r.post('/campanas/:id', async (req, res) => {
         try {
             if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
             const r2 = await guardarAjusteCampana(await conectarDB(), req.params.id, req.body || {});
-            res.status(r2.ok ? 200 : 400).json(r2);
+            res.status(r2.ok ? 200 : (r2.codigo || 400)).json(r2);
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     r.post('/campanas/:id/ejecutar', (req, res) => {
         if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
         const r2 = ejecutarCampanaAhora(req.params.id);
-        res.status(r2.ok ? 202 : 409).json(r2);
+        res.status(r2.ok ? 202 : (r2.codigo || 409)).json(r2);
     });
     // Backfill COMPLETO (drena la campaña hasta 0 en 2º plano) y su detención.
     r.post('/campanas/:id/completar', (req, res) => {
         if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
         const r2 = ejecutarCampanaCompleta(req.params.id);
-        res.status(r2.ok ? 202 : 409).json(r2);
+        res.status(r2.ok ? 202 : (r2.codigo || 409)).json(r2);
     });
     r.post('/campanas/completar/detener', (req, res) => {
         if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });

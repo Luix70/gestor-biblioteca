@@ -109,7 +109,7 @@
               #p-activity .actmason > .card button { white-space: normal; }
             </style>
             <div class="actmason">
-              <details class="card foldcard" id="fcConformador" data-fold="open" open>
+              <details class="card foldcard admin-only" id="fcConformador" data-fold="open" open>
                 <summary><h3>🧭 Estado del Conformador</h3></summary>
                 <!-- Interruptor AUTOMÁTICO ↔ MANUAL (mismo patrón que el del Vigilante). ON = modo «diferido»: una
                      pasada de 25 documentos cada vez que el Inbox lleva un rato quieto. OFF = «apagado»: solo corre
@@ -154,7 +154,7 @@
                   el modo automático/manual no cambia.
                 </p>
               </details>
-              <details class="card foldcard" id="fcTrafico" data-fold="pc">
+              <details class="card foldcard admin-only" id="fcTrafico" data-fold="pc">
                 <summary><h3>📶 Tráfico con Atlas</h3></summary>
                 <p class="muted" style="margin-top: 0; font-size: 12px">
                   El plan gratuito de Atlas admite 10 GB de entrada y 10 GB de salida en los últimos 7 días (ventana
@@ -163,7 +163,7 @@
                 </p>
                 <div id="traficoOut"><span class="muted" style="font-size: 12px">Cargando…</span></div>
               </details>
-              <details class="card foldcard" id="fcUsoIA" data-fold="pc">
+              <details class="card foldcard admin-only" id="fcUsoIA" data-fold="pc">
                 <summary><h3>🤖 Uso de IA</h3></summary>
                 <p class="muted" style="margin-top: 0; font-size: 12px">
                   Llamadas a la IA de los últimos 30 días, por quién las hizo (cada campaña, el Conformador, la ingesta,

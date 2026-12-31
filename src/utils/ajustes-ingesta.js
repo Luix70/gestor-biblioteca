@@ -11,6 +11,10 @@ import { conectarDB } from '../database.js';
 
 let _cduSinIA = process.env.INGESTA_CDU_SIN_IA === '1'; // arranque = entorno; la BD lo pisa al cargar
 let _inspeccionIA = process.env.INSPECCION_IA !== '0';   // DE SERIE: activa salvo INSPECCION_IA=0
+let _ultimoGuardado = true;   // ¿llegó a la BD el último cambio? (encargo 20, U-7: la respuesta lo dice)
+
+/** ¿Se guardó en la BD el último cambio de un ajuste de ingesta? (si no, vale solo hasta el próximo reinicio) */
+export function ajusteIngestaGuardado() { return _ultimoGuardado; }
 
 /** Carga los ajustes persistidos (llamar UNA vez al arrancar). Lo que no esté guardado se queda con el entorno. */
 export async function cargarAjustesIngesta() {
@@ -31,7 +35,8 @@ export async function setInspeccionIA(activo) {
     try {
         await (await conectarDB()).collection('ajustes').updateOne(
             { _id: 'ingesta' }, { $set: { inspeccionIA: _inspeccionIA } }, { upsert: true });
-    } catch { /* best-effort: al menos queda en memoria para esta sesión */ }
+        _ultimoGuardado = true;
+    } catch { _ultimoGuardado = false; /* al menos queda en memoria para esta sesión */ }
     return _inspeccionIA;
 }
 
@@ -44,6 +49,7 @@ export async function setCduSinIA(activo) {
     try {
         await (await conectarDB()).collection('ajustes').updateOne(
             { _id: 'ingesta' }, { $set: { cduSinIA: _cduSinIA } }, { upsert: true });
-    } catch { /* best-effort: al menos queda en memoria para esta sesión */ }
+        _ultimoGuardado = true;
+    } catch { _ultimoGuardado = false; /* al menos queda en memoria para esta sesión */ }
     return _cduSinIA;
 }

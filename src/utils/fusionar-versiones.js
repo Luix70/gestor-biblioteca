@@ -114,6 +114,8 @@ export function clasificarGrupo(docs, { tamanos = null } = {}) {
  */
 export function frenosDeGrupo(docs, { tamanos = null } = {}) {
     if (docs.some(esPapel)) return { clase: 'revisar', motivo: 'alguno es un ejemplar en papel (no se une con otros)' };
+    // Con el CANDADO (`locked`: fijado por una persona): la unión automática no lo toca; a mano sí se puede (encargo 20, U-8).
+    if (docs.some((d) => d.locked)) return { clase: 'revisar', motivo: 'alguno está fijado a mano (candado): no se une solo' };
     // Material derivado de un libro (ejercicios, solucionario, test…): cada uno es un documento distinto aunque
     // compartan ISBN y el título empiece igual — nunca se fusionan solos.
     if (docs.some((d) => esMaterialDerivado(d.titulo))) return { clase: 'revisar', motivo: 'material derivado (ejercicios, solucionario, test…): no se fusiona solo' };
@@ -166,7 +168,7 @@ export function frenosDeGrupo(docs, { tamanos = null } = {}) {
 /** Campos que hacen falta para clasificar un grupo. */
 export const PROY_GRUPO = { isbn: 1, titulo: 1, paginas: 1, obra: 1, nombre_archivo: 1, isbn_provisional: 1, isbn_dudoso: 1, isbn_sospechoso: 1,
     fecha_ingreso: 1, formatos: 1, coleccion_numero: 1, coleccion_numero_auto: 1, ruta_base: 1, tipo_recurso: 1, naturaleza: 1, ruta_fija: 1,
-    libro_material: 1, 'adjuntos.nombre': 1, 'audios.ruta': 1, version_separada: 1 };
+    libro_material: 1, 'adjuntos.nombre': 1, 'audios.ruta': 1, version_separada: 1, locked: 1 };
 
 /** Grupos de documentos con el mismo ISBN (2 o más), sea cual sea su formato. */
 export async function gruposDeVersiones(db, { isbn = null } = {}) {

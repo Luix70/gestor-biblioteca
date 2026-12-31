@@ -626,10 +626,11 @@ app.post('/api/fichas-lectura/:id/imagen', cuerpoImagenFichaCabe, upload.single(
 // Detén un mantenimiento en curso con POST /api/mantenimiento/detener.
 // 409 si ya hay un mantenimiento manual en curso.
 app.post('/api/mantenimiento', (req, res) => {
-    const intervaloSegundos = Number(req.query.intervalo ?? req.body?.intervalo ?? 0) || 0;
-    const activarSegundos = Number(req.query.activar ?? req.query.activate ?? req.body?.activar ?? req.body?.activate ?? 0) || 0;
+    // Sin el campo vale 0 (como antes: ya, y continuo); lo que no sea un número dentro de su tope → 400 (encargo 20, U-10).
+    const intervaloSegundos = Number(req.query.intervalo ?? req.body?.intervalo ?? 0);
+    const activarSegundos = Number(req.query.activar ?? req.query.activate ?? req.body?.activar ?? req.body?.activate ?? 0);
     const r = mantenimientoManual({ intervaloSegundos, activarSegundos });
-    res.status(r.ok ? 202 : 409).json(r);
+    res.status(r.ok ? 202 : (r.codigo || 409)).json(r);
 });
 
 // Detiene el mantenimiento MANUAL en curso (o cancela uno programado) SIN tocar el modo automático/manual.
@@ -649,9 +650,10 @@ app.get('/api/mantenimiento/estado', (req, res) => {
 // Cambia el modo del Conformador en caliente (el interruptor Automático/Manual del panel) y lo PERSISTE.
 // Body: { "modo": "diferido"|"apagado"|"apagado-hasta", "hasta": "proxima-hora"|"proximo-dia"|"proxima-semana" }
 // "hasta" solo es necesario cuando modo="apagado-hasta". No para una pasada manual en curso (eso es /detener).
-app.post('/api/mantenimiento/modo', (req, res) => {
-    const { modo, hasta } = req.body || {};
-    const r = configurarConformador({ modo, hasta });
+// `ia` (encargo 20): «todas» | «gratis» | «ninguna», sola o con el modo. La respuesta dice `guardado` (si llegó a la BD).
+app.post('/api/mantenimiento/modo', async (req, res) => {
+    const { modo, hasta, ia } = req.body || {};
+    const r = await configurarConformador({ modo, hasta, ia });
     res.status(r.ok ? 200 : 400).json(r);
 });
 

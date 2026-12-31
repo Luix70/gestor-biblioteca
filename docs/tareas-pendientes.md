@@ -156,6 +156,13 @@ instructions.txt «ENCARGOS I/J/K» y «AUTORES CON EL ROL PEGADO».
   con el alternativo sucio) → `--ejecutar`
 - [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt «ENCARGOS I/J/K»)
 
+### 0.48702 Encargo 20 de BiblioLud: Conformador, campañas, IA (31-dic) — desplegar
+«Completar» para si no avanza; campañas desconocidas 404; política de IA del Conformador; ajustes validados; candado
+respetado por las campañas; consumo y tráfico solo admin.
+- [ ] Desplegar
+- [ ] DECIDIR la IA de serie del Conformador (todas / gratis / ninguna; hoy «todas»): CONFORMADOR_IA en config.js o el
+  selector del panel
+
 ### 0.48701 Encargo 19 de BiblioLud: revisión de la cookie (31-dic) — DESPLEGAR YA
 El testigo de una descarga firmada valía como sesión de la API (de administrador si la ficha la abrió uno): ya
 desplegado con el 17, así que es urgente. Corregido T-1..T-7 y los menores (revocaciones en disco, trust proxy a la

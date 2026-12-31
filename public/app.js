@@ -508,9 +508,26 @@ async function refrescarEstado() {
           : 'solo corre cuando lo lanzas en «🧹 Lanzar mantenimiento»';
     // «Estado» = lo que está haciendo AHORA la pasada manual (el modo ya lo dice el interruptor).
     const estadoTxt = conf.deteniendo ? 'deteniéndose (acaba la ronda)…' : mantManual ? 'pasada manual en curso…' : 'en reposo';
+    // Encargo 20: política de IA del Conformador (U-3), pendientes del último recuento y la pasada manual (U-6).
+    const pend = conf.pendientes;
+    const pas = conf.pasada;
+    const optIA = (v, t) => `<option value="${v}"${conf.ia === v ? ' selected' : ''}>${t}</option>`;
     $('#mEstado').innerHTML = `<table>
      <tr><td>Estado</td><td><span class="tag ${mantManual ? 'warn' : 'mut'}">${estadoTxt}</span></td></tr>
+     <tr><td>IA</td><td><select id="mIA" title="Qué IA puede usar el Conformador. Lo que se queda sin IA no se da por hecho: espera y se reintenta.">${optIA('todas', 'todas (también de pago)')}${optIA('gratis', 'solo gratuitas')}${optIA('ninguna', 'ninguna')}</select></td></tr>
+     <tr><td>Pendientes</td><td class="muted">${pend ? `${pend.valor.toLocaleString('es-ES')}${pend.en_espera_ia ? ` (${pend.en_espera_ia} esperando IA)` : ''} · ${new Date(pend.fecha).toLocaleString('es-ES')}` : '—'}</td></tr>
+     ${pas ? `<tr><td>Pasada manual</td><td class="muted">${pas.revisados} revisados · ${pas.cambios} cambios${pas.fin ? ` · ${esc(pas.motivo_fin || 'terminada')}` : ' · en curso'}</td></tr>` : ''}
      <tr><td>Última revisión</td><td class="muted">${conf.ultimaRevision ? new Date(conf.ultimaRevision).toLocaleString('es-ES') : '—'}</td></tr></table>`;
+    if ($('#mIA'))
+      $('#mIA').onchange = async (ev) => {
+        try {
+          const r2 = await api('/mantenimiento/modo', { method: 'POST', body: JSON.stringify({ ia: ev.target.value }) });
+          toast(r2.aviso || `✔ IA del Conformador: ${ev.target.value}`, r2.aviso ? 'warn' : 'ok');
+        } catch (e) {
+          toast(e.message, 'bad');
+        }
+        refrescarEstado();
+      };
     // Los botones de «Lanzar mantenimiento» solo se ofrecen cuando tienen sentido: no se puede lanzar una
     // segunda pasada (el servidor la rechazaría) ni detener una que no existe.
     if ($('#mStart')) $('#mStart').disabled = !!mantManual;
@@ -12015,7 +12032,7 @@ async function loadVision() {
     el.innerHTML = `<table><tr><th>Proveedor</th><th>Clave</th><th>Estado</th><th></th></tr>${ps
       .map(
         (p) => `<tr data-id="${esc(p.id)}">
-      <td>${esc(p.etiqueta)} <span class="tag ${p.tier === 'free' ? 'ok' : 'warn'}">${esc(p.tier)}</span>${p.nuevo && !p.enabled ? ' <span class="tag" title="Apagado de serie: mídelo antes con scripts/comparar-vision.js y actívalo aquí">nuevo · apagado</span>' : ''}<br><span class="muted mono" style="font-size:10px">${esc(p.id)} · ${esc(p.modelo)}</span></td>
+      <td>${esc(p.etiqueta)} <span class="tag ${p.tier === 'free' ? 'ok' : 'warn'}">${esc(p.tier)}</span>${p.nuevo && !p.enabled ? ' <span class="tag" title="Apagado de serie: mídelo antes con scripts/comparar-vision.js y actívalo aquí">nuevo · apagado</span>' : ''}${p.soloTexto ? ' <span class="tag" title="No ve imágenes: solo sirve para la rotación de TEXTO (CDU, descripciones). No cuenta como gratuito para la visión.">solo texto</span>' : ''}${p.soloTranscribe ? ' <span class="tag" title="Su modelo de visión solo transcribe; otro de texto interpreta">solo transcribe</span>' : ''}<br><span class="muted mono" style="font-size:10px">${esc(p.id)} · ${esc(p.modelo)}</span></td>
       <td class="mono muted">${esc(p.masked)}</td>
       <td style="font-size:12px">${p.ultimoOk ? '<span class="tag ok">último OK</span> ' : ''}${p.cooldown ? '<span class="tag bad">cooldown</span> ' : ''}${p.errores ? `<span class="muted">${p.errores} err</span>` : ''}${p.ultimoError ? `<br><span class="muted" style="font-size:10px">${esc(String(p.ultimoError).slice(0, 90))}</span>` : ''}</td>
       <td style="text-align:right;white-space:nowrap"><button class="btn vprobar" data-id="${esc(p.id)}">Probar</button> <label class="switch" style="vertical-align:middle;margin-left:6px"><input type="checkbox" class="vena" data-id="${esc(p.id)}" ${p.enabled ? 'checked' : ''}><span class="slider"></span></label></td></tr>`,
@@ -12244,8 +12261,11 @@ async function loadUsoIA() {
 }
 function loadActivity() {
   refrescarEstado();
-  loadTrafico();
-  loadUsoIA();
+  // Tráfico de Atlas y uso de IA: solo administradores (encargo 20, U-9; el servidor da 403 a un invitado).
+  if (ROL === 'admin') {
+    loadTrafico();
+    loadUsoIA();
+  }
   loadInteg();
   if (ROL === 'admin') logAuto(); // GET /logs es solo para el admin
   aplicarPliegueActividad();

@@ -42,9 +42,9 @@ import { planEscaneo, materializarEscaneo } from './utils/escaneo-a-pdf.js'; // 
 import { empaquetarImagenes, planEmpaquetado } from './utils/empaquetar-imagenes.js';
 import { conectarDB, esFalloDeConexionMongo } from './database.js';
 import { enviarACuarentena, enviarAReintentos, enviarAIlegibles, enviarADrm } from './gestor-fallos.js';
-import { ejecutarMantenimiento } from './mantenimiento/conformador.js';
+import { ejecutarMantenimiento, modoIAConformador, fijarModoIAConformador, MODOS_IA_CONFORMADOR, proximaEsperaIAConformador } from './mantenimiento/conformador.js';
 import { rellenarDescripcionesFaltantes } from './mantenimiento/backfill-descripciones.js';
-import { ejecutarCampanasDebidas, ejecutarCampana, leerAjustesCampanas, etiquetaCampana, campanaEnCurso } from './mantenimiento/campanas.js';
+import { ejecutarCampanasDebidas, ejecutarCampana, leerAjustesCampanas, etiquetaCampana, campanaEnCurso, existeCampana, campanasEncendidas, registrarEsperaSinIA } from './mantenimiento/campanas.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ = path.resolve(__dirname, '..');
@@ -96,6 +96,11 @@ const huerfanosVistos = new Map();
 let ultimaActividad = Date.now();    // último momento con actividad de ingesta
 let fondoPrimero = 'mantenimiento';  // a quién le toca primero el reposo: el Conformador o las campañas (se turnan)
 let ultimaRevisionMant = 0;          // última pasada de mantenimiento
+// Lo que se sabe del trabajo del Conformador sin volver a contar (encargo 20, U-6): el último recuento de pendientes y
+// cuándo se hizo, y lo hecho en la pasada manual en curso (o la última).
+let pendientesConformador = null;    // { valor, en_espera_ia, fecha }
+let pasadaManual = null;             // { inicio, fin, rondas, revisados, cambios, motivo_fin }
+let despertarConformadorEn = null;   // dormido porque lo que queda espera IA: cuándo volver a mirar
 // Carpetas-buzón de primer nivel que se DISUELVEN (se eliminan) cuando quedan vacías: obras
 // multivolumen (finitas, se vacían al catalogar el último tomo), carpetas de UN solo documento y
 // carpetas de imágenes (libro escaneado). NO se añaden las COLECCIONES (2+ documentos distintos),
@@ -3140,17 +3145,19 @@ function programarScan() {
 
 /** Una pasada (un lote) de mantenimiento bajo el lock compartido. No solapa con la ingesta. */
 async function ejecutarPasadaMantenimiento() {
-    if (procesando) return { ok: false, motivo: 'ocupado: hay ingesta o mantenimiento en curso' };
+    if (procesando) return { ok: false, ocupado: true, motivo: 'ocupado: hay ingesta o mantenimiento en curso' };
     // El turno pesado, sin esperar: si PreProceso está cosiendo o inspeccionando, el mantenimiento vuelve en la
     // próxima vuelta en vez de sumar su memoria a la de PreProceso (utils/turno-pesado.js).
     const soltarTurno = intentarTurno('Mantenimiento (Conformador)');
-    if (!soltarTurno) return { ok: false, motivo: `ocupado: «${estadoTurno().dueno}» en curso` };
+    if (!soltarTurno) return { ok: false, ocupado: true, motivo: `ocupado: «${estadoTurno().dueno}» en curso` };
     procesando = true;
     actividadActual = 'Mantenimiento (Conformador)';
     try {
         const r = await ejecutarMantenimiento({ debeAbortar: debeCederAIngesta });
         ultimaRevisionMant = Date.now();
         ultimaActividad = Date.now(); // reinicia el reloj: esperar REPOSO antes del siguiente lote
+        if (Number.isFinite(r.pendientes) && r.pendientes >= 0)
+            pendientesConformador = { valor: r.pendientes, en_espera_ia: r.en_espera_ia || 0, fecha: new Date().toISOString() };
 
         // Relleno perezoso de descripciones de clasificación (CDU/Dewey/LCC) en tandas pequeñas: acota
         // el coste de IA y, cuando todo está descrito, no hace ninguna llamada. MANTENIMIENTO_DESC_LOTE=0
@@ -3168,6 +3175,12 @@ async function ejecutarPasadaMantenimiento() {
             conformadorDormido = true;
             if (r.revisados > 0)
                 console.log('🧹 Conformador: cola vacía — en reposo hasta la próxima ingesta.');
+        } else if (!r.abortado && r.revisados === 0 && r.en_espera_ia && !desc.generadas) {
+            // Lo que queda espera IA (U-3): dormir hasta que venza la primera espera, sin recontar en cada vuelta.
+            conformadorDormido = true;
+            despertarConformadorEn = proximaEsperaIAConformador();
+            console.log(`🧹 Conformador: quedan ${r.pendientes} pendientes, ${r.en_espera_ia} esperando IA (política «${modoIAConformador()}»)`
+                + (despertarConformadorEn ? `; vuelve a mirar a las ${new Date(despertarConformadorEn).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}.` : '.'));
         }
         return { ok: true, ...r, descripciones: desc };
     } catch (e) {
@@ -3194,6 +3207,11 @@ async function quizasMantenimiento() {
         guardarModoConformador(); // si no, tras un reinicio volvería a cargarse la pausa ya vencida
     }
     if (modoConformador === 'apagado' || modoConformador === 'apagado-hasta') return;
+    // Dormido porque lo que quedaba esperaba IA: al vencer la espera, vuelve a probar.
+    if (conformadorDormido && despertarConformadorEn && Date.now() >= despertarConformadorEn) {
+        conformadorDormido = false;
+        despertarConformadorEn = null;
+    }
     if (procesando || conformadorDormido || mantManualEnCurso) return; // dormido = cola vacía; o ya hay manual en curso
     if (Date.now() - ultimaActividad < MANTENIMIENTO_REPOSO_MS) return;
     if (await debeCederAIngesta()) return; // prioridad a la ingesta SOLO si el vigilante está activo
@@ -3233,7 +3251,12 @@ async function quizasCampanas() {
  * Disparo MANUAL de UNA campaña (botón «Ejecutar ahora» del panel): lanza UNA tanda en segundo plano,
  * saltándose la espera de reposo pero respetando el lock y cediendo a la ingesta. Devuelve de inmediato.
  */
+// Tanda suelta en curso («Ahora»): se puede detener (encargo 20, U-11) con /campanas/completar/detener.
+let tandaManualId = null;
+let pararTandaManual = false;
+
 export function ejecutarCampanaAhora(id) {
+    if (!existeCampana(id)) return { ok: false, codigo: 404, motivo: 'campaña desconocida' };
     if (procesando || mantManualEnCurso) {
         // Mensaje INFORMATIVO: dice QUÉ tiene el lock (ingesta / mantenimiento / otra campaña).
         const quien = actividadActual || (mantManualEnCurso ? 'Mantenimiento manual' : 'otro proceso');
@@ -3243,19 +3266,27 @@ export function ejecutarCampanaAhora(id) {
     if (!soltarTurno) return { ok: false, motivo: `Ocupado: «${estadoTurno().dueno}» en curso. Se ejecuta un proceso pesado a la vez; espera a que termine.` };
     procesando = true;
     actividadActual = `Campaña: ${etiquetaCampana(id)}`;
+    tandaManualId = id;
+    pararTandaManual = false;
     (async () => {
         try {
             const db = await conectarDB();
             const cfg = await leerAjustesCampanas(db);
             const limite = (cfg[id] && cfg[id].lote) || 25; // una sola tanda del tamaño configurado
-            const r = await ejecutarCampana(db, id, { limite, debeAbortar: debeCederAIngesta });
-            console.log(`🎯 [Campaña ${id}] (manual) ${r.procesados} procesados · ${r.cambios} cambios · ${r.pendientes} pendientes.`);
+            // Cede a la ingesta y, ahora, también a la orden de detener (las campañas por fichas paran entre una y otra).
+            const debeAbortar = async () => pararTandaManual || await debeCederAIngesta();
+            const r = await ejecutarCampana(db, id, { limite, debeAbortar });
+            console.log(`🎯 [Campaña ${id}] (manual) ${r.procesados} procesados · ${r.cambios} cambios · ${r.pendientes} pendientes`
+                + (pararTandaManual ? ' · detenida por el usuario.' : '.'));
+            if (r.sinIA) registrarEsperaSinIA(id);   // el planificador espera también (U-1)
         } catch (e) {
             console.error(`Campaña ${id} (manual):`, e.message);
         } finally {
             soltarTurno();
             procesando = false;
             actividadActual = null;
+            tandaManualId = null;
+            pararTandaManual = false;
         }
     })();
     return { ok: true, mensaje: `Campaña «${etiquetaCampana(id)}» lanzada (una tanda). Verás su progreso abajo.` };
@@ -3264,6 +3295,24 @@ export function ejecutarCampanaAhora(id) {
 // ── Backfill COMPLETO de una campaña (drenaje): encadena tandas hasta pendientes=0 ────────────
 let drenajeId = null;       // id de la campaña que se está vaciando (o null)
 let pararDrenaje = false;   // señal de STOP del drenaje
+let finDrenaje = null;      // cómo acabó el último: { id, etiqueta, motivo, tandas, fecha } (encargo 20, U-1/U-12)
+
+// «Completar» se ANOTA en la BD al empezar y se borra al acabar: si un reinicio lo corta, el arranque lo dice (U-12).
+async function anotarDrenaje(id) {
+    try {
+        await (await conectarDB()).collection('ajustes').updateOne({ _id: 'campanas_drenaje' },
+            id ? { $set: { id, inicio: new Date() } } : { $unset: { id: '', inicio: '' } }, { upsert: true });
+    } catch { /* best-effort */ }
+}
+async function revisarDrenajeInterrumpido() {
+    try {
+        const d = await (await conectarDB()).collection('ajustes').findOne({ _id: 'campanas_drenaje' });
+        if (!d?.id) return;
+        finDrenaje = { id: d.id, etiqueta: etiquetaCampana(d.id), motivo: 'interrumpido por un reinicio del servidor', tandas: null, fecha: new Date().toISOString() };
+        console.log(`🎯 «Completar» de «${etiquetaCampana(d.id)}» (empezado ${new Date(d.inicio).toLocaleString('es-ES')}) se cortó con el reinicio: no se reanuda solo.`);
+        await anotarDrenaje(null);
+    } catch { /* sin BD todavía */ }
+}
 
 /**
  * Vacía una campaña ENTERA en segundo plano: repite tandas hasta que no queden pendientes, cediendo el
@@ -3271,17 +3320,29 @@ let pararDrenaje = false;   // señal de STOP del drenaje
  * Solo uno a la vez. Devuelve de inmediato; el progreso y el nº de pendientes se ven en el panel.
  */
 export function ejecutarCampanaCompleta(id) {
+    if (!existeCampana(id)) return { ok: false, codigo: 404, motivo: 'campaña desconocida' };
     if (drenajeId) return { ok: false, motivo: `Ya hay un backfill completo en curso («${etiquetaCampana(drenajeId)}»). Deténlo antes.` };
     if (procesando || mantManualEnCurso) return { ok: false, motivo: `Ocupado: «${actividadActual || 'otro proceso'}» en curso. Inténtalo cuando termine.` };
     drenajeId = id;
     pararDrenaje = false;
+    finDrenaje = null;
     const dormir = (s) => new Promise((r) => setTimeout(r, s * 1000));
+    // Espera interrumpible (la orden de detener la corta).
+    const esperarHasta = async (ts) => { while (!pararDrenaje && Date.now() < ts) await dormir(Math.min(10, Math.max(1, (ts - Date.now()) / 1000))); };
+    let motivoFin = null;
     (async () => {
+        let vueltas = 0;
         try {
             const db = await conectarDB();
-            let vueltas = 0;
+            anotarDrenaje(id);
+            // Pendientes de la tanda anterior: una tanda TERMINADA que no los baja, sea por lo que sea (sin IA, un
+            // documento que falla siempre, un filtro que vuelve a coger lo sellado…), PARA el drenaje y lo dice. Antes
+            // repetía la misma tanda cada segundo, sin fin, leyendo Atlas en cada vuelta (encargo 20, U-1).
+            let antes = null;
             console.log(`🎯 Backfill COMPLETO de «${etiquetaCampana(id)}» iniciado.`);
             while (!pararDrenaje) {
+                // El interruptor general también manda sobre «Completar» (U-12).
+                if (!(await campanasEncendidas(db))) { motivoFin = 'las campañas se apagaron con el interruptor general'; break; }
                 if (procesando || mantManualEnCurso) { await dormir(2); continue; } // otro proceso tiene el lock
                 procesando = true;
                 if (await debeCederAIngesta()) { procesando = false; await dormir(5); continue; } // prioridad a la ingesta
@@ -3299,13 +3360,43 @@ export function ejecutarCampanaCompleta(id) {
                     actividadActual = null;
                 }
                 vueltas++;
-                if (r && r.pendientes === 0) { console.log(`🎯 Backfill «${etiquetaCampana(id)}» COMPLETO (${vueltas} tandas).`); break; }
+                if (r && r.pendientes === 0) { motivoFin = 'completo'; console.log(`🎯 Backfill «${etiquetaCampana(id)}» COMPLETO (${vueltas} tandas).`); break; }
+                if (!r || r.abortado) { await dormir(5); continue; }   // cedió a la ingesta: no cuenta como tanda sin avance
+                if (r.sinIAPorPolitica) {
+                    // Con la política «ninguna» lo que queda necesita IA: esperar no lo arregla.
+                    motivoFin = `quedan ${r.pendientes} que necesitan IA y la campaña tiene la IA en «ninguna»`;
+                    console.log(`🎯 Backfill «${etiquetaCampana(id)}» PARADO: ${motivoFin}.`);
+                    break;
+                }
+                if (r.sinIA) {
+                    // Sin IA: espera lo mismo que el planificador (y se ve en `esperaIAHasta`), y vuelve a probar.
+                    const hasta = registrarEsperaSinIA(id);
+                    console.log(`🎯 Backfill «${etiquetaCampana(id)}»: sin IA disponible; espera hasta las ${new Date(hasta).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}.`);
+                    await esperarHasta(hasta);
+                    antes = null;
+                    continue;
+                }
+                if (antes !== null && r.pendientes >= antes) {
+                    motivoFin = `la última tanda no bajó los pendientes (${r.pendientes}): ${r.procesados} procesados, ${r.cambios} cambios`
+                        + (r.fallidos ? `, ${r.fallidos} con error` : '') + '. Mira el registro; el planificador lo seguirá intentando a su ritmo';
+                    console.log(`🎯 Backfill «${etiquetaCampana(id)}» PARADO: ${motivoFin}.`);
+                    break;
+                }
+                if (antes === null && r.procesados === 0) {
+                    motivoFin = `la tanda no procesó nada y quedan ${r.pendientes} pendientes (¿sin IA con la política «ninguna»?)`;
+                    console.log(`🎯 Backfill «${etiquetaCampana(id)}» PARADO: ${motivoFin}.`);
+                    break;
+                }
+                antes = r.pendientes;
                 await dormir(1);
             }
-            if (pararDrenaje) console.log(`🎯 Backfill «${etiquetaCampana(id)}» detenido por el usuario.`);
+            if (pararDrenaje) { motivoFin = 'detenido por el usuario'; console.log(`🎯 Backfill «${etiquetaCampana(id)}» detenido por el usuario.`); }
         } catch (e) {
+            motivoFin = 'error: ' + e.message;
             console.error(`Backfill ${id}:`, e.message);
         } finally {
+            finDrenaje = { id, etiqueta: etiquetaCampana(id), motivo: motivoFin || 'terminado', tandas: vueltas, fecha: new Date().toISOString() };
+            anotarDrenaje(null);
             drenajeId = null;
             pararDrenaje = false;
         }
@@ -3313,24 +3404,43 @@ export function ejecutarCampanaCompleta(id) {
     return { ok: true, mensaje: `Backfill completo de «${etiquetaCampana(id)}» en marcha (se detiene solo al llegar a 0).` };
 }
 
-/** Detiene el backfill completo en curso (si lo hay). */
+/** Detiene el backfill completo en curso (si lo hay) o, si no, la tanda suelta en curso («Ahora», U-11). */
 export function pararCampanaCompleta() {
-    if (!drenajeId) return { ok: false, motivo: 'no hay ningún backfill completo en curso' };
-    pararDrenaje = true;
-    return { ok: true, mensaje: `Deteniendo el backfill de «${etiquetaCampana(drenajeId)}»…` };
+    if (drenajeId) {
+        pararDrenaje = true;
+        return { ok: true, mensaje: `Deteniendo el backfill de «${etiquetaCampana(drenajeId)}»…` };
+    }
+    if (tandaManualId) {
+        pararTandaManual = true;
+        return { ok: true, mensaje: `Deteniendo la tanda de «${etiquetaCampana(tandaManualId)}»: acaba la ficha en curso y para.` };
+    }
+    return { ok: false, motivo: 'no hay ningún backfill completo ni tanda en curso' };
 }
 
-/** Estado del backfill completo (para el panel). */
+/** Estado del backfill completo (para el panel). `tanda` = la tanda suelta en curso; `ultimo` = cómo acabó el último. */
 export function estadoDrenaje() {
-    return { id: drenajeId, etiqueta: drenajeId ? etiquetaCampana(drenajeId) : null };
+    return {
+        id: drenajeId, etiqueta: drenajeId ? etiquetaCampana(drenajeId) : null,
+        tanda: tandaManualId ? { id: tandaManualId, etiqueta: etiquetaCampana(tandaManualId), deteniendo: pararTandaManual } : null,
+        ultimo: finDrenaje,
+    };
 }
 
 /**
  * Disparo MANUAL del Conformador (vía API): vacía TODO el backlog en segundo plano, lote a lote,
  * saltándose la espera de inactividad. Cede a la ingesta entre lotes. Devuelve de inmediato.
  */
+// Topes de la pasada manual (encargo 20, U-10).
+export const MANT_INTERVALO_MAX_S = 24 * 3600;
+export const MANT_ACTIVAR_MAX_S = 7 * 24 * 3600;
+
 export function mantenimientoManual({ intervaloSegundos = 0, activarSegundos = 0 } = {}) {
     if (mantManualEnCurso) return { ok: false, motivo: 'ya hay un mantenimiento manual en curso' };
+    const intN = Number(intervaloSegundos), actN = Number(activarSegundos);
+    if (!Number.isFinite(intN) || intN < 0 || intN > MANT_INTERVALO_MAX_S)
+        return { ok: false, codigo: 400, motivo: `intervalo: segundos entre rondas, de 0 a ${MANT_INTERVALO_MAX_S}` };
+    if (!Number.isFinite(actN) || (actN !== -1 && (actN < 0 || actN > MANT_ACTIVAR_MAX_S)))
+        return { ok: false, codigo: 400, motivo: `activar: 0 (ya), -1 (al quedar el Inbox inactivo) o segundos hasta ${MANT_ACTIVAR_MAX_S}` };
     mantManualEnCurso = true;
     pararMantManual = false;
     conformadorDormido = false; // forzar aunque la cola pareciera vacía
@@ -3352,14 +3462,38 @@ export function mantenimientoManual({ intervaloSegundos = 0, activarSegundos = 0
 
             // — Rondas de LOTE, cediendo a la ingesta y reintentando hasta vaciar el backlog —
             console.log(`🧹 Mantenimiento manual iniciado (${seg > 0 ? `pausa ${seg}s entre rondas de ${lote}` : 'continuo, sin pausa'}).`);
+            pasadaManual = { inicio: new Date().toISOString(), fin: null, rondas: 0, revisados: 0, cambios: 0, motivo_fin: null };
+            let esperaOcupado = 5, erroresSeguidos = 0;
             while (!pararMantManual) {
                 const r = await ejecutarPasadaMantenimiento();
-                if (!r.ok || r.abortado) { await dormir(Math.max(seg, 5)); continue; } // ocupado/cedió → reintenta
-                if (r.pendientes === 0) { console.log('🧹 Mantenimiento manual finalizado: backlog vacío.'); break; }
+                if (!r.ok) {
+                    // Ocupado (ingesta, otra campaña, PreProceso): espera cada vez más, hasta 2 min. Un ERROR de verdad
+                    // (la BD no responde…) tres veces seguidas → para y lo dice (antes reintentaba cada 5 s sin fin).
+                    if (!r.ocupado && ++erroresSeguidos >= 3) { pasadaManual.motivo_fin = 'error: ' + r.motivo; break; }
+                    await dormir(Math.max(seg, esperaOcupado));
+                    esperaOcupado = Math.min(esperaOcupado * 2, 120);
+                    continue;
+                }
+                erroresSeguidos = 0;
+                esperaOcupado = 5;
+                if (r.abortado) { await dormir(Math.max(seg, 5)); continue; } // cedió a la ingesta → reintenta
+                pasadaManual.rondas++;
+                pasadaManual.revisados += r.revisados || 0;
+                pasadaManual.cambios += r.cambios || 0;
+                if (r.pendientes === 0) { pasadaManual.motivo_fin = 'completo'; console.log('🧹 Mantenimiento manual finalizado: backlog vacío.'); break; }
+                if (!r.revisados && r.en_espera_ia) {
+                    // Lo que queda espera IA (política del Conformador): repetir no adelanta nada.
+                    pasadaManual.motivo_fin = `quedan ${r.pendientes} pendientes; ${r.en_espera_ia} esperan IA (política «${modoIAConformador()}»)`;
+                    console.log(`🧹 Mantenimiento manual PARADO: ${pasadaManual.motivo_fin}.`);
+                    break;
+                }
                 if (seg > 0) await dormir(seg);
             }
-            if (pararMantManual) console.log('🧹 Mantenimiento manual detenido por el usuario.');
-        } finally { mantManualEnCurso = false; pararMantManual = false; }
+            if (pararMantManual) { pasadaManual.motivo_fin = 'detenido por el usuario'; console.log('🧹 Mantenimiento manual detenido por el usuario.'); }
+        } finally {
+            if (pasadaManual) { pasadaManual.fin = new Date().toISOString(); pasadaManual.motivo_fin ||= 'terminado'; }
+            mantManualEnCurso = false; pararMantManual = false;
+        }
     })().catch(e => { mantManualEnCurso = false; pararMantManual = false; console.error('Mantenimiento manual:', e.message); });
 
     const cuando = activar === -1 ? 'cuando el Inbox quede inactivo' : activar > 0 ? `en ${activar}s` : 'inmediatamente';
@@ -3408,10 +3542,12 @@ async function guardarModoConformador() {
     try {
         await (await conectarDB()).collection('ajustes').updateOne(
             { _id: 'conformador' },
-            { $set: { modo: modoConformador, apagadoHasta: conformadorApagadoHasta, fecha: new Date() } },
+            { $set: { modo: modoConformador, apagadoHasta: conformadorApagadoHasta, ia: modoIAConformador(), fecha: new Date() } },
             { upsert: true });
+        return true;
     } catch (e) {
         console.error('Conformador: no se pudo guardar el modo (queda solo en memoria):', e.message);
+        return false;
     }
 }
 
@@ -3421,6 +3557,7 @@ async function cargarModoConformador() {
         const d = await (await conectarDB()).collection('ajustes').findOne({ _id: 'conformador' });
         if (!d || !MODOS_CONFORMADOR.includes(d.modo)) return false;
         if (modoCambiadoEnSesion) return true; // ya lo eligió alguien en el panel mientras cargaba
+        if (MODOS_IA_CONFORMADOR.includes(d.ia)) fijarModoIAConformador(d.ia);   // su política de IA (U-3)
         modoConformador = d.modo;
         conformadorApagadoHasta = d.modo === 'apagado-hasta' ? (Number(d.apagadoHasta) || null) : null;
         // Una pausa temporal sin fecha no podría vencer nunca: se trata como manual. (Si ya venció mientras la
@@ -3440,7 +3577,19 @@ async function cargarModoConformador() {
  * @param {'diferido'|'apagado'|'apagado-hasta'} opts.modo
  * @param {'proxima-hora'|'proximo-dia'|'proxima-semana'} [opts.hasta] — requerido si modo='apagado-hasta'
  */
-export function configurarConformador({ modo, hasta } = {}) {
+export async function configurarConformador({ modo, hasta, ia } = {}) {
+    // `ia` (encargo 20, U-3): la política de IA del Conformador, sola o junto con el modo.
+    if (ia !== undefined && !MODOS_IA_CONFORMADOR.includes(ia))
+        return { ok: false, motivo: `IA inválida: "${ia}". Valores: ${MODOS_IA_CONFORMADOR.join(', ')}.` };
+    if (modo === undefined && ia !== undefined) {
+        fijarModoIAConformador(ia);
+        modoCambiadoEnSesion = true;
+        conformadorDormido = false;          // con otra política, lo que esperaba IA puede avanzar
+        despertarConformadorEn = null;
+        console.log(`🧹 Conformador: IA → ${ia}`);
+        const guardado = await guardarModoConformador();
+        return { ok: true, ...estadoConformador(), guardado, ...(guardado ? {} : { aviso: 'No se pudo guardar en la base de datos: vale hasta el próximo reinicio.' }) };
+    }
     if (!MODOS_CONFORMADOR.includes(modo))
         return { ok: false, motivo: `Modo inválido: "${modo}". Valores: diferido, apagado, apagado-hasta.` };
 
@@ -3455,14 +3604,16 @@ export function configurarConformador({ modo, hasta } = {}) {
 
     modoConformador = modo;
     modoCambiadoEnSesion = true;
+    if (ia !== undefined) fijarModoIAConformador(ia);
     if (modo === 'diferido') conformadorDormido = false;      // permitir que el auto compruebe pronto
-    guardarModoConformador();                                 // en segundo plano: la respuesta no espera a Atlas
 
     const info = modo === 'apagado-hasta'
         ? `apagado hasta ${new Date(conformadorApagadoHasta).toLocaleString('es-ES')}`
         : modo;
     console.log(`🧹 Conformador: modo → ${info}`);
-    return { ok: true, ...estadoConformador() };
+    // Se ESPERA al guardado y se dice si no se pudo (U-7): tras un reinicio volvería el modo anterior.
+    const guardado = await guardarModoConformador();
+    return { ok: true, ...estadoConformador(), guardado, ...(guardado ? {} : { aviso: 'No se pudo guardar en la base de datos: vale hasta el próximo reinicio.' }) };
 }
 
 /** Devuelve el estado actual del Conformador (para GET /api/mantenimiento/estado y el panel). */
@@ -3475,6 +3626,12 @@ export function estadoConformador() {
         reposoMs: MANTENIMIENTO_REPOSO_MS,                   // para que el panel diga «tras N min» sin adivinarlo
         apagadoHasta: conformadorApagadoHasta ? new Date(conformadorApagadoHasta).toISOString() : null,
         ultimaRevision: ultimaRevisionMant ? new Date(ultimaRevisionMant).toISOString() : null,
+        // Encargo 20: la política de IA (U-3), el último recuento de pendientes sin volver a contar y lo hecho en la
+        // pasada manual en curso o la última (U-6). Campos añadidos.
+        ia: modoIAConformador(),
+        pendientes: pendientesConformador,
+        pasada: pasadaManual,
+        despertarPorIA: despertarConformadorEn ? new Date(despertarConformadorEn).toISOString() : null,
     };
 }
 
@@ -3583,6 +3740,7 @@ export async function iniciarVigilante() {
     // Modo guardado desde el panel. Va DESPUÉS de montar el vigilante para que un Atlas lento no retrase la
     // vigilancia del Inbox; mientras tanto rige el del .env, y da igual: el automático exige 5 min de reposo.
     const guardado = await cargarModoConformador();
+    revisarDrenajeInterrumpido();   // ¿un «Completar» cortado por el reinicio? (U-12)
     const origen = guardado ? 'elegido en el panel' : 'del .env';
     if (modoConformador === 'diferido') {
         console.log(`🧹 Conformador AUTOMÁTICO (${origen}): una pasada tras ${Math.round(MANTENIMIENTO_REPOSO_MS / 1000)}s de Inbox inactivo.`);
