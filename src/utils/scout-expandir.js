@@ -273,8 +273,10 @@ let contador = 0;
  * Expande UN comprimido de `dir` (su primera parte `nombre`). Devuelve
  *   { ok:true, resultado:<ruta de la carpeta o fichero>, ficheros:N, borradas:[partes] }  o  { ok:false, motivo }.
  * Nada se borra si la verificación no cuadra.
+ * `conservarPartes`: no borra las partes; las devuelve en `partes` para que quien llama las lleve a la Papelera (las
+ * utilidades del Inbox, encargo 23 de BiblioLud: allí nada se borra, todo va a la Papelera).
  */
-export async function expandirComprimido(dir, nombre, hermanos) {
+export async function expandirComprimido(dir, nombre, hermanos, { conservarPartes = false } = {}) {
   const p = primeraParte(nombre, hermanos);
   if (!p) return { ok: false, motivo: 'no es la primera parte de un comprimido' };
   const partes = partesDe(nombre, hermanos);
@@ -317,6 +319,7 @@ export async function expandirComprimido(dir, nombre, hermanos) {
       await fs.rename(tmp, resultado);
     }
     // Verificado y colocado: fuera el comprimido, con todas sus partes.
+    if (conservarPartes) return { ok: true, resultado, ficheros: salidos.length, borradas: [], partes };
     for (const parte of partes) await fs.rm(path.join(dir, parte), { force: true });
     return { ok: true, resultado, ficheros: salidos.length, borradas: partes };
   } catch (e) {

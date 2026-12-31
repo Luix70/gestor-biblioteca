@@ -14,7 +14,7 @@ import { fileURLToPath } from 'url';
 import { ingestarRecurso } from './servicio-ingesta.js';
 import { agrupar, esImagen, filtrarDuplicadosNombre } from './utils/agrupador.js';
 import { discriminarMultivolumenes } from './utils/multivolumen.js';
-import { extraerArchivoComic as extraerComprimido, listarComprimido, ficherosDelListado } from './utils/extraer-archivo.js';
+import { extraerArchivoComic as extraerComprimido, listarComprimido, ficherosDelListado, entradasQueFaltan } from './utils/extraer-archivo.js';
 import { esComprimidoDeImagenes, destinoComic } from './utils/comprimido-imagenes.js';
 import { esCdDePrograma, esCarpetaCdDePrograma } from './utils/cd-de-programa.js';
 import { moverArbol, destinoLibre } from './utils/mover-arbol.js';
@@ -1877,19 +1877,7 @@ async function espacioLibre(dir) {
     try { const s = await fs.statfs(dir); return Number(s.bavail) * Number(s.bsize); } catch { return null; }
 }
 
-/**
- * Entradas del listado de un comprimido que NO están en `dir` tras extraerlo (como fichero o como carpeta). Se salta
- * «.»/«./» (la raíz que lista un ISO) y el prefijo «./» de algunos tar.
- */
-async function entradasQueFaltan(dir, entradas) {
-    const faltan = [];
-    for (const e of entradas) {
-        const rel = String(e).replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/+$/, '');
-        if (!rel || rel === '.') continue;
-        if (!(await rutaExiste(path.join(dir, rel)))) faltan.push(rel);
-    }
-    return faltan;
-}
+// `entradasQueFaltan` vive en utils/extraer-archivo.js: la usan también las utilidades del Inbox (encargo 23, X-5).
 
 /**
  * Abre UN comprimido junto a sí mismo. Devuelve { ok:true, anidados } (anidados = los comprimidos de DENTRO que a su
@@ -2372,7 +2360,10 @@ export async function materializarDesgloseGuiado(dir, d = {}, { dePersona = fals
 async function materializarAdjuntos(dir, guia) {
     // Se agrupa al revés: un documento puede llevarse VARIAS carpetas.
     const porDoc = new Map();
+    // Nombres de ESTA carpeta, nada de rutas: «..» o una barra sacarían el documento o el material de ella.
+    const nombreSimple = (n) => typeof n === 'string' && n && n !== '.' && n !== '..' && !SEPARADOR.test(n);
     for (const [carpeta, doc] of Object.entries(guia.adjuntos || {})) {
+        if (!nombreSimple(carpeta) || !nombreSimple(doc)) { console.warn(`  ⚠️  adjuntos: «${carpeta}» → «${doc}» no son nombres de esta carpeta; se ignora.`); continue; }
         if (!porDoc.has(doc)) porDoc.set(doc, []);
         porDoc.get(doc).push(carpeta);
     }
@@ -2624,6 +2615,12 @@ async function empaquetarGuiasAnidadas(dir, nivel = 8) {
         const sub = path.join(dir, e.name);
         let guia;
         try { guia = await leerGuia(sub); } catch { guia = null; }
+        // ADJUNTOS A CUALQUIER PROFUNDIDAD (encargo 23 de BiblioLud, X-12): solo se cumplían en la raíz y en el primer
+        // nivel, y el panel deja ponerlos en cualquiera. Como en el primer nivel: con cualquier acción, antes que ella.
+        if (guia?.adjuntos && Object.keys(guia.adjuntos).length && !['intacta', 'software', 'omitir'].includes(guia.accion)) {
+            await materializarAdjuntos(sub, guia);
+            try { guia = await leerGuia(sub); } catch { guia = null; }
+        }
         if (guia?.accion === 'empaquetar') {
             if (await carpetaEstable(sub)) await empaquetarCarpetaGuiada(sub, guia);
             continue;
@@ -2882,18 +2879,37 @@ async function procesarGruposGuia(dir = INBOX, nivel = 8) {
     try { guia = await leerGuia(dir); } catch { guia = null; }
     if (!guia || !guia.grupos || !guia.grupos.length) return;
     if (!(await carpetaEstable(dir))) return;
+    const pendientes = [];   // grupos que no se pudieron mover enteros: se conservan en la guía
     for (const grupo of guia.grupos) {
-        const nombre = (grupo.nombre || (grupo.tipo === 'obra' ? 'Obra' : 'Audiolibro')).replace(/[/\\:*?"<>|]/g, '_');
-        const destino = path.join(dir, nombre);
+        // El nombre es la subcarpeta y el título: nunca «.», «..» ni oculto (saldría de la carpeta o desaparecería).
+        let nombre = String(grupo.nombre || '').replace(/[/\\:*?"<>|]/g, '_').trim();
+        if (!nombre || nombre.startsWith('.')) nombre = grupo.tipo === 'obra' ? 'Obra' : 'Audiolibro';
         const presentes = [];
-        for (const rel of grupo.archivos) { const a = path.join(dir, ...rel.split('/')); if (await rutaExiste(a)) presentes.push(a); }
+        for (const rel of grupo.archivos) {
+            const partes = String(rel).split('/');
+            if (partes.some((p) => !p || p === '.' || p === '..')) continue;   // nunca fuera de esta carpeta
+            const a = path.join(dir, ...partes);
+            if (await rutaExiste(a)) presentes.push(a);
+        }
         if (!presentes.length) continue; // ya movidos/desaparecidos → se descarta al vaciar grupos
+        // Encargo 23 de BiblioLud (X-10): una subcarpeta que YA existe no se reutiliza. Dos grupos «Audiolibro» acababan
+        // en la misma, y el vigilante los catalogaba como uno.
+        const destino = await nombreLibre(dir, nombre);
         await fs.mkdir(destino, { recursive: true });
-        for (const a of presentes) await fs.rename(a, await nombreLibre(destino, path.basename(a))).catch(() => {});
-        if (grupo.tipo === 'obra') await escribirGuia(destino, { accion: 'obra' }).catch(() => {});
-        console.log(`  🧩 Grupo «${nombre}» (${grupo.tipo}): ${presentes.length} fichero(s) → subcarpeta (se agrupará como una unidad).`);
+        const fallidos = [];
+        for (const a of presentes) {
+            try { await fs.rename(a, await nombreLibre(destino, path.basename(a))); }
+            catch (err) { fallidos.push(path.relative(dir, a).split(path.sep).join('/')); console.warn(`  ⚠️  Grupo «${nombre}»: no se pudo mover «${path.basename(a)}» (${err.message}).`); }
+        }
+        if (fallidos.length) pendientes.push({ ...grupo, archivos: fallidos });
+        // Si la subcarpeta tomó otro nombre (« (2)»), la obra conserva el título del grupo.
+        if (grupo.tipo === 'obra') {
+            const perfil = path.basename(destino) !== nombre ? { obra: nombre } : undefined;
+            await escribirGuia(destino, { accion: 'obra', ...(perfil ? { perfil } : {}) }).catch(() => {});
+        }
+        console.log(`  🧩 Grupo «${nombre}» (${grupo.tipo}): ${presentes.length - fallidos.length} fichero(s) → «${path.basename(destino)}/» (se agrupará como una unidad).`);
     }
-    await escribirGuia(dir, { ...guia, grupos: [] }).catch(() => {}); // grupos consumidos
+    await escribirGuia(dir, { ...guia, grupos: pendientes }).catch(() => {}); // grupos consumidos (los fallidos, se quedan)
 }
 
 async function procesarCola() {

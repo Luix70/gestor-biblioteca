@@ -27,6 +27,7 @@
  * Trabaja aunque el Vigilante esté en pausa: preparar no cataloga, y lo que pasa al Inbox espera allí.
  */
 import fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { carpetaEstable, expandirComprimidos, materializarDesglose, materializarDesgloseGuiado, guiaDePersona, CARPETA_NO_DESCOMPRIMIDOS } from './vigilante.js';
@@ -74,6 +75,75 @@ const latido = crearLatido('PreProceso', {
 });
 const existe = (p) => fs.access(p).then(() => true).catch(() => false);
 
+// ── Lo que el panel puede LEER de PreProceso (encargo 23 de BiblioLud, petición, 31-dic) ──────────────────────
+// Antes PreProceso solo se podía seguir abriendo ficheros de texto en el NAS. Se guarda AL DECIDIRLO —qué espera cada
+// carpeta dejada y qué ha pasado al Inbox—, nunca recorriendo el disco en cada petición. En memoria y en
+// logs/preproceso-estado.json (por máquina, como estado-vigilante.json), para que sobreviva a un reinicio.
+//   lotes:     carpeta dejada → { nombre, desde, actualizado, en_curso, pasadas, unidades: [{ruta, situacion, motivo, desde}] }
+//   situacion: 'en-preparacion' (se reintenta sola: un cosido, un escaneo, la inspección en curso), 'retenida' (no tiene
+//              un camino claro: capítulos sin coser, guía «omitir», esperando la IA), 'sin-abrir' (comprimido que no se
+//              pudo abrir), 'no-catalogable' (nada que catalogar, con su aviso al lado).
+//   traslados: los últimos MAX_TRASLADOS pasos al Inbox { cuando, ruta, destino }.
+const RUTA_ESTADO = path.join(RAIZ, 'logs', 'preproceso-estado.json');
+const MAX_TRASLADOS = 200;
+const lotes = new Map();
+const traslados = [];
+(() => {
+    try {
+        const g = JSON.parse(readFileSync(RUTA_ESTADO, 'utf8'));
+        for (const l of g.lotes || []) if (l?.nombre) lotes.set(path.join(DIR_PRE, l.nombre), { ...l, en_curso: false });
+        traslados.push(...(g.traslados || []).slice(-MAX_TRASLADOS));
+    } catch { /* sin estado guardado: se rehace en la próxima pasada */ }
+})();
+let guardando = Promise.resolve();
+function guardarEstado() {
+    const datos = JSON.stringify({ guardado: new Date().toISOString(), lotes: [...lotes.values()], traslados }, null, 1);
+    guardando = guardando.then(async () => {
+        const tmp = `${RUTA_ESTADO}.tmp`;
+        await fs.mkdir(path.dirname(RUTA_ESTADO), { recursive: true });
+        await fs.writeFile(tmp, datos);
+        await fs.rename(tmp, RUTA_ESTADO);
+    }).catch(() => {});
+    return guardando;
+}
+const relPre = (abs) => path.relative(DIR_PRE, abs).split(path.sep).join('/');
+function anotarLote(drop, { pendientes, situaciones, pasadas = 0, enCurso = false }) {
+    const ahora = new Date().toISOString();
+    const previo = lotes.get(drop);
+    const desdeDe = new Map((previo?.unidades || []).map((u) => [u.ruta, u.desde]));
+    const unidades = pendientes ? [...pendientes].map(([ruta, motivo]) => {
+        const rel = relPre(ruta);
+        return { ruta: rel, situacion: situaciones?.get(ruta) || 'en-preparacion', motivo, desde: desdeDe.get(rel) || ahora };
+    }) : (previo?.unidades || []);
+    lotes.set(drop, {
+        nombre: path.basename(drop),
+        desde: previo?.desde || ahora,
+        actualizado: ahora,
+        en_curso: enCurso,
+        pasadas: (previo?.pasadas || 0) + pasadas,
+        unidades,
+    });
+    guardarEstado();
+}
+function anotarTraslado(origen, destino) {
+    traslados.push({ cuando: new Date().toISOString(), ruta: relPre(origen), destino: path.relative(DIR_INBOX, destino).split(path.sep).join('/') });
+    if (traslados.length > MAX_TRASLADOS) traslados.splice(0, traslados.length - MAX_TRASLADOS);
+}
+
+/** Qué hace PreProceso ahora (del latido, de memoria). */
+export function estadoPreproceso() {
+    return { ...latido.leer(), desactivado: process.env.DESACTIVAR_PREPROCESO === '1' };
+}
+
+/** Las carpetas dejadas, qué espera cada una y los últimos traslados al Inbox (lo anotado al decidir). */
+export function lotesPreproceso() {
+    return {
+        lotes: [...lotes.values()].sort((a, b) => String(a.nombre).localeCompare(String(b.nombre), 'es')),
+        traslados: [...traslados].reverse(),
+        ahora: new Date().toISOString(),
+    };
+}
+
 /**
  * ¿Hay en la RAÍZ de la carpeta un documento que pueda hacer de libro principal? Mismo criterio que la ingesta de
  * libro + material: un documento (no un comprimido) o un Word que se convertirá a PDF.
@@ -109,6 +179,11 @@ export async function pasadaPreproceso() {
         await devolverApartados().catch((err) => console.warn(`  ⚠️  PreProceso: devolver apartados: ${err.message}`));
         let entradas;
         try { entradas = await fs.readdir(DIR_PRE, { withFileTypes: true }); } catch { return; }
+        // Las carpetas dejadas que ya no están (pasaron enteras, o las quitaste tú) dejan de figurar.
+        const presentes = new Set(entradas.filter((e) => e.isDirectory()).map((e) => path.join(DIR_PRE, e.name)));
+        let podadas = 0;
+        for (const k of [...lotes.keys()]) if (!presentes.has(k)) { lotes.delete(k); podadas++; }
+        if (podadas) guardarEstado();
         for (const e of entradas) {
             if (ignorar(e.name)) continue;
             const ruta = path.join(DIR_PRE, e.name);
@@ -157,7 +232,10 @@ async function pasarFicheroSuelto(ruta) {
         if (examen.motivo) await escribirAvisoNoCatalogable(ruta, examen, { donde: 'se queda en PreProceso; no pasa al Inbox ni se cataloga' });
         return;
     }
-    await moverArbol(ruta, await destinoLibre(path.join(DIR_INBOX, path.basename(ruta))));
+    const destino = await destinoLibre(path.join(DIR_INBOX, path.basename(ruta)));
+    await moverArbol(ruta, destino);
+    anotarTraslado(ruta, destino);
+    guardarEstado();
     console.log(`  ➡️  PreProceso: «${path.basename(ruta)}» → Inbox (fichero suelto).`);
 }
 
@@ -165,13 +243,18 @@ async function pasarFicheroSuelto(ruta) {
 async function prepararDrop(drop) {
     const nombre = path.basename(drop);
     const pendientes = new Map();   // ruta → motivo
+    const situaciones = new Map();  // ruta → situación (para el panel); sin anotar = 'en-preparacion'
     const hecho = [];
+    anotarLote(drop, { enCurso: true });
     // Un comprimido que no se puede abrir SE QUEDA EN PREPROCESO, con su error (regla del usuario, 15-nov): antes iba a
     // Cuarentena/ilegibles. Si el fallo es del propio comprimido (dañado, contraseña) se aparta a «_No se pudo
     // descomprimir/» y su carpeta sigue (16-nov: un .rar dañado retenía 530 libros); solo uno pasajero (sin espacio)
     // vuelve aquí como pendiente y retiene su unidad hasta el reintento.
     latido.fase(`«${nombre}»: abriendo comprimidos`);
-    for (const { ruta, motivo } of await expandirComprimidos(drop, 6, { enPreproceso: true })) pendientes.set(ruta, motivo);
+    for (const { ruta, motivo } of await expandirComprimidos(drop, 6, { enPreproceso: true })) {
+        pendientes.set(ruta, motivo);
+        situaciones.set(ruta, 'sin-abrir');
+    }
 
     // FASE 2 · INSPECCIÓN CON IA AQUÍ, antes de pasar nada. Antes se hacía en el Inbox, justo antes de catalogar
     // (14-nov: «Medical» pasó entera y se inspeccionó allí), cuando ya no quedaba ocasión de retener lo que no tiene
@@ -184,7 +267,9 @@ async function prepararDrop(drop) {
     });
     if (!prep.seguir) {
         pendientes.set(drop, 'esperando la inspección con IA (falló o está en revisión en el panel; se reintenta sola)');
+        situaciones.set(drop, 'retenida');
         await escribirInforme(drop, hecho, pendientes, 0);
+        anotarLote(drop, { pendientes, situaciones });
         return;
     }
     latido.fase(`«${nombre}»: preparando (escaneos → PDF, libros por capítulos)`);
@@ -192,11 +277,12 @@ async function prepararDrop(drop) {
 
     const unidades = await unidadesDe(drop);
     latido.fase(`«${nombre}»: pasando al Inbox lo que está listo (${unidades.length} unidad(es))`);
-    const ctx = { drop, nombre, pendientes, pasadas: 0 };
+    const ctx = { drop, nombre, pendientes, situaciones, pasadas: 0 };
     for (const u of unidades) await pasarUnidad(u, ctx, 0);
     const pasadas = ctx.pasadas;
 
     await escribirInforme(drop, hecho, pendientes, pasadas);
+    anotarLote(drop, { pendientes, situaciones, pasadas });
     console.log(`  🧰 PreProceso: «${nombre}» — ${pasadas} unidad(es) al Inbox, ${pendientes.size} esperando (detalle en «${nombre}/${INFORME}»).`);
     // Cuando ya no queda nada más que su guía y el informe, la carpeta dejada sobra.
     const resto = (await fs.readdir(drop).catch(() => [])).filter((n) => !ignorar(n) && n !== NOMBRE_GUIA);
@@ -204,6 +290,7 @@ async function prepararDrop(drop) {
     // anterior que se atascó en un Thumbs.db): a la Papelera, nunca borrado.
     if (!resto.length) {
         await reciclarCarpeta(drop, 'preproceso-vaciado');
+        if (!(await existe(drop))) { lotes.delete(drop); guardarEstado(); }
         console.log(pasadas ? `  ✅ PreProceso: «${nombre}» completa, toda en el Inbox.`
             : `  ✅ PreProceso: «${nombre}» ya no tiene nada que catalogar (solo cachés de Windows o avisos) → Papelera.`);
     }
@@ -248,6 +335,7 @@ async function pasarUnidad(u, ctx, nivel) {
     }
     if (!retenida) return;   // un libro con algo pendiente dentro: espera entero (el pendiente ya está anotado)
     ctx.pendientes.set(u, retenida.motivo);
+    ctx.situaciones?.set(u, retenida.examen ? 'no-catalogable' : 'retenida');
     const clave = `${u}|${retenida.motivo}`;
     if (!avisadas.has(clave)) {
         avisadas.add(clave);
@@ -310,6 +398,7 @@ async function pasarAlInbox(u, ctx) {
         await pasarMarcaInspeccion(drop, path.join(DIR_INBOX, nombre));
     }
     await moverArbol(u, destino);
+    anotarTraslado(u, destino);
     contarPasada(ctx);
     console.log(`  ➡️  PreProceso: «${rel || nombre}» lista → Inbox.`);
 }

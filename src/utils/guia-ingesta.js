@@ -405,8 +405,43 @@ export async function leerGuia(carpeta) {
     }
 }
 
-/** Escribe (o reemplaza) el `_guia.json` de `carpeta` con la guía normalizada. */
-export async function escribirGuia(carpeta, guia) {
+/**
+ * Lee la guía DISTINGUIENDO «no hay» de «hay y no se entiende» (encargo 23 de BiblioLud, X-13, 31-dic). `leerGuia`
+ * devuelve null en los dos casos —para la ingesta es lo mismo: sin guía legible, comportamiento normal—, pero quien
+ * va a ESCRIBIR encima no puede tratarlos igual: guardar un patrón o un grupo sobre una guía que no se pudo leer la
+ * sustituía entera por una casi vacía, y se perdía lo que tuviera.
+ * @returns {Promise<{existe:boolean, guia:object|null, error:string|null}>}
+ */
+export async function leerGuiaDetallada(carpeta) {
+    if (!carpeta) return { existe: false, guia: null, error: null };
+    let txt;
+    try { txt = await fs.readFile(path.join(carpeta, NOMBRE_GUIA), 'utf8'); }
+    catch (e) {
+        if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return { existe: false, guia: null, error: null };
+        return { existe: true, guia: null, error: `no se puede leer (${e.code || e.message})` };
+    }
+    try { return { existe: true, guia: normalizarGuia(JSON.parse(txt)), error: null }; }
+    catch (e) { return { existe: true, guia: null, error: `no es JSON válido (${e.message})` }; }
+}
+
+/** Nombre con el que se aparta una guía que no se puede leer, si se pide sustituirla (oculto: nada lo procesa). */
+export const prefijoGuiaIlegible = '.guia-ilegible-';
+
+/**
+ * Escribe (o reemplaza) el `_guia.json` de `carpeta` con la guía normalizada.
+ * Si ya hay una guía que NO se puede leer, NO se escribe encima (X-13): lanza un error con `codigo:'GUIA_ILEGIBLE'`.
+ * Con `apartarIlegible:true` (el usuario, desde el panel, dice que la sustituya) la ilegible se renombra al lado como
+ * «.guia-ilegible-<fecha>.json» —se conserva— y después se escribe la nueva.
+ */
+export async function escribirGuia(carpeta, guia, { apartarIlegible = false } = {}) {
+    const actual = await leerGuiaDetallada(carpeta);
+    if (actual.existe && !actual.guia) {
+        if (!apartarIlegible) {
+            throw Object.assign(new Error(`la guía de «${path.basename(carpeta)}» ${actual.error}: no se escribe encima (se perdería lo que tenga)`), { codigo: 'GUIA_ILEGIBLE' });
+        }
+        const sello = new Date().toISOString().replace(/[:.]/g, '-');
+        await fs.rename(path.join(carpeta, NOMBRE_GUIA), path.join(carpeta, `${prefijoGuiaIlegible}${sello}.json`));
+    }
     const g = normalizarGuia(guia);
     await fs.writeFile(path.join(carpeta, NOMBRE_GUIA), JSON.stringify(g, null, 2), 'utf8');
     return g;

@@ -7320,3 +7320,87 @@ Qué cambia para un cliente: campos añadidos en compartir (`enlace_id`, `caduca
   nuevas /compartidos y /compartidos/:id/revocar; 404 al compartir lo que no existe; 400 al aplicar a fondo sin campos;
   409 / ok:false al fusionar selecciones ajenas o que faltan; ok:false al reprocesar una protegida; 413 en una portada
   común de más de 300; «imagen inválida» para lo que no es JPG/PNG/WebP; la vista pública ya no trae las estrellas.
+
+RESPUESTA AL ENCARGO 23 · 2026-12-31
+Preparar la entrada, y PreProceso. Cada punto comprobado en el código actual antes de tocarlo; todos se confirmaron.
+Pruebas: las utilidades sobre ficheros de verdad, con el bsdtar de Windows, y Express real con las rutas del panel
+(49 comprobaciones); el cbz sigue saliendo bien tras compartir el escritor de ZIP. Los cambios en el vigilante (grupos y
+adjuntos a cualquier nivel) están revisados en el código, pero sin prueba automática: son funciones internas del escaneo.
+Solo en el código: SIN DESPLEGAR.
+TEXTOS QUE LEE BIBLIOLUD: «subiría N elemento(s)» y «se retirarían N elemento(s) a la Papelera» NO cambian de forma.
+  Sí cambia lo que cuenta N: al aplanar no entran la guía de una subcarpeta ni «@eaDir»/«#recycle»; al limpiar no entra
+  un fichero de 0 bytes de hace menos de 10 min, ni los ficheros de dentro de una carpeta que ya es basura (antes
+  contaba la carpeta y lo de dentro). El texto de expandir un comprimido por volúmenes es nuevo:
+  «se expandiría en «X» (N partes)».
+X-1 · CORREGIDO. agrupar-carpeta rechaza «.», «..», un nombre vacío y uno que empiece por punto (400). El destino pasa
+  por rutaInboxSegura y tiene que quedar justo debajo del padre común; si no, 400.
+X-2 · CORREGIDO. /inbox/utilidad, agrupar-carpeta y /inbox/grupo contestan 400 si una ruta es la carpeta de entrada
+  entera, si una está dentro de otra de la selección o si la misma ruta va dos veces. También al ensayar.
+X-3 · CORREGIDO. comprimir escribe un ZIP STORE (sin comprimir) entrada a entrada, con 1 MB de memoria; las piezas del
+  formato son las mismas que las del cbz (utils/zip-store.js, una sola implementación). Entra TODO, a cualquier nivel,
+  también lo que empieza por punto y las carpetas vacías; un enlace simbólico → se niega. Tope COMPRIMIR_MAX_BYTES
+  (3 GB; config.js) y espacio en disco comprobados antes de escribir. Se escribe con nombre oculto y se renombra al
+  acabar; se verifica releyendo cada entrada del disco. Si la Papelera no acepta la carpeta, se borra el zip y se dice.
+  El zip se marca en la guía de su carpeta como «software» (archivos[<zip>] = {accion:'software'}: se guarda intacto, un
+  registro) para que el vigilante no lo vuelva a abrir; no se marca si la carpeta ya es una unidad (libro + material,
+  intacta…) o su guía no se puede leer, y lo dice el campo `marca`. Para saber: al ser STORE, un zip de texto ocupa más
+  que antes (antes era deflate); PDF, JPG y EPUB, casi igual. Ya podéis desbloquear comprimir.
+X-4 · CORREGIDO. Aplanar no sube el `_guia.json`: una subcarpeta CON guía no se aplana y se dice (`con_guia: [rutas]`,
+  y si es lo único, detalle «sus subcarpetas tienen guía: no se aplanan…»). «@…», «#recycle», .DS_Store, Thumbs.db y
+  desktop.ini no se suben ni cuentan; con «solo únicas» tampoco la guía al decidir si es única (vuestro caso Lote/A,
+  Lote/B: sube el libro de B y la guía de A se queda en A). Una subcarpeta en la que solo quedan cosas del sistema o
+  marcas ocultas va a la Papelera; si queda algo que no se pudo mover, se conserva.
+X-5 · CORREGIDO. Expandir usa lo mismo que el vigilante: LISTA antes (si no se lee el índice, no se toca), extrae a un
+  temporal oculto, comprueba que salió cada entrada listada (entradasQueFaltan, ahora en utils/extraer-archivo.js y
+  compartida) y solo entonces manda el original a la Papelera. Un comprimido por volúmenes («.partN.rar», «x.rar» +
+  «x.r00…», «.7z.001…») es UNO: se abre por la primera (seleccionar cualquier parte lleva a ella), con todas sus partes
+  (el motor de SCOUT, que junta los partidos y abre los RAR con UnRAR/unar), si le faltan partes no se abre, y tras
+  verificar van TODAS a la Papelera. «x.zip» + «x.z01…» → no se abre aquí, se dice. Una parte sin la primera → se dice.
+  En el NAS un RAR por volúmenes en RAR5 no se puede abrir (unar no lo sabe): ok:false y no se toca nada. Si la Papelera
+  no acepta el original, queda al lado como «.ya-expandido - <nombre>» (oculto, como hace el vigilante) y `aviso` lo dice.
+  Campos añadidos: `ficheros` (ensayo), `partes`, `original` ('papelera'|'conservado'), `aviso`, `no_movidos`.
+X-6 · CORREGIDO. Retirar, limpiar, expandir, comprimir y aplanar miran si lo retirado ya no está; lo que la Papelera no
+  aceptó no se cuenta (`no_retirados: [{ruta, motivo}]` al limpiar; hecho:false «la Papelera no lo aceptó: sigue en su
+  sitio» al retirar). eliminar comprueba que no quede nada. Un rename que falla al aplanar va a `no_movidos` con su
+  motivo, y una acción sin nada movido es hecho:false.
+X-7 · CORREGIDO. Misma guarda en /inbox/utilidad (al ejecutar) y en agrupar-carpeta: 409 si el Vigilante está activo,
+  si está en pausa pero aún termina la ingesta que tenía a medias, o si alguna ruta (o lo que contiene, o el destino del
+  agrupado) está reservada por una inspección del panel.
+X-8 · CORREGIDO. agrupar-carpeta añade `carpeta_existia` y `no_movidos: [{ruta, motivo}]` (no existe, no es un fichero,
+  o el error del rename). 409 si ya hay un FICHERO con ese nombre.
+X-9 · CORREGIDO. Cada acción del ensayo de aplanar y limpiar añade `elementos: [rutas]` (hasta 500; `elementos_mas` con
+  el resto). Las rutas van en la misma forma que `ruta`. Aplanar con «propagar» se ensaya sobre un modelo del árbol en
+  memoria que cambia nivel a nivel como el real (el mismo algoritmo recorre el modelo o el disco: el ensayo y la
+  ejecución dan lo mismo, probado). Limpiar deja los vacíos recientes (LIMPIAR_VACIOS_MIN, 10) y los cuenta en
+  `vacios_recientes`.
+X-10 · CORREGIDO. /inbox/grupo admite `nombre` (la subcarpeta y el título); los nombres no se repiten en la carpeta
+  («Audiolibro», «Audiolibro (2)»…; respuesta con `nombre`); un tipo desconocido → 400 (sin tipo sigue siendo audiolibro).
+  El vigilante ya no reutiliza una subcarpeta que exista (nombre libre; una obra cuya carpeta cambió de nombre conserva
+  el título del grupo en su guía), no sale de la carpeta con «..» en nombres o rutas, y un fichero que no pudo mover
+  deja su grupo en la guía en vez de olvidarlo. Nueva: POST /inbox/grupo/quitar { carpeta, nombre } → { ok, quitados,
+  quedan: [{tipo, nombre, n}] } (404 si no hay ese grupo).
+X-11 · CORREGIDO. Guardar un patrón, marcar un grupo o quitarlo quita `perfil.origen` (como /inbox/guia): la guía pasa a
+  ser tuya y la inspección automática no la reescribe. Lo demás del perfil se queda.
+X-12 · CORREGIDO. Los adjuntos se cumplen a cualquier profundidad (en el mismo recorrido que «empaquetar»), salvo dentro
+  de una carpeta intacta/software/omitir. Nombres con barra o «..» en adjuntos se ignoran con aviso en el log.
+X-13 · CORREGIDO. Nueva lectura que distingue «no existe» de «no se entiende» (leerGuiaDetallada). Nada escribe encima de
+  una guía ilegible: escribirGuia se niega (también la inspección con IA, que se salta esa carpeta, y el vigilante); las
+  rutas /inbox/guia, /inbox/patron, /inbox/grupo y /inbox/grupo/quitar contestan 409 { codigo:'guia_ilegible' }. En
+  /inbox/guia, `reemplazarIlegible: true` aparta la ilegible al lado («.guia-ilegible-<fecha>.json», oculta: se conserva)
+  y guarda la nueva.
+PETICIÓN · HECHA (solo leer, solo administradores; invitado → 403):
+  GET /api/preproceso/estado → { ok, activo, fase, desde, detalle, actualizado, ultimas: [{cuando, fase}], ahora,
+    latido_min, desactivado }. De memoria (el latido de PreProceso); se puede pedir a menudo. Si `activo` y
+    `actualizado` se queda más de 3 × latido_min atrás, algo se ha colgado.
+  GET /api/preproceso/lotes → { ok, lotes: [{ nombre, desde, actualizado, en_curso, pasadas, unidades: [{ ruta,
+    situacion, motivo, desde }] }], traslados: [{ cuando, ruta, destino }] (los 200 últimos, del más reciente), ahora }.
+    `situacion`: en-preparacion | retenida | sin-abrir | no-catalogable. Rutas relativas a PreProceso (`ruta`) y al
+    Inbox (`destino`). Se anota AL DECIDIR (cada pasada sobre una carpeta, cada traslado), nunca recorriendo el disco al
+    pedirlo; se guarda en logs/preproceso-estado.json para que sobreviva a un reinicio. Una carpeta que se vació o
+    quitaste deja de figurar en la siguiente pasada. Antes del primer recorrido tras desplegar, `lotes` sale vacío.
+Qué cambia para un cliente: 400 con la raíz, rutas anidadas o repetidas, y nombres de carpeta «.», «..» u ocultos; 409
+  en agrupar con el Vigilante activo, terminando, o en una carpeta en revisión; 409 guia_ilegible; 400 con un tipo de
+  grupo desconocido; hecho:false donde antes se decía hecho sin haberlo hecho; campos añadidos (`elementos`,
+  `elementos_mas`, `con_guia`, `no_movidos`, `no_retirados`, `vacios_recientes`, `partes`, `original`, `aviso`,
+  `ficheros`, `bytes`, `zip`, `marca`, `carpeta_existia`, `nombre`); rutas nuevas /inbox/grupo/quitar,
+  /preproceso/estado y /preproceso/lotes. comprimir: zip STORE y marcado «software» en la guía.

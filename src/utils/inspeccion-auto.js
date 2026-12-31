@@ -230,6 +230,14 @@ export function carpetaReservada(dir) {
     }
 }
 
+/** ¿Hay una carpeta reservada DENTRO de `dir`? Solo las reservas vigentes. */
+export function reservaDentro(dir) {
+    // Encargo 23 de BiblioLud (X-7): aplanar o retirar la carpeta que CONTIENE la que revisas también la toca.
+    if (!reservadas.size || !dir) return false;
+    const base = path.resolve(dir) + path.sep;
+    return [...reservadas.keys()].some((k) => k.startsWith(base) && estaReservada(k));
+}
+
 // ─── Flujo ──────────────────────────────────────────────────────────────────────────────────────────────
 
 const avisadasManual = new Set();   // carpetas guiadas a mano: se avisa UNA vez, no en cada escaneo

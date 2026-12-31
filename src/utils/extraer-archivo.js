@@ -126,6 +126,22 @@ export async function extraerArchivoComic(ruta, dir) {
 }
 
 /**
+ * Entradas del listado de un comprimido que NO están en `dir` tras extraerlo (como fichero o como carpeta). Se salta
+ * «.»/«./» (la raíz que lista un ISO) y el prefijo «./» de algunos tar. La usan el vigilante (expandirUno) y las
+ * utilidades del Inbox (encargo 23 de BiblioLud, X-5: «expandir» mandaba el original a la Papelera sin mirar esto).
+ */
+export async function entradasQueFaltan(dir, entradas) {
+    const faltan = [];
+    for (const e of entradas) {
+        const rel = String(e).replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/+$/, '');
+        if (!rel || rel === '.') continue;
+        const existe = await fs.access(path.join(dir, rel)).then(() => true, () => false);
+        if (!existe) faltan.push(rel);
+    }
+    return faltan;
+}
+
+/**
  * Solo los FICHEROS de un listado (rutas POSIX). bsdtar marca las carpetas con «/» final en un ZIP, pero en un RAR o
  * un 7z las lista SIN ella («Sakura Taisen 4» junto a «Sakura Taisen 4/001.jpg»): una entrada es carpeta si acaba en
  * «/» o si otra entrada cuelga de ella. Sin esto, cada carpeta de un RAR contaba como un fichero que «no salió».

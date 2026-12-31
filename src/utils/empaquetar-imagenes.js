@@ -27,6 +27,7 @@ import path from 'node:path';
 import { extraerArchivoComic } from './extraer-archivo.js';
 import { tamanoDeStdout, dpiAcotado } from './rasterizar-pdf.js';
 import { execFile } from 'node:child_process';
+import { crc32, fechaDos, cabeceraLocal, cabeceraCentral, registroFinal } from './zip-store.js';
 import { promisify } from 'node:util';
 const execFileP = promisify(execFile);
 
@@ -428,75 +429,8 @@ export async function planEmpaquetado(dir, { alcance = 'subcarpetas' } = {}) {
 // Formato: APPNOTE de PKWARE (cabecera local + datos por entrada, directorio central, registro final). Sin ZIP64:
 // un tomo está acotado a CBZ_MAX_BYTES (muy por debajo de 4 GB) y a menos de 65.535 láminas (se comprueba).
 
-const TABLA_CRC = (() => {
-    const t = new Uint32Array(256);
-    for (let n = 0; n < 256; n++) {
-        let c = n;
-        for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-        t[n] = c >>> 0;
-    }
-    return t;
-})();
-
-/** CRC-32 (el de ZIP). Node 18 —el del NAS— no trae `zlib.crc32`. */
-function crc32(buf) {
-    let c = 0xffffffff;
-    for (let i = 0; i < buf.length; i++) c = TABLA_CRC[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-    return (c ^ 0xffffffff) >>> 0;
-}
-
-/** Fecha y hora en formato DOS (lo que guarda un ZIP). */
-function fechaDos(d = new Date()) {
-    const hora = (d.getHours() << 11) | (d.getMinutes() << 5) | Math.floor(d.getSeconds() / 2);
-    const fecha = ((Math.max(d.getFullYear(), 1980) - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
-    return { hora, fecha };
-}
-
-const FLAG_UTF8 = 0x0800;   // los nombres van en UTF-8 (láminas con acentos, japonés…)
-
-function cabeceraLocal(nombreBuf, crc, tam, dos) {
-    const h = Buffer.alloc(30);
-    h.writeUInt32LE(0x04034b50, 0);   // firma
-    h.writeUInt16LE(10, 4);           // versión necesaria (1.0: STORE)
-    h.writeUInt16LE(FLAG_UTF8, 6);
-    h.writeUInt16LE(0, 8);            // método 0 = STORE
-    h.writeUInt16LE(dos.hora, 10);
-    h.writeUInt16LE(dos.fecha, 12);
-    h.writeUInt32LE(crc, 14);
-    h.writeUInt32LE(tam, 18);         // tamaño comprimido = tamaño real (STORE)
-    h.writeUInt32LE(tam, 22);
-    h.writeUInt16LE(nombreBuf.length, 26);
-    h.writeUInt16LE(0, 28);           // sin campo extra
-    return Buffer.concat([h, nombreBuf]);
-}
-
-function cabeceraCentral(e, dos) {
-    const h = Buffer.alloc(46);
-    h.writeUInt32LE(0x02014b50, 0);
-    h.writeUInt16LE(20, 4);           // versión que lo creó
-    h.writeUInt16LE(10, 6);           // versión necesaria
-    h.writeUInt16LE(FLAG_UTF8, 8);
-    h.writeUInt16LE(0, 10);           // STORE
-    h.writeUInt16LE(dos.hora, 12);
-    h.writeUInt16LE(dos.fecha, 14);
-    h.writeUInt32LE(e.crc, 16);
-    h.writeUInt32LE(e.tam, 20);
-    h.writeUInt32LE(e.tam, 24);
-    h.writeUInt16LE(e.nombreBuf.length, 28);
-    // 30 extra, 32 comentario, 34 disco, 36 atributos internos, 38 externos: todo 0 (Buffer.alloc ya está a 0)
-    h.writeUInt32LE(e.offset, 42);
-    return Buffer.concat([h, e.nombreBuf]);
-}
-
-function registroFinal(n, tamCentral, offsetCentral) {
-    const h = Buffer.alloc(22);
-    h.writeUInt32LE(0x06054b50, 0);
-    h.writeUInt16LE(n, 8);            // entradas en este disco
-    h.writeUInt16LE(n, 10);           // entradas en total
-    h.writeUInt32LE(tamCentral, 12);
-    h.writeUInt32LE(offsetCentral, 16);
-    return h;
-}
+// Las piezas del formato (CRC-32, cabeceras, registro final) viven en utils/zip-store.js: una sola implementación
+// para el cbz y para «comprimir» de las utilidades del Inbox (encargo 23 de BiblioLud, 31-dic).
 
 /**
  * VERIFICACIÓN del cbz recién escrito, también en streaming: por cada entrada se relee su cabecera local en el

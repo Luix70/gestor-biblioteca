@@ -156,6 +156,14 @@ instructions.txt «ENCARGOS I/J/K» y «AUTORES CON EL ROL PEGADO».
   con el alternativo sucio) → `--ejecutar`
 - [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt «ENCARGOS I/J/K»)
 
+### 0.48706 Encargo 23 de BiblioLud: preparar la entrada y PreProceso (31-dic) — desplegar
+Agrupar podía sacar ficheros del Inbox con «..» (X-1) y las utilidades aceptaban el Inbox entero (X-2: «eliminar» lo
+borraba todo sin Papelera); comprimir montaba el zip en memoria (X-3), aplanar subía las guías y @eaDir (X-4) y expandir
+mandaba el original a la Papelera sin verificar ni tratar los volúmenes como uno (X-5). Corregido, con los medios
+(X-6…X-13) y dos lecturas nuevas de PreProceso (/preproceso/estado y /preproceso/lotes, solo admin).
+- [ ] Desplegar
+- [ ] Probar en el NAS «expandir» de un .partN.rar (unar no sabe RAR5: si falla, no toca nada y lo dice)
+
 ### 0.48705 Encargo 22 de BiblioLud: compartir, imágenes, reprocesar (31-dic) — desplegar
 Los enlaces de compartir se apuntan (colección `enlaces`) y se pueden listar y retirar; el panel elige la caducidad
 antes de crear el enlace y avisa de lo marcado para adultos; «a fondo» con lista cerrada, IA gratis y deshacer; las

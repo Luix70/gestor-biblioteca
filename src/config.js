@@ -221,6 +221,11 @@ export const AJUSTES = {
     CAMBIAR_TIPO_MAX: 5000,                    // tope de fichas por llamada a «🔀 Cambiar tipo» (413 por encima)
     LOTE_ACCION_MAX: 5000,                     // tope de `ids` en cualquier POST /documentos|autores|editoriales/… (413 por encima)
     PORTADA_LOTE_MAX: 300,                     // tope de fichas en «portada común» (POST /documentos/portada-lote espera a acabar; 413 por encima)
+    // Utilidades del Inbox (encargo 23 de BiblioLud, 31-dic). «comprimir» escribe un zip STORE en streaming (poca RAM),
+    // pero una carpeta enorme tardaría horas y ocuparía el doble en disco mientras tanto: por encima, se niega.
+    COMPRIMIR_MAX_BYTES: 3 * 1024 * 1024 * 1024,
+    // «limpiar» no toca un fichero de 0 bytes modificado hace menos de estos minutos: puede ser uno que se está copiando.
+    LIMPIAR_VACIOS_MIN: 10,
     OBRA_MAX_TOMOS: 1000,                      // nº de tomo / total de una obra admitido (más = error de dato; Q-11: mil millones agotaban la memoria)
     PORTADA_RANGO_MAX_PAGINAS: 30,             // «Portada sospechosa» por rango: como mucho tantas páginas rasterizadas
 };

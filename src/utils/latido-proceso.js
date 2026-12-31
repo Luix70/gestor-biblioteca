@@ -17,15 +17,17 @@ export function crearLatido(nombre, { fichero = null, latidoMin = 5 } = {}) {
     const estado = { fase: null, desde: null, detalle: null };
     const historia = [];   // últimas fases, con su hora
     let reloj = null;
+    let actualizado = null;   // última vez que cambió algo (o que latió): para ver si se ha colgado
 
     const hora = (t) => new Date(t).toLocaleTimeString('es-ES');
     const minutos = (t) => Math.round((Date.now() - t) / 60000);
     const anotar = (texto) => {
-        historia.push(`${new Date().toLocaleString('es-ES')} · ${texto}`);
+        historia.push({ cuando: new Date().toISOString(), fase: texto });
         if (historia.length > MAX_HISTORIA) historia.shift();
     };
 
     async function escribirFichero() {
+        actualizado = Date.now();
         if (!fichero) return;
         const lineas = [
             `${nombre} · actualizado ${new Date().toLocaleString('es-ES')}`,
@@ -35,7 +37,7 @@ export function crearLatido(nombre, { fichero = null, latidoMin = 5 } = {}) {
                 : 'EN REPOSO: nada que preparar ahora.',
             '',
             'Últimas fases:',
-            ...historia.map((h) => `  ${h}`),
+            ...historia.map((h) => `  ${new Date(h.cuando).toLocaleString('es-ES')} · ${h.fase}`),
             '',
             `Si «actualizado» se queda más de ${latidoMin * 3} min atrás estando ACTIVO, algo se ha colgado: mira el log.`,
         ];
@@ -76,5 +78,22 @@ export function crearLatido(nombre, { fichero = null, latidoMin = 5 } = {}) {
             escribirFichero();
         },
         get activo() { return Boolean(estado.fase); },
+        /**
+         * Lo mismo que el fichero, como datos (para el panel, encargo 23 de BiblioLud): de memoria, se puede pedir a
+         * menudo. `actualizado` se queda atrás si la fase no late: es la señal de que algo se ha colgado.
+         */
+        leer() {
+            const iso = (t) => (t ? new Date(t).toISOString() : null);
+            return {
+                activo: Boolean(estado.fase),
+                fase: estado.fase,
+                desde: iso(estado.desde),
+                detalle: estado.detalle,
+                actualizado: iso(actualizado),
+                ultimas: historia.map((h) => ({ ...h })),
+                ahora: new Date().toISOString(),
+                latido_min: latidoMin,
+            };
+        },
     };
 }

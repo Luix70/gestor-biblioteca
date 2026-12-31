@@ -5,7 +5,9 @@ import { estadoSubidas } from './utils/subidas-en-curso.js';
 import { ObjectId } from 'mongodb';
 import { conectarDB } from './database.js';
 import { configurarVigilante, estadoVigilante, estadoConformador, ejecutarCampanaAhora, ejecutarCampanaCompleta, pararCampanaCompleta, estadoDrenaje, INBOX } from './vigilante.js';
-import { arbolInbox, escribirGuia, leerGuia, rutaInboxSegura, normalizarPatron, NOMBRE_GUIA } from './utils/guia-ingesta.js';
+import { arbolInbox, escribirGuia, leerGuia, leerGuiaDetallada, rutaInboxSegura, normalizarPatron, NOMBRE_GUIA } from './utils/guia-ingesta.js';
+import { carpetaReservada, reservaDentro } from './utils/inspeccion-auto.js';
+import { estadoPreproceso, lotesPreproceso } from './preproceso.js';
 import { detectarPatron, extraerCamposPorPatron } from './utils/detector-patron.js';
 import { listarCampanas, guardarAjusteCampana, campanasEncendidas, fijarCampanasEncendidas } from './mantenimiento/campanas.js';
 import {
@@ -481,7 +483,7 @@ const LECTURAS_SOLO_ADMIN = new Set([
 ]);
 // (Las SELECCIONES no van aquí: cada cuenta lee las suyas y el admin todas — se filtran en sus propias rutas.)
 const PREFIJOS_SOLO_ADMIN = ['/compartidos', '/logs', '/inbox', '/cuarentena', '/papelera', '/saneamiento', '/isbn/', '/portadas-artefacto',
-    '/integridad'];   // estado e informe del diagnóstico de Integridad (S-2)
+    '/integridad', '/preproceso'];   // estado e informe del diagnóstico de Integridad (S-2)
 // Rutas con un id en medio.
 const PATRONES_SOLO_ADMIN = [
     /^\/documentos\/[^/]+\/co-capitulos$/,   // títulos de OTRAS fichas (también de adultos): herramienta de admin (M-8)
@@ -3550,6 +3552,47 @@ export function rutasPanel() {
     // comprimir). Llaman a las MISMAS funciones que el vigilante — no hay una segunda implementación «manual»
     // que pueda divergir. `previsualizar` (por defecto) informa sin tocar nada: con «propagar» un clic puede
     // afectar a cientos de elementos y eso hay que verlo ANTES.
+    // ── Guardas comunes de la preparación a mano (encargo 23 de BiblioLud, 31-dic) ──────────────────────────────
+    const relInbox = (abs) => path.relative(path.resolve(INBOX), abs).split(path.sep).join('/') || '(raíz del Inbox)';
+    /**
+     * X-7: ¿se puede tocar el árbol ahora? No con el Vigilante activo; tampoco recién pausado mientras TERMINA la
+     * ingesta que tenía a medias (`procesando`: pausar no la corta), ni en una carpeta reservada por una inspección del
+     * panel (ni la que la contiene). Antes solo se miraba `activo`, y agrupar no miraba nada.
+     */
+    const vetoVigilanteInbox = (absolutas) => {
+        const v = estadoVigilante() || {};
+        if (v.activo) return 'PAUSA el Vigilante antes de preparar el árbol: si él cataloga mientras tú mueves ficheros, os pisáis.';
+        if (v.procesando && /^Ingesta/i.test(String(v.actividad || ''))) {
+            return 'El Vigilante está en pausa, pero aún termina la ingesta que tenía a medias: espera a que acabe (lo verás en Mantenimiento).';
+        }
+        for (const a of absolutas) {
+            if (carpetaReservada(a) || reservaDentro(a)) return `«${relInbox(a)}» está en revisión en el panel (inspección con IA): aplícala o descártala antes.`;
+        }
+        return null;
+    };
+    /**
+     * X-2: ni la carpeta de entrada entera (`rutaInboxSegura(INBOX, '')` es el propio Inbox: con «eliminar», `fs.rm`
+     * recursivo se lo llevaba todo sin Papelera) ni dos rutas en las que una contenga a la otra (se actuaría dos veces
+     * sobre lo mismo, la segunda sobre algo que ya cambió).
+     */
+    const vetoRutasInbox = (absolutas) => {
+        const raiz = path.resolve(INBOX);
+        if (absolutas.some((a) => a === raiz)) return 'no se puede actuar sobre la carpeta de entrada entera: elige lo que haya dentro';
+        const ordenadas = [...new Set(absolutas)].sort();
+        if (ordenadas.length !== absolutas.length) return 'la misma ruta está dos veces en la selección';
+        for (const a of ordenadas) {
+            const dentro = ordenadas.find((b) => b !== a && b.startsWith(a + path.sep));
+            if (dentro) return `«${relInbox(dentro)}» está dentro de «${relInbox(a)}», que también has seleccionado: elige una de las dos`;
+        }
+        return null;
+    };
+    /** X-1/X-10: un nombre de carpeta nuevo. Sin barras ni «:*?"<>|», y nunca «.», «..» ni uno que empiece por punto. */
+    const nombreCarpetaNueva = (valor) => {
+        const n = String(valor ?? '').trim().replace(/[/\\:*?"<>|\x00-\x1f]/g, '_').replace(/[. ]+$/, '');
+        if (!n || n.startsWith('.') || n.length > 200) return null;
+        return n;
+    };
+
     r.post('/inbox/utilidad', async (req, res) => {
         try {
             if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
@@ -3567,14 +3610,18 @@ export function rutasPanel() {
                 if (!(await verificarPasswordAdmin(String(req.body?.password || ""))))
                     return res.status(403).json({ ok: false, motivo: 'contraseña de administrador incorrecta' });
             }
-            if (req.body?.ejecutar === true && estadoVigilante()?.activo)
-                return res.status(409).json({ ok: false, motivo: 'PAUSA el Vigilante antes de preparar el árbol: si él cataloga mientras tú mueves ficheros, os pisáis.' });
-            // Cada ruta se valida contra el Inbox: nada de «..» ni de salirse del árbol.
+            // Cada ruta se valida contra el Inbox: nada de «..» ni de salirse del árbol, ni el Inbox entero (X-2).
             const absolutas = [];
             for (const r0 of rutas) {
                 const a = rutaInboxSegura(INBOX, String(r0 || ''));
                 if (!a) return res.status(400).json({ ok: false, motivo: `ruta fuera del Inbox: ${r0}` });
                 absolutas.push(a);
+            }
+            const vetoRutas = vetoRutasInbox(absolutas);
+            if (vetoRutas) return res.status(400).json({ ok: false, motivo: vetoRutas });
+            if (req.body?.ejecutar === true) {
+                const veto = vetoVigilanteInbox(absolutas);
+                if (veto) return res.status(409).json({ ok: false, motivo: veto });
             }
             // `extra` lleva los parámetros propios de cada operación: `soloUnicas` (aplanar: disolver solo los
             // envoltorios de un único fichero) y `nuevo`/`de`/`a` (renombrar). El panel YA los enviaba, pero
@@ -3595,9 +3642,14 @@ export function rutasPanel() {
             if (!abs) return res.status(400).json({ ok: false, motivo: 'ruta fuera del Inbox' });
             const st = await stat(abs).catch(() => null);
             if (!st || !st.isDirectory()) return res.status(404).json({ ok: false, motivo: 'carpeta no encontrada' });
-            const guia = await escribirGuia(abs, fusionarGuiaInspector(await leerGuia(abs), req.body?.guia || {}));
+            // X-13: una guía que está y no se entiende no se sustituye a ciegas; con `reemplazarIlegible` se aparta al lado.
+            const actual = await leerGuiaDetallada(abs);
+            if (actual.existe && !actual.guia && req.body?.reemplazarIlegible !== true) {
+                return res.status(409).json({ ok: false, codigo: 'guia_ilegible', motivo: `la guía de esta carpeta ${actual.error}: no se escribe encima. Envía reemplazarIlegible:true para apartarla al lado y guardar la nueva` });
+            }
+            const guia = await escribirGuia(abs, fusionarGuiaInspector(actual.guia, req.body?.guia || {}), { apartarIlegible: req.body?.reemplazarIlegible === true });
             res.json({ ok: true, guia });
-        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+        } catch (e) { res.status(e.codigo === 'GUIA_ILEGIBLE' ? 409 : 500).json({ ok: false, ...(e.codigo === 'GUIA_ILEGIBLE' ? { codigo: 'guia_ilegible' } : {}), motivo: e.message }); }
     });
 
     // Nombres de los FICHEROS (no carpetas, no _guia.json, no ocultos) de una carpeta del Inbox — para el
@@ -3629,12 +3681,17 @@ export function rutasPanel() {
             if (!abs) return res.status(400).json({ ok: false, motivo: 'ruta fuera del Inbox' });
             const st = await stat(abs).catch(() => null);
             if (!st || !st.isDirectory()) return res.status(404).json({ ok: false, motivo: 'carpeta no encontrada' });
-            const guia = (await leerGuia(abs)) || {};
+            const actual = await leerGuiaDetallada(abs);
+            if (actual.existe && !actual.guia) return res.status(409).json({ ok: false, codigo: 'guia_ilegible', motivo: `la guía de esta carpeta ${actual.error}: no se escribe encima` });
+            const guia = actual.guia || {};
             const patron = normalizarPatron(req.body?.patron);
             if (patron) guia.patron = patron; else delete guia.patron;
+            // X-11: tocarla a mano la hace TUYA, como en /inbox/guia. Con `perfil.origen:'agente'` la inspección automática
+            // la reescribía entera y se perdía el patrón.
+            if (guia.perfil) delete guia.perfil.origen;
             await escribirGuia(abs, guia);
             res.json({ ok: true, patron: patron || null });
-        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+        } catch (e) { res.status(e.codigo === 'GUIA_ILEGIBLE' ? 409 : 500).json({ ok: false, motivo: e.message }); }
     });
 
     // DRY-RUN de un patrón EDITADO por el usuario: aplica el `patron` a TODOS los ficheros y devuelve, por
@@ -3697,39 +3754,106 @@ export function rutasPanel() {
     r.post('/inbox/agrupar-carpeta', async (req, res) => {
         try {
             const rutas = Array.isArray(req.body?.rutas) ? req.body.rutas : [];
-            const nombre = String(req.body?.nombre || '').trim().replace(/[/\\:*?"<>|]/g, '_');
-            if (!rutas.length || !nombre) return res.status(400).json({ ok: false, motivo: 'faltan ficheros o nombre' });
+            if (!rutas.length || !String(req.body?.nombre || '').trim()) return res.status(400).json({ ok: false, motivo: 'faltan ficheros o nombre' });
+            // X-1: «..» como nombre era la carpeta de ENCIMA (con ficheros de la raíz del Inbox, la de la aplicación, que
+            // se pierde al recrear el contenedor). Se rechazan «.», «..» y los que empiezan por punto (el vigilante no ve
+            // una carpeta oculta: los ficheros desaparecerían de la entrada).
+            const nombre = nombreCarpetaNueva(req.body?.nombre);
+            if (!nombre) return res.status(400).json({ ok: false, motivo: 'nombre de carpeta no válido (ni vacío, ni «.», «..», ni empezando por punto)' });
             const abss = [];
             for (const r0 of rutas) { const a = rutaInboxSegura(INBOX, r0); if (!a) return res.status(400).json({ ok: false, motivo: 'ruta fuera del Inbox' }); abss.push(a); }
-            const destino = path.join(padreComunAbs(abss), nombre);
+            const vetoRutas = vetoRutasInbox(abss);
+            if (vetoRutas) return res.status(400).json({ ok: false, motivo: vetoRutas });
+            const padre = padreComunAbs(abss);
+            // El destino, también por la puerta del Inbox, y justo debajo de su padre común.
+            const destino = rutaInboxSegura(INBOX, path.relative(path.resolve(INBOX), path.join(padre, nombre)));
+            if (!destino || destino === path.resolve(INBOX) || path.dirname(destino) !== padre) return res.status(400).json({ ok: false, motivo: 'la carpeta quedaría fuera del Inbox' });
+            const veto = vetoVigilanteInbox([...abss, destino]);
+            if (veto) return res.status(409).json({ ok: false, motivo: veto });
+            const yaEstaba = await stat(destino).catch(() => null);
+            if (yaEstaba && !yaEstaba.isDirectory()) return res.status(409).json({ ok: false, motivo: `ya hay un FICHERO llamado «${nombre}» ahí` });
             await mkdir(destino, { recursive: true });
+            // X-8: lo que no se mueve, se dice (antes se saltaba en silencio), y si la carpeta ya existía también.
             let movidos = 0;
+            const noMovidos = [];
             for (const a of abss) {
-                const st = await stat(a).catch(() => null); if (!st || !st.isFile()) continue;
+                const st = await stat(a).catch(() => null);
+                if (!st) { noMovidos.push({ ruta: relInbox(a), motivo: 'no existe' }); continue; }
+                if (!st.isFile()) { noMovidos.push({ ruta: relInbox(a), motivo: 'no es un fichero (agrupar solo mueve ficheros)' }); continue; }
                 const ext = path.extname(a), base = path.basename(a, ext);
                 let d = path.join(destino, path.basename(a));
                 for (let i = 2; await stat(d).then(() => true).catch(() => false); i++) d = path.join(destino, `${base} (${i})${ext}`);
-                await rename(a, d); movidos++;
+                try { await rename(a, d); movidos++; }
+                catch (e) { noMovidos.push({ ruta: relInbox(a), motivo: e.message }); }
             }
-            res.json({ ok: true, movidos, carpeta: path.relative(INBOX, destino).split(path.sep).join('/') });
+            res.json({ ok: true, movidos, carpeta: relInbox(destino), carpeta_existia: Boolean(yaEstaba), no_movidos: noMovidos });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     // AGRUPADO B: marca los ficheros seleccionados como UN grupo (audiolibro/obra) en el _guia.json de su
     // padre común. NO mueve nada ahora: el vigilante los agrupa al procesar (aplicarAccionesGuiaFs).
+    // X-10 (encargo 23 de BiblioLud): admite `nombre` (la subcarpeta y el título del grupo; dos grupos del mismo tipo
+    // ya no se llaman igual ni acaban en la misma subcarpeta), un tipo que no se conoce es un 400 (antes se tomaba por
+    // audiolibro), y un grupo se puede QUITAR (/inbox/grupo/quitar). X-11: marcarlo hace tuya la guía. X-13: no se
+    // escribe sobre una guía que no se puede leer.
+    const TIPOS_GRUPO = ['audiolibro', 'obra'];
     r.post('/inbox/grupo', async (req, res) => {
         try {
             const rutas = Array.isArray(req.body?.rutas) ? req.body.rutas : [];
-            const tipo = req.body?.tipo === 'obra' ? 'obra' : 'audiolibro';
+            const tipo = req.body?.tipo == null || req.body.tipo === '' ? 'audiolibro' : String(req.body.tipo);
+            if (!TIPOS_GRUPO.includes(tipo)) return res.status(400).json({ ok: false, motivo: `tipo de grupo desconocido: «${tipo}» (audiolibro u obra)` });
             if (!rutas.length) return res.status(400).json({ ok: false, motivo: 'faltan ficheros' });
+            let nombre = null;
+            if (req.body?.nombre != null && String(req.body.nombre).trim()) {
+                nombre = nombreCarpetaNueva(req.body.nombre);
+                if (!nombre) return res.status(400).json({ ok: false, motivo: 'nombre de grupo no válido (ni «.», «..», ni empezando por punto)' });
+            }
             const abss = [];
             for (const r0 of rutas) { const a = rutaInboxSegura(INBOX, r0); if (!a) return res.status(400).json({ ok: false, motivo: 'ruta fuera del Inbox' }); abss.push(a); }
+            const vetoRutas = vetoRutasInbox(abss);
+            if (vetoRutas) return res.status(400).json({ ok: false, motivo: vetoRutas });
             const padre = padreComunAbs(abss);
             const archivos = abss.map((a) => path.relative(padre, a).split(path.sep).join('/'));
-            const guia = (await leerGuia(padre)) || {};
-            guia.grupos = [...(guia.grupos || []), { tipo, nombre: tipo === 'obra' ? 'Obra' : 'Audiolibro', archivos }];
+            const actual = await leerGuiaDetallada(padre);
+            if (actual.existe && !actual.guia) return res.status(409).json({ ok: false, codigo: 'guia_ilegible', motivo: `la guía de esa carpeta ${actual.error}: no se escribe encima` });
+            const guia = actual.guia || {};
+            const grupos = guia.grupos || [];
+            // Nombre único entre los grupos de la carpeta (sin distinguir mayúsculas): « (2)», « (3)»…
+            const base = nombre || (tipo === 'obra' ? 'Obra' : 'Audiolibro');
+            const usados = new Set(grupos.map((g) => String(g.nombre || '').toLowerCase()));
+            let final = base;
+            for (let i = 2; usados.has(final.toLowerCase()); i++) final = `${base} (${i})`;
+            guia.grupos = [...grupos, { tipo, nombre: final, archivos }];
+            if (guia.perfil) delete guia.perfil.origen;
             await escribirGuia(padre, guia);
-            res.json({ ok: true, n: archivos.length, tipo, carpeta: path.relative(INBOX, padre).split(path.sep).join('/') || '(raíz del Inbox)' });
-        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+            res.json({ ok: true, n: archivos.length, tipo, nombre: final, carpeta: relInbox(padre) });
+        } catch (e) { res.status(e.codigo === 'GUIA_ILEGIBLE' ? 409 : 500).json({ ok: false, motivo: e.message }); }
+    });
+    r.post('/inbox/grupo/quitar', async (req, res) => {
+        try {
+            const abs = rutaInboxSegura(INBOX, String(req.body?.carpeta ?? ''));
+            if (!abs) return res.status(400).json({ ok: false, motivo: 'ruta fuera del Inbox' });
+            const nombre = String(req.body?.nombre || '').trim();
+            if (!nombre) return res.status(400).json({ ok: false, motivo: 'falta el nombre del grupo' });
+            const actual = await leerGuiaDetallada(abs);
+            if (actual.existe && !actual.guia) return res.status(409).json({ ok: false, codigo: 'guia_ilegible', motivo: `la guía de esa carpeta ${actual.error}: no se escribe encima` });
+            const grupos = actual.guia?.grupos || [];
+            const quedan = grupos.filter((g) => String(g.nombre || '').toLowerCase() !== nombre.toLowerCase());
+            if (quedan.length === grupos.length) return res.status(404).json({ ok: false, motivo: `no hay ningún grupo «${nombre}» en esa carpeta` });
+            const guia = { ...actual.guia, grupos: quedan };
+            if (guia.perfil) delete guia.perfil.origen;
+            await escribirGuia(abs, guia);
+            res.json({ ok: true, quitados: grupos.length - quedan.length, quedan: quedan.map((g) => ({ tipo: g.tipo, nombre: g.nombre, n: g.archivos.length })) });
+        } catch (e) { res.status(e.codigo === 'GUIA_ILEGIBLE' ? 409 : 500).json({ ok: false, motivo: e.message }); }
+    });
+
+    // PREPROCESO, solo leer y solo administradores (encargo 23 de BiblioLud, petición): qué hace ahora (del latido, en
+    // memoria) y qué espera cada carpeta dejada + los últimos pasos al Inbox (anotado al decidirlo, no recorriendo el
+    // disco). Las dos cosas en rutas aparte: la primera se puede pedir a menudo.
+    r.get('/preproceso/estado', (req, res) => {
+        res.json({ ok: true, ...estadoPreproceso() });
+    });
+    r.get('/preproceso/lotes', (req, res) => {
+        res.json({ ok: true, ...lotesPreproceso() });
     });
 
     // ÁRBOL de ficheros de un documento (SOLO LECTURA) — para la previsualización del SOFTWARE (paquete

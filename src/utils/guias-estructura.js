@@ -434,7 +434,16 @@ export async function escribirGuias(plan) {
             continue;
         }
         if (p.estado !== 'nueva' && p.estado !== 'actualizar') continue;
-        await escribirGuia(p.abs, p.guia);
+        // Una guía que está y no se puede leer NO se sustituye (encargo 23 de BiblioLud, X-13): planGuias la ve como
+        // «no hay» (leerGuia da null en los dos casos) y la plantaría encima. Se salta esa carpeta, dicho en el plan.
+        try { await escribirGuia(p.abs, p.guia); }
+        catch (e) {
+            if (e.codigo !== 'GUIA_ILEGIBLE') throw e;
+            console.warn(`  ⚠️  ${e.message}.`);
+            p.estado = 'ilegible';
+            p.motivo = e.message;
+            continue;
+        }
         if (p.guia?.perfil?.no_catalogable && p.examen) {
             await escribirAvisoNoCatalogable(p.abs, p.examen, { donde: 'la inspección le puso «omitir»: no se cataloga' });
         }
