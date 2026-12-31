@@ -89,9 +89,27 @@ export function infoLog() {
     return { archivo: ARCHIVO, bytes, lineas_buffer: buffer.length, max_bytes: CAP_BYTES };
 }
 
-/** Purga el fichero: `todo:true` lo vacía; `dias:N` conserva las líneas de los últimos N días. */
-export function purgarLog({ dias = null, todo = false } = {}) {
-    if (todo) { reescribir([]); buffer.length = 0; return { ok: true, conservado: 'nada' }; }
+/** Las copias rotadas que hay en disco (app.log.1, .2…), con su tamaño. */
+function copiasRotadas() {
+    const lista = [];
+    for (let i = 1; i <= Math.max(ROTADOS, 20); i++) {
+        try { lista.push({ nombre: path.basename(`${ARCHIVO}.${i}`), bytes: fs.statSync(`${ARCHIVO}.${i}`).size }); } catch { /* no está */ }
+    }
+    return lista;
+}
+
+/**
+ * Purga el fichero: `todo:true` lo vacía; `dias:N` conserva las líneas de los últimos N días. Las copias ROTADAS
+ * (app.log.1 y siguientes) no se tocan salvo `conRotadas:true`; la respuesta dice cuáles quedan (encargo 21, V-18:
+ * antes se callaba que seguían ahí). Que vaciarlo pida la contraseña lo decide la ruta.
+ */
+export function purgarLog({ dias = null, todo = false, conRotadas = false } = {}) {
+    if (todo) {
+        reescribir([]); buffer.length = 0;
+        const borradas = [];
+        if (conRotadas) for (const c of copiasRotadas()) { try { fs.rmSync(path.join(path.dirname(ARCHIVO), c.nombre), { force: true }); borradas.push(c.nombre); } catch { /* sigue */ } }
+        return { ok: true, conservado: 'nada', copias_rotadas: copiasRotadas(), ...(conRotadas ? { copias_borradas: borradas } : {}) };
+    }
     const d = Number(dias);
     if (!d || d <= 0) return { ok: false, motivo: 'indica { dias: N } o { todo: true }' };
     const cutoff = Date.now() - d * 86400000;
@@ -103,5 +121,5 @@ export function purgarLog({ dias = null, todo = false } = {}) {
         return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime() >= cutoff;
     });
     reescribir(conservar.filter(Boolean));
-    return { ok: true, conservado: `${d} día(s)`, lineas: conservar.length };
+    return { ok: true, conservado: `${d} día(s)`, lineas: conservar.length, copias_rotadas: copiasRotadas() };
 }

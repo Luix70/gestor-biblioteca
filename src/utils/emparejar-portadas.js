@@ -21,6 +21,7 @@ import { anadirImagen } from './imagenes-doc.js';
 import { editarDocumento } from './editar-doc.js';
 import { resolverColeccion } from './colecciones.js';
 import { variantesISBN, validarISBN } from './identificadores.js';
+import { iniciarTrabajoLote, motivoOcupado } from './trabajos-lote.js';
 
 const EXT_IMG = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 const MIME = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' };
@@ -214,7 +215,8 @@ export async function emparejarPortadas({ dir, seleccionId, aplicar = false, apl
     }
     prog('hecho', { hechos, total });
     return {
-        ok: true, aplicado: !!aplicar, aplicarMeta: !!aplicarMeta, carpeta: dir,
+        // `seleccion` y `metadatos` (encargo 21, V-11): con qué datos se hizo, para comparar el ensayo con lo aplicado.
+        ok: true, aplicado: !!aplicar, aplicarMeta: !!aplicarMeta, carpeta: dir, seleccion: String(seleccionId), metadatos: !!aplicarMeta,
         resumen: { items: total, emparejados: emparejados.length, ambiguos: ambiguos.length, sinMatch: sinMatch.length, docsSeleccion: docs.length },
         emparejados, ambiguos, sinMatch,
     };
@@ -225,13 +227,17 @@ let trabajo = { en_curso: false, fase: null, progreso: {}, ts: null, informe: nu
 export function estadoEmparejado() { return { ...trabajo }; }
 export function lanzarEmparejado({ dir, seleccionId, aplicar = false, aplicarMeta = true } = {}) {
     if (trabajo.en_curso) return { ok: false, motivo: 'ya hay un emparejado en curso' };
+    // El turno común de los trabajos por lotes (encargo 21, V-7): uno a la vez entre Integridad, el índice, sanear,
+    // emparejar portadas, los scripts y los demás lotes del panel (700 MB de memoria).
+    const turno = iniciarTrabajoLote('emparejar-portadas', 'Emparejar portadas', () => estadoEmparejado());
+    if (!turno) return { ok: false, motivo: motivoOcupado() };
     trabajo = { en_curso: true, fase: 'escaneando', progreso: {}, ts: new Date().toISOString(), informe: null, error: null };
     (async () => {
         try {
             const inf = await emparejarPortadas({ dir, seleccionId, aplicar, aplicarMeta, onProgress: (p) => { trabajo.fase = p.fase; trabajo.progreso = p; } });
             trabajo.informe = inf;
         } catch (e) { trabajo.error = e.message; }
-        finally { trabajo.en_curso = false; trabajo.fase = 'hecho'; }
+        finally { trabajo.en_curso = false; trabajo.fase = 'hecho'; turno.fin(); }
     })();
     return { ok: true };
 }

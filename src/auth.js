@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { autenticarEnBD, verificarPasswordAdminBD } from './utils/usuarios-db.js';
+import { autenticarEnBD, verificarPasswordAdminBD, registrarNombresArranque, sesionDeCuentaVigente, refrescarCuentas, cuentasCargadas } from './utils/usuarios-db.js';
 
 /**
  * Autenticación del panel. Dos roles: 'admin' (puede TODO) y 'guest' (invitado, SOLO LECTURA — GET; cualquier
@@ -58,7 +58,10 @@ const ROLES = new Set(['admin', 'guest']);
 
 function firmarSesion(user, role) {
     // `s: 1` marca el testigo como de SESIÓN (los anteriores no lo llevan y siguen valiendo hasta caducar).
-    const payload = Buffer.from(JSON.stringify({ s: 1, u: user, r: role, exp: Date.now() + TTL_MS })).toString('base64url');
+    // `i`: cuándo se emitió, para saber si es anterior a un cambio de la cuenta (V-8). Los de antes no lo llevan: se
+    // calcula de su caducidad.
+    const ahora = Date.now();
+    const payload = Buffer.from(JSON.stringify({ s: 1, u: user, r: role, i: ahora, exp: ahora + TTL_MS })).toString('base64url');
     const sig = crypto.createHmac('sha256', SECRET).update(payload).digest('base64url');
     return payload + '.' + sig;
 }
@@ -82,6 +85,24 @@ function cargarUsuarios() {
     return lista;
 }
 const USUARIOS = cargarUsuarios();
+registrarNombresArranque(USUARIOS.map((u) => u.user));
+refrescarCuentas().catch(() => {});   // la lista de cuentas vigentes, desde el arranque (V-8)
+
+/**
+ * ¿La sesión de `usuario`/`rol` emitida en `emitida` sigue valiendo para su CUENTA? (encargo 21, V-8)
+ * Una de arranque (.env) vale mientras el .env la tenga con ese rol; una de la base, mientras exista, esté activa,
+ * tenga ese rol y el testigo sea posterior a su último cambio de contraseña/rol/nombre/activación.
+ */
+function cuentaVigente(usuario, rol, emitida) {
+    const deArranque = USUARIOS.some((x) => x.user === usuario && x.rol === rol && x.pwd);
+    const bd = sesionDeCuentaVigente(usuario, rol, emitida);
+    if (bd === true) return true;
+    if (bd === false) return deArranque;   // la de la base se cortó; la del .env con ese nombre sigue
+    if (deArranque) return true;
+    // Ni de arranque ni de la base: con la lista de cuentas cargada, es que se BORRÓ; sin lista (la base aún no ha
+    // respondido nunca), no se corta a nadie.
+    return !cuentasCargadas();
+}
 
 /** ¿Hay al menos un admin de ARRANQUE (.env)? Sirve para no dejar el sistema sin ningún admin al editar la BD. */
 export function hayAdminBootstrap() {
@@ -141,6 +162,8 @@ function datosSesion(token) {
     if (['c', 'd', 'dl', 'adj', 'adm', 't', 'rs', 'rp', 'p'].some((k) => data[k] !== undefined)) return null;   // otro tipo de testigo
     if (data.s !== undefined && data.s !== 1) return null;
     if (!ROLES.has(data.r)) return null;
+    const emitida = Number.isFinite(data.i) ? data.i : data.exp - TTL_MS;
+    if (!cuentaVigente(data.u, data.r, emitida)) return null;   // cuenta borrada/desactivada/cambiada (V-8)
     return { usuario: data.u, rol: data.r, exp: data.exp };
 }
 
@@ -196,7 +219,9 @@ export function validarTestigoRecursos(valor) {
     const d = leerFirmado(SECRET_RECURSOS, valor);
     if (!d || d.rs !== 1 || !d.u || !Number.isFinite(d.exp) || Date.now() > d.exp) return null;
     if (huellaRevocada(d.h)) return null;
-    return { usuario: d.u, rol: d.r === 'admin' ? 'admin' : 'guest' };
+    const rol = d.r === 'admin' ? 'admin' : 'guest';
+    if (!cuentaVigente(d.u, rol, d.exp - TTL_MS)) return null;   // la cookie muere con la cuenta (V-8)
+    return { usuario: d.u, rol };
 }
 
 /**
@@ -208,7 +233,7 @@ export function validarTestigoRecursos(valor) {
  */
 export function firmarPrefijoRecursos(prefijo, { usuario = null, rol = null, horas = 2, sesion = null } = {}) {
     const exp = Date.now() + Math.max(0.25, Number(horas) || 2) * 3600000;
-    const datos = { rp: 1, p: String(prefijo), u: usuario, r: rol === 'admin' ? 'admin' : 'guest', exp };
+    const datos = { rp: 1, p: String(prefijo), u: usuario, r: rol === 'admin' ? 'admin' : 'guest', i: Date.now(), exp };
     if (sesion) datos.h = huellaSesion(sesion);
     return { token: firmarCon(SECRET_RECURSOS, datos), exp };
 }
@@ -218,7 +243,10 @@ export function validarPrefijoRecursos(token) {
     const d = leerFirmado(SECRET_RECURSOS, token);
     if (!d || d.rp !== 1 || !d.p || !Number.isFinite(d.exp) || Date.now() > d.exp) return null;
     if (huellaRevocada(d.h)) return null;   // la sesión que lo pidió se cerró
-    return { prefijo: d.p, usuario: d.u || null, rol: d.r === 'admin' ? 'admin' : 'guest' };
+    const rol = d.r === 'admin' ? 'admin' : 'guest';
+    // Y muere con la cuenta (V-8): cualquier cambio de la cuenta posterior a su emisión (`i`) lo anula.
+    if (d.u && !cuentaVigente(d.u, rol, Number.isFinite(d.i) ? d.i : 0)) return null;
+    return { prefijo: d.p, usuario: d.u || null, rol };
 }
 
 /**

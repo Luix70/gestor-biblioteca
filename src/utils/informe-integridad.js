@@ -118,13 +118,13 @@ const CATEGORIAS = [
         clave: 'hashDuplicadosGrupos', lista: 'hashDuplicados', auto: true,
         etiqueta: 'Duplicados por hash (grupos)',
         que: 'Grupos de documentos cuyo fichero es BYTE A BYTE idéntico. Es el ÚNICO caso en que la política permite borrar: una copia exacta no aporta nada.',
-        hacer: 'El botón «Reparar» conserva el mejor de cada grupo (el más completo: verificado, con ISBN, con título real) y recicla el resto. Los tomos de obra y los árboles `ruta_fija` se respetan y no se tocan.',
+        hacer: 'El botón «Reparar» conserva el mejor de cada grupo cuyo fichero ESTÁ en el disco con esa huella (se recalcula), y retira solo las copias que también son idénticas en el disco y no tienen versiones, material ni audio propios; si ninguna copia está, el grupo no se toca. Los tomos de obra y los árboles `ruta_fija` se respetan.',
     },
     {
         clave: 'cuarentenaDuplicados', lista: 'cuarentenaDuplicados', auto: true,
         etiqueta: 'Cuarentena/duplicados',
         que: 'Depósitos a la espera: llegó un fichero con el mismo identificador que uno ya catalogado, pero con contenido DISTINTO. No se decide solo — se guarda.',
-        hacer: 'Resolver a mano desde la Cuarentena, o dejar que el botón «Reparar» aplique la política de tamaño/fecha.',
+        hacer: 'Resolver a mano desde la Cuarentena. El botón «Reparar» solo retira (a la Papelera) los depósitos idénticos byte a byte a lo catalogado; los de contenido distinto no se deciden solos.',
     },
 ];
 
@@ -475,8 +475,12 @@ const ET_REPARADO = {
     hashesRegenerados: 'Hashes regenerados (el fichero había cambiado)',
     nombresUnicodeCorregidos: 'Nombres de fichero corregidos (forma Unicode del disco)',
     hashesConfirmados: 'Hashes confirmados (solo se anotó la huella)',
-    cuarentenaResueltos: 'Depósitos de Cuarentena resueltos',
+    cuarentenaResueltos: 'Depósitos de Cuarentena resueltos (idénticos a lo catalogado)',
+    imagenesReubicadas: 'Imágenes devueltas a la carpeta de su documento',
     carpetasConservadas: 'Carpetas NO tocadas (tienen ficheros → míralas tú)',
+    hashDuplicadosNoRetirados: 'Duplicados por hash NO retirados (material propio o fichero cambiado → míralos)',
+    hashGruposSinCopiaVerificada: 'Grupos por hash sin ninguna copia verificada en disco (no se tocan)',
+    cuarentenaParaRevisar: 'Depósitos de Cuarentena para revisar (contenido distinto u otro motivo)',
 };
 
 /**

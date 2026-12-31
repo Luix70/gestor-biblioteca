@@ -7146,3 +7146,81 @@ Qué cambia para un cliente: 404 en ejecutar/completar desconocidas; 400 en ajus
   `despertarPorIA`, drenaje.`tanda`/`ultimo`, `soloTexto`/`soloTranscribe`, sidecars `fallidos`/`apartados`;
   /uso-ia y /trafico-atlas 403 a invitados; /estado de invitado con un Conformador de dos campos. Nada quitado para
   el administrador.
+
+RESPUESTA AL ENCARGO 21 · 2026-12-31
+
+Integridad, herramientas, scripts y cuentas. Todo comprobado en el código antes de tocarlo: todo era cierto (V-14
+incluido) salvo lo que se dice. Probado con la BD simulada y un árbol de carpetas temporal: 17 casos de la reparación
+de Integridad, 7 de sanear, 23 de scripts y cuentas, 7 del turno común, 6 del índice (con better-sqlite3 real). Sin
+desplegar al escribir esto. Hasta que se despliegue, sigue en pie vuestro aviso: no reparar.
+
+V-1 · CORREGIDO. catalogo-scripts·valorLimpio rechaza todo valor que, quitados los espacios, empiece por «-», también
+  cada línea de un `multi` → 400 «valor no válido…». Comprobado en los scripts de la lista blanca: todos buscan su
+  opción con process.argv.includes (o indexOf), así que el arreglo va en la puerta común.
+V-2 · CORREGIDO. Entre las fichas de la misma huella se queda la mejor por ficha CUYO FICHERO ESTÁ en su carpeta con
+  esa huella (se recalcula el SHA-256); si la mejor no la tiene, la siguiente; si ninguna, el grupo no se toca y se
+  cuenta (`reparado.hashGruposSinCopiaVerificada`, con la lista en el informe). El que se retira también tiene que ser
+  idéntico en el disco; si no, se queda (`hashDuplicadosNoRetirados`, con el motivo).
+V-3 · CORREGIDO. La reparación ya no usa ganaEntrante: solo retira (a la Papelera, entero) el depósito cuyo contenido
+  ENTERO (todos sus ficheros, no el primero) es byte a byte el de la ficha, y con ese fichero en su sitio; lo demás
+  queda (`reparado.cuarentenaParaRevisar`, con el motivo). Lo mismo en scripts/resolver-duplicados.js (lista blanca),
+  que con mismo formato y contenido distinto BORRABA con fs.rm el entrante cuando «ganaba el catalogado»: ahora lo
+  deja en Cuarentena; y al devolver al Inbox ya no pisa un fichero con el mismo nombre.
+V-4 · CORREGIDO. Sanear mueve con reubicarPorCdu(…, {recolocar:true, sanearNombres:true}): se lleva a las fichas que
+  comparten la carpeta (o no la mueve, si van a sitios distintos), a las anidadas, las pistas y los textos; solo se
+  sanean los tramos con «#», «%» o control. Salta `ruta_fija` y los tomos de obra. Campo nuevo `hecho.rehome_saltados`
+  y `muestras.rehome_saltados` (con el motivo).
+V-5 · CORREGIDO. Reclasificar un cómic = reprocesarDocumento conservador: vuelve al Inbox con su sidecar (mismo _id,
+  estrellas, ubicación, NFC, marcas; sus selecciones y fichas siguen apuntándole) y con su material; se le quita la
+  obra al sidecar, que es lo que estaba mal. Ya no se ingiere al momento: lo cataloga el vigilante, así que
+  `hecho.reclasificar` cuenta los enviados.
+V-6 · CORREGIDO. No se retira una ficha con versiones, adjuntos, material, audio o varios originales: se cuenta en
+  `hashDuplicadosNoRetirados`.
+V-7 · CORREGIDO. Integridad, la reconstrucción del índice, sanear (ejecutar), emparejar portadas y los scripts del
+  panel toman el turno común de los lotes del panel: el segundo contesta `ok:false` con cuál está en marcha (los
+  scripts, 409). La reparación de Integridad toma además el turno pesado de la ingesta (espera a que acabe la unidad
+  en curso y no deja empezar otra). Ojo: `scripts/integridad.js --reparar` desde la consola de DSM es otro proceso y no
+  comparte ese turno.
+V-8 · CORREGIDO. Al validar se mira la cuenta (lista en memoria, releída cada 15 s y al momento tras cada cambio):
+  borrarla, desactivarla, renombrarla, cambiarle el rol o la contraseña corta su sesión, su cookie de /recursos y sus
+  testigos de libros HTML. Las del .env (arranque) siguen como antes. Si la base no ha respondido nunca desde el
+  arranque, no se corta a nadie.
+V-9 · CORREGIDO. Renombrar se lleva sus selecciones y fichas de lectura (`creada_por`); la respuesta dice cuántas
+  (`pertenencias_movidas`). Al borrar una cuenta lo suyo pasa a «Nombre (cuenta borrada xxxxxx)»: no lo hereda una
+  cuenta nueva con su nombre, y el administrador lo sigue viendo.
+V-10 · CORREGIDO. No se crea ni se renombra una cuenta con el nombre de una de arranque (sin mayúsculas ni acentos):
+  400.
+V-11 · CORREGIDO. Emparejar portadas: `seleccion` y `metadatos` en el informe. /scripts/estado: `argv` y `valores`.
+  /sanear/estado: `ultimo_ensayo` (fecha, total y diagnóstico del último ensayo).
+V-12 · CORREGIDO. El panel ya no marca «auto» las carpetas huérfanas (manual), y los duplicados salen «en parte»; el
+  informe explica qué retira la reparación.
+V-13 · CORREGIDO. La reconstrucción marca el índice como incompleto (dentro del propio .db) antes de vaciarlo y lo
+  desmarca solo al acabar bien: entretanto, y si falla a mitad, la búsqueda usa Mongo, y /busqueda/estado da
+  `indice.disponible:false` + `incompleto:true` y `incompleto_desde`.
+V-14 · CORREGIDO. Los cinco pasan a `escribe:true`. Cada script de /scripts lleva `ia` («no», «puede», «opcional»,
+  «minima») e `ia_detalle`; el panel lo enseña.
+V-15 · CORREGIDO. El panel enseña `imagenesReubicadas` y `carpetasConservadas` (y los tres recuentos nuevos).
+V-16 · CORREGIDO. setup-mongo pide la contraseña siempre (`pide_clave:true` en /scripts).
+V-17 · CORREGIDO. Detener un script que APLICA contesta 409 (`aplicando:true`) salvo `{forzar:true}`; el panel avisa y
+  pide confirmación. Uno en ensayo se corta como antes.
+V-18 · CORREGIDO. Vaciar el registro entero (`todo:true`) pide la contraseña (`password`); las copias rotadas no se
+  tocan salvo `conRotadas:true`, y la respuesta las lista (`copias_rotadas`). Recortar a N días, como antes.
+V-19 · CORREGIDO. Contraseñas nuevas de 8 caracteres como poco (PASSWORD_MIN); las que ya existen siguen valiendo.
+V-20 · CORREGIDO EN PARTE. POST /sanear sigue contestando al acabar (cambiarlo rompería la forma), pero de uno en uno:
+  el segundo a la vez → 409.
+V-21 · CORREGIDO. integridad --informe solo admite un nombre .txt, y se escribe siempre en logs/informes/.
+V-22 · CORREGIDO. Se excluye solo a la ficha que se retira: si la que se queda vive en la carpeta (o dentro), la
+  carpeta se queda y solo se va la ficha.
+V-23 · CORREGIDO. Basura del sistema por nombre exacto (@eaDir, #recycle, .DS_Store, Thumbs.db, desktop.ini); una
+  carpeta con «#1 Bestseller.epub» tiene contenido. Las vacías se quitan con fs.rmdir de abajo arriba (falla si queda
+  algo → se conserva); #recycle no se borra nunca.
+V-24 · CORREGIDO. /integridad/estado añade `ahora` (ISO, hora del servidor).
+Copias de la base · SIN CAMBIO, pendiente del propietario: en el NAS no hay copias (se hacen desde el PC), así que una
+  ruta que diga la fecha y el tamaño de la última no tendría qué enseñar.
+Además: una ficha retirada por duplicado deja una redirección al que se queda y sale del índice de búsqueda.
+Qué cambia para un cliente: 400 en valores de script con «-»; 403 sin contraseña en setup-mongo y en vaciar el
+  registro; 409 al detener un script que aplica, al lanzar un trabajo con otro en marcha y en un segundo ensayo de
+  sanear; 401 para sesiones de cuentas cambiadas; campos añadidos `ahora`, `pide_clave`, `ia`, `ia_detalle`, `argv`,
+  `valores`, `ultimo_ensayo`, `rehome_saltados`, `seleccion`, `metadatos`, `copias_rotadas`, `incompleto`,
+  `sesiones_cortadas`, `pertenencias_movidas` y los recuentos nuevos de la reparación. Las muestras de la reparación
+  (`hashDuplicadosNoRetirados`…) van en `muestras`/`detalles` como las demás.

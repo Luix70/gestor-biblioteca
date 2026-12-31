@@ -5,10 +5,13 @@
  *   reparar=false → DIAGNÓSTICO (no toca nada): devuelve un informe con cuentas y muestras.
  *   reparar=true  → DIAGNÓSTICO + REPARACIÓN SEGURA (todo va a la Papelera, nunca borra sin red):
  *       · poda ramas vacías / sin hojas (E)
- *       · deja la BD apuntando a la carpeta con el fichero y recicla la duplicada (ruta_base desync, B)
- *       · recicla carpetas huérfanas (registro en disco sin documento en Mongo, B)
- *       · deduplica por hash: conserva el mejor, recicla el resto (C)
- *       · resuelve Cuarentena/duplicados por la política tamaño/fecha (reusa utils/duplicados)
+ *       · deja la BD apuntando a la carpeta con el fichero (ruta_base desync, B); la sobrante solo se quita si está vacía
+ *       · carpetas huérfanas (registro en disco sin documento en Mongo, B): solo si están vacías — casi nunca,
+ *         porque guardan su registro.json; se listan para mirarlas a mano
+ *       · deduplica por hash: se queda el mejor CUYO FICHERO ESTÁ con esa huella; retira solo los idénticos
+ *         sin material propio (C)
+ *       · Cuarentena/duplicados: retira solo los depósitos idénticos byte a byte a lo catalogado (los distintos
+ *         los decides tú en Cuarentena)
  *   NO repara automáticamente: docs sin carpeta (A) ni docs sin el fichero original (D) — solo informa
  *   (requieren restaurar/recatalogar a mano).
  *
@@ -22,11 +25,14 @@ import { conectarDB } from './database.js';
 import { reciclar, reciclarCarpeta as reciclarArbolAPapelera } from './utils/papelera.js';
 import { esTituloArtefacto } from './utils/parsear-nombre.js';
 import { esDocumentoLeible, esMaterialNotable, esVideo } from './utils/criba-material.js';
-import { metricasFichero, ganaEntrante, reemplazarFicheroDeDoc } from './utils/duplicados.js';
+import { calcularHashArchivo } from './utils/hash-archivo.js';
+import { desindexarDoc } from './utils/indice-busqueda.js';
 import { estadoHash, regenerarHashDoc } from './utils/hash-doc.js';
 import { nombreEnDisco } from './mantenimiento/util-mantenimiento.js';
 import { rutasImagenesFueraDeCarpeta } from './utils/rutas-imagenes.js';
 import { otroDocEnCarpeta } from './utils/carpeta-en-uso.js';
+import { iniciarTrabajoLote, motivoOcupado } from './utils/trabajos-lote.js';
+import { tomarTurno } from './utils/turno-pesado.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ = path.resolve(__dirname, '..');
@@ -59,7 +65,14 @@ const esAudioSinDoc = (d) => {
 // protege TODO su subárbol — Integridad no lo poda, ni lo recicla como huérfano, ni lo reubica (estructura
 // intacta, política «borrar nunca»). Los documentos de dentro llevan además `ruta_fija:true`.
 const MARCA_RUTA_FIJA = '.ruta_fija';
-const ignorar = (n) => n.startsWith('@') || n.startsWith('.') || n.startsWith('#');
+// BASURA DEL SISTEMA, por su NOMBRE EXACTO (encargo 21, V-23). Antes se ignoraba todo lo que EMPEZARA por «.», «#» o
+// «@»: una carpeta cuyos únicos ficheros fueran «#1 Bestseller.epub» o «@home.pdf» parecía VACÍA, se podaba como rama
+// muerta y se borraba con fs.rm recursivo. Ahora solo es basura lo que el sistema crea solo, y todo lo demás cuenta
+// como contenido (lo desconocido se CONSERVA). `@eaDir` son las miniaturas de Synology; `#recycle`, su papelera (se
+// ignora al mirar, pero NUNCA se borra: puede guardar ficheros de alguien).
+const BASURA_FICHEROS = new Set(['.ds_store', 'thumbs.db', 'desktop.ini']);
+const BASURA_CARPETAS = new Set(['@eadir', '#recycle']);
+const ignorar = (n) => BASURA_FICHEROS.has(String(n).toLowerCase()) || BASURA_CARPETAS.has(String(n).toLowerCase());
 const ext = (n) => path.extname(n).toLowerCase();
 const existe = (p) => fs.access(p).then(() => true).catch(() => false);
 const webDe = (carpeta) => '/recursos/' + path.relative(DIR_CDU, carpeta).split(path.sep).join('/');
@@ -73,12 +86,33 @@ const ficheroOriginal = async (carpeta) => { if (!carpeta) return null; try { co
 
 /** ¿Hay ALGÚN fichero, a CUALQUIER profundidad, que no sea basura del sistema (@eaDir, .DS_Store, Thumbs.db)? */
 async function tieneAlgunFichero(dir) {
-    let ents; try { ents = await fs.readdir(dir, { withFileTypes: true }); } catch { return false; }
+    // Si no se puede leer, se supone que SÍ tiene: ante la duda, no se toca.
+    let ents; try { ents = await fs.readdir(dir, { withFileTypes: true }); } catch { return true; }
     for (const e of ents) {
-        if (e.isFile() && !ignorar(e.name)) return true;
-        if (e.isDirectory() && !ignorar(e.name) && await tieneAlgunFichero(path.join(dir, e.name))) return true;
+        if (ignorar(e.name)) continue;
+        if (e.isDirectory()) { if (await tieneAlgunFichero(path.join(dir, e.name))) return true; }
+        else return true;   // fichero, enlace simbólico u otra cosa: cuenta como contenido
     }
     return false;
+}
+
+/**
+ * Borra una carpeta que está VACÍA de verdad, sin `fs.rm` recursivo (encargo 21, V-23): primero quita la basura
+ * conocida del sistema (Thumbs.db, .DS_Store, desktop.ini; las miniaturas `@eaDir`), después sus subcarpetas de abajo
+ * arriba, y cada una con `fs.rmdir`, que FALLA si dentro queda algo. Así, si entre el diagnóstico y el borrado apareció
+ * un fichero (o hay uno que no se ve), la carpeta se queda. `#recycle` no se borra nunca.
+ * @returns {Promise<boolean>} true si la carpeta ya no existe.
+ */
+async function borrarCarpetaVacia(dir) {
+    let ents; try { ents = await fs.readdir(dir, { withFileTypes: true }); } catch { return false; }
+    for (const e of ents) {
+        const ruta = path.join(dir, e.name);
+        const nombre = e.name.toLowerCase();
+        if (e.isFile() && BASURA_FICHEROS.has(nombre)) await fs.unlink(ruta).catch(() => {});
+        else if (e.isDirectory() && nombre === '@eadir') await fs.rm(ruta, { recursive: true, force: true }).catch(() => {});
+        else if (e.isDirectory() && nombre !== '#recycle') await borrarCarpetaVacia(ruta);
+    }
+    try { await fs.rmdir(dir); return true; } catch { return false; }
 }
 
 /**
@@ -104,15 +138,17 @@ async function tieneAlgunFichero(dir) {
 async function reciclarCarpeta(carpeta, etiqueta, { aunConFicheros = false } = {}) {
     if (!carpeta) return 'conservada';
     if (!(await tieneAlgunFichero(carpeta))) {
-        await fs.rm(carpeta, { recursive: true, force: true }).catch(() => {});
-        return 'borrada';
+        // fs.rmdir (no recursivo): si al final queda algo dentro, la carpeta se conserva y se dice.
+        if (await borrarCarpetaVacia(carpeta)) return 'borrada';
+        console.warn(`  ⚠ ${webDe(carpeta)}: parecía vacía pero no se pudo quitar → NO se toca (${etiqueta}).`);
+        return 'conservada';
     }
     if (!aunConFicheros) {
         console.warn(`  ⚠ ${webDe(carpeta)}: tiene ficheros → NO se toca (${etiqueta}). Revísala a mano.`);
         return 'conservada';
     }
-    await reciclarArbolAPapelera(carpeta, etiqueta);
-    return 'reciclada';
+    // Si la Papelera no la acepta (copia incompleta, sin espacio…), la carpeta sigue donde estaba: 'conservada'.
+    return (await reciclarArbolAPapelera(carpeta, etiqueta)) ? 'reciclada' : 'conservada';
 }
 
 // Puntúa un documento para elegir el "mejor" de un grupo de copias idénticas (hash).
@@ -136,7 +172,7 @@ export async function verificarIntegridad({ reparar = false, onProgress = null }
     prog('cargando');
     const db = await conectarDB();
     const col = db.collection('biblioteca');
-    const docs = await col.find({}, { projection: { titulo: 1, ruta_base: 1, isbn: 1, issn: 1, nombre_archivo: 1, formatos: 1, audios: 1, naturaleza: 1, hash_contenido: 1, estado_verificacion: 1, cdu: 1, autores: 1, sinopsis: 1, obra: 1, ruta_fija: 1, portada: 1, hash_mtime: 1, hash_tamano: 1, hash_fecha: 1, fecha_ingreso: 1, paginas: 1, versiones: 1, archivos_originales: 1, imagenes: 1 } }).toArray();
+    const docs = await col.find({}, { projection: { titulo: 1, ruta_base: 1, isbn: 1, issn: 1, nombre_archivo: 1, formatos: 1, audios: 1, naturaleza: 1, hash_contenido: 1, estado_verificacion: 1, cdu: 1, autores: 1, sinopsis: 1, obra: 1, ruta_fija: 1, portada: 1, hash_mtime: 1, hash_tamano: 1, hash_fecha: 1, fecha_ingreso: 1, paginas: 1, versiones: 1, archivos_originales: 1, imagenes: 1, adjuntos: 1, material_adjunto: 1 } }).toArray();
     const rutasWeb = new Set(docs.map(d => d.ruta_base).filter(Boolean));
     const porId = new Map(docs.map(d => [String(d._id), d]));
 
@@ -410,9 +446,10 @@ export async function verificarIntegridad({ reparar = false, onProgress = null }
         let ents; try { ents = await fs.readdir(d, { withFileTypes: true }); } catch { return false; }
         // ÁRBOL PRESERVADO: el marcador .ruta_fija protege TODO el subárbol. Se cuenta como "con contenido"
         // (para que el padre no sea rama muerta) y NO se desciende → no se poda/recicla nada de dentro
-        // (Audio/, Activities/, portadas…). (ignorar() filtra los «.», por eso se mira sobre las entradas crudas.)
+        // (Audio/, Activities/, portadas…).
         if (ents.some(e => e.isFile() && e.name === MARCA_RUTA_FIJA)) return true;
-        const files = ents.filter(e => e.isFile() && !ignorar(e.name)).map(e => e.name);
+        // Cualquier cosa que no sea carpeta ni basura conocida cuenta como fichero (también un enlace simbólico).
+        const files = ents.filter(e => !e.isDirectory() && !ignorar(e.name)).map(e => e.name);
         const subdirs = ents.filter(e => e.isDirectory() && !ignorar(e.name));
         // Estos tres son para el DIAGNÓSTICO (distinguir «registro sin documento»), no para decidir qué se poda.
         const tieneDoc = files.some(esFicheroOriginal);
@@ -498,106 +535,204 @@ export async function verificarIntegridad({ reparar = false, onProgress = null }
 
     if (!reparar) { prog('hecho'); return informe; }
 
-    // ════════════════════════ REPARACIÓN ════════════════════════
-    // REGLA: si una carpeta tiene FICHEROS, no se toca — se deja y se señala para revisarla a mano. Solo
-    // desaparece lo literalmente vacío (y los duplicados de hash exacto, que no pierden nada). Todas las
-    // conservadas se juntan aquí para que el informe las liste: seguirán saliendo en el próximo diagnóstico.
-    prog('reparando');
-    const conservadas = [];
-    const retirar = async (carpeta, etiqueta, opts) => {
-        const r = await reciclarCarpeta(carpeta, etiqueta, opts);
-        if (r === 'conservada' && carpeta) conservadas.push({ carpeta: webDe(carpeta), motivo: etiqueta });
-        return r;
-    };
+    // La reparación toma el TURNO PESADO (encargo 21, V-7): espera a que la ingesta acabe la unidad que tenga entre
+    // manos y no la deja empezar otra hasta terminar. Si no, podía quitar como «vacía» la carpeta que la ingesta
+    // acababa de crear y aún no había llenado. (Solo dentro de este proceso: el CLI va aparte, ver su ayuda.)
+    prog('esperando-ingesta');
+    const soltarTurno = await tomarTurno('Integridad: reparar');
+    try {
+        return await repararIntegridad();
+    } finally { soltarTurno(); }
 
-    // E. Podar ramas muertas (solo las vacías de verdad).
-    let podadas = 0;
-    for (const d of ramasMuertas) if (await retirar(d, 'rama-muerta') !== 'conservada') podadas++;
-    R.ramasPodadas = podadas;
+    async function repararIntegridad() {
 
-    // B. ruta_base desajustada: que la BD apunte a la carpeta con el fichero; retirar la otra si procede.
-    let rutasReparadas = 0;
-    for (const { carpeta, web, doc } of rutaBaseDesync) {
-        const rbFolder = absDe(doc.ruta_base);
-        // La carpeta sobrante casi siempre TIENE ficheros (es una copia), así que ahora se conserva y se
-        // señala: el usuario decide. El ajuste de la BD (que es la reparación de verdad) sí se hace.
-        if (await tieneDocFichero(rbFolder)) { if (await retirar(carpeta, 'carpeta-stale') !== 'conservada') rutasReparadas++; }
-        else if (await tieneDocFichero(carpeta)) {
-            await col.updateOne({ _id: doc._id }, { $set: { ruta_base: web } });
-            // …y la portada y el carrusel con ella: solo con ruta_base, la ficha quedaba con las imágenes rotas.
-            const completo = await col.findOne({ _id: doc._id }, { projection: { ruta_base: 1, portada: 1, imagenes: 1 } });
-            const img = completo ? await rutasImagenesFueraDeCarpeta(completo, absDe).catch(() => null) : null;
-            if (img && Object.keys(img.set).length) await col.updateOne({ _id: doc._id }, { $set: img.set });
-            await retirar(rbFolder, 'carpeta-vacia');
-            rutasReparadas++;
+        // ════════════════════════ REPARACIÓN ════════════════════════
+        // REGLA: si una carpeta tiene FICHEROS, no se toca — se deja y se señala para revisarla a mano. Solo
+        // desaparece lo literalmente vacío (y los duplicados de hash exacto, que no pierden nada). Todas las
+        // conservadas se juntan aquí para que el informe las liste: seguirán saliendo en el próximo diagnóstico.
+        prog('reparando');
+        const conservadas = [];
+        const retirar = async (carpeta, etiqueta, opts) => {
+            const r = await reciclarCarpeta(carpeta, etiqueta, opts);
+            if (r === 'conservada' && carpeta) conservadas.push({ carpeta: webDe(carpeta), motivo: etiqueta });
+            return r;
+        };
+
+        // E. Podar ramas muertas (solo las vacías de verdad).
+        let podadas = 0;
+        for (const d of ramasMuertas) if (await retirar(d, 'rama-muerta') !== 'conservada') podadas++;
+        R.ramasPodadas = podadas;
+
+        // B. ruta_base desajustada: que la BD apunte a la carpeta con el fichero; retirar la otra si procede.
+        let rutasReparadas = 0;
+        for (const { carpeta, web, doc } of rutaBaseDesync) {
+            const rbFolder = absDe(doc.ruta_base);
+            // La carpeta sobrante casi siempre TIENE ficheros (es una copia), así que ahora se conserva y se
+            // señala: el usuario decide. El ajuste de la BD (que es la reparación de verdad) sí se hace.
+            if (await tieneDocFichero(rbFolder)) { if (await retirar(carpeta, 'carpeta-stale') !== 'conservada') rutasReparadas++; }
+            else if (await tieneDocFichero(carpeta)) {
+                await col.updateOne({ _id: doc._id }, { $set: { ruta_base: web } });
+                // …y la portada y el carrusel con ella: solo con ruta_base, la ficha quedaba con las imágenes rotas.
+                const completo = await col.findOne({ _id: doc._id }, { projection: { ruta_base: 1, portada: 1, imagenes: 1 } });
+                const img = completo ? await rutasImagenesFueraDeCarpeta(completo, absDe).catch(() => null) : null;
+                if (img && Object.keys(img.set).length) await col.updateOne({ _id: doc._id }, { $set: img.set });
+                await retirar(rbFolder, 'carpeta-vacia');
+                rutasReparadas++;
+            }
         }
-    }
-    R.rutasReparadas = rutasReparadas;
+        R.rutasReparadas = rutasReparadas;
 
-    // B. Carpetas huérfanas (registro sin doc en Mongo). Las que tengan ficheros NO se tocan: ahí puede estar
-    // el documento de alguien, y el registro.json de dentro dice qué era → es justo lo que hay que mirar.
-    let huerfanasRecicladas = 0;
-    for (const d of carpetasHuerfanas) if (await retirar(d, 'carpeta-huerfana') !== 'conservada') huerfanasRecicladas++;
-    R.carpetasHuerfanasRecicladas = huerfanasRecicladas;
+        // B. Carpetas huérfanas (registro sin doc en Mongo). Las que tengan ficheros NO se tocan: ahí puede estar
+        // el documento de alguien, y el registro.json de dentro dice qué era → es justo lo que hay que mirar.
+        let huerfanasRecicladas = 0;
+        for (const d of carpetasHuerfanas) if (await retirar(d, 'carpeta-huerfana') !== 'conservada') huerfanasRecicladas++;
+        R.carpetasHuerfanasRecicladas = huerfanasRecicladas;
 
-    // C. Deduplicar por hash: conservar el mejor, reciclar el resto + borrar sus docs.
-    let hashEliminados = 0;
-    for (const g of hashDups) {
-        const grupo = g.ids.map(id => porId.get(String(id))).filter(Boolean);
-        // No tocar: tomos de obra (identidad = obra+nº) NI árboles preservados (transmedia: dos PDF de igual
-        // hash → un doc, pero AMBOS ficheros permanecen; el dedup no debe reciclar ninguno).
-        if (grupo.length < 2 || grupo.some(d => d.obra || d.ruta_fija)) continue;
-        grupo.sort((a, b) => puntuaDoc(b) - puntuaDoc(a));
-        const [, ...perdedores] = grupo;
-        for (const p of perdedores) {
-            // ÚNICA excepción a «si tiene ficheros no se toca»: el fichero es BYTE A BYTE idéntico al del que
-            // se conserva, así que no se pierde absolutamente nada. Aun así va a la Papelera ENTERA (con
-            // manifiesto), no se borra.
-            // Pero no si otro documento vive en esa carpeta o DENTRO de ella (anidada): se iría con ella. Entonces
-            // se retira solo la ficha duplicada y la carpeta se queda (el informe la lista como conservada).
-            const vecino = p.ruta_base ? await otroDocEnCarpeta(db, p.ruta_base, grupo.map((d) => d._id)) : null;
-            if (vecino) conservadas.push({ carpeta: p.ruta_base, motivo: `duplicado por hash con otro documento dentro («${vecino.titulo}»)` });
-            else if (p.ruta_base) await reciclarCarpeta(absDe(p.ruta_base), `hashdup-${p.isbn || p._id}`, { aunConFicheros: true });
-            await col.deleteOne({ _id: p._id });
-            // Su contenido sigue en el que se conserva (byte a byte): sus fichas de lectura y sus selecciones pasan a
-            // él (encargo 18, S-1: las fichas de lectura no se pierden con el documento).
-            const queda = grupo[0]._id;
-            await db.collection('fichas_lectura').updateMany({ ambito: 'documento', ref: p._id }, { $set: { ref: queda } }).catch(() => {});
-            await db.collection('selecciones').updateMany({ docs: p._id }, { $addToSet: { docs: queda } }).catch(() => {});
-            await db.collection('selecciones').updateMany({ docs: p._id }, { $pull: { docs: p._id } }).catch(() => {});
-            hashEliminados++;
+        // C. Deduplicar por hash: conservar el mejor, reciclar el resto + borrar sus docs.
+        //
+        // Encargo 21 (V-2, V-6, V-22) — antes se elegía «el mejor» solo por la ficha (puntuaDoc) sin mirar el disco: si
+        // ganaba una ficha que había PERDIDO su fichero, se reciclaba la carpeta de la otra, que era la única copia. Ahora:
+        //   · el que se queda tiene que tener su fichero EN EL DISCO y con ESA huella (se recalcula el SHA-256); si el
+        //     mejor por ficha no la tiene, se prueba el siguiente; si ninguno, el grupo no se toca y se cuenta;
+        //   · el que se retira también: su fichero tiene que ser byte a byte el mismo (si cambió, ya no es un duplicado);
+        //   · una ficha con versiones, material, adjuntos o audio propios no se retira (su carpeta guarda más que el
+        //     fichero repetido): se cuenta para mirarla a mano;
+        //   · al preguntar si otra ficha vive en la carpeta se excluye SOLO a la que se retira, no a todo el grupo: si
+        //     la que se queda comparte carpeta (o cuelga de ella), la carpeta se queda y solo se va la ficha.
+        const huellaVerificada = new Map();   // id → true/false (cada fichero se lee una sola vez)
+        const ficheroDeDoc = async (d) => {
+            if (!d.ruta_base || (d.formatos || []).includes('papel')) return null;
+            const carpeta = absDe(rutaBaseReal(d));
+            if (d.nombre_archivo) {
+                const directo = path.join(carpeta, d.nombre_archivo);
+                if (await existe(directo)) return directo;
+                const real = nombreEnDisco(await entradasDe(carpeta) || [], d.nombre_archivo);
+                return real ? path.join(carpeta, real) : null;
+            }
+            return ficheroOriginal(carpeta);   // documentos antiguos sin nombre_archivo
+        };
+        const tieneSuHuella = async (d, hash) => {
+            const k = String(d._id);
+            if (!huellaVerificada.has(k)) {
+                const ruta = await ficheroDeDoc(d);
+                const h = ruta ? await calcularHashArchivo(ruta).catch(() => null) : null;
+                huellaVerificada.set(k, !!h && h === hash);
+            }
+            return huellaVerificada.get(k);
+        };
+        const materialPropio = (d) => {
+            const no = (v) => Array.isArray(v) ? v.length > 0 : !!v;
+            const motivos = [];
+            if (no(d.versiones)) motivos.push('versiones');
+            if (no(d.adjuntos) || no(d.material_adjunto)) motivos.push('material adjunto');
+            if (no(d.audios)) motivos.push('audio');
+            if (Array.isArray(d.archivos_originales) && d.archivos_originales.length > 1) motivos.push('varios ficheros');
+            return motivos;
+        };
+        let hashEliminados = 0;
+        const hashSinCopiaVerificada = [], hashNoRetirados = [];
+        let _iC = 0;
+        for (const g of hashDups) {
+            prog('reparando-duplicados-hash', { i: ++_iC, total: hashDups.length });
+            const grupo = g.ids.map(id => porId.get(String(id))).filter(Boolean);
+            // No tocar: tomos de obra (identidad = obra+nº) NI árboles preservados (transmedia: dos PDF de igual
+            // hash → un doc, pero AMBOS ficheros permanecen; el dedup no debe reciclar ninguno).
+            if (grupo.length < 2 || grupo.some(d => d.obra || d.ruta_fija)) continue;
+            grupo.sort((a, b) => puntuaDoc(b) - puntuaDoc(a));
+            // El que se queda: el mejor por ficha CUYO FICHERO ESTÁ y es ese contenido.
+            let queda = null;
+            for (const d of grupo) if (await tieneSuHuella(d, g._id)) { queda = d; break; }
+            if (!queda) {
+                hashSinCopiaVerificada.push({ hash: g._id, docs: grupo.map(d => fichaDoc(d)) });
+                continue;
+            }
+            for (const p of grupo) {
+                if (p === queda) continue;
+                const propio = materialPropio(p);
+                if (propio.length) {
+                    hashNoRetirados.push(fichaDoc(p, { motivo: `tiene ${propio.join(', ')} propios`, queda: String(queda._id) }));
+                    continue;
+                }
+                if (!(await tieneSuHuella(p, g._id))) {
+                    hashNoRetirados.push(fichaDoc(p, { motivo: 'su fichero no está o ya no es idéntico', queda: String(queda._id) }));
+                    continue;
+                }
+                // ÚNICA excepción a «si tiene ficheros no se toca»: el fichero es BYTE A BYTE idéntico al del que
+                // se conserva (comprobado arriba), así que no se pierde absolutamente nada. Aun así va a la Papelera
+                // ENTERA (con manifiesto), no se borra.
+                // Pero no si otro documento —incluido el que se queda— vive en esa carpeta o DENTRO de ella (anidada):
+                // se iría con ella. Entonces se retira solo la ficha duplicada y la carpeta se queda.
+                const vecino = p.ruta_base ? await otroDocEnCarpeta(db, p.ruta_base, [p._id]) : null;
+                if (vecino) conservadas.push({ carpeta: p.ruta_base, motivo: `duplicado por hash con otro documento dentro («${vecino.titulo}»)` });
+                else if (p.ruta_base) {
+                    const r = await reciclarCarpeta(absDe(p.ruta_base), `hashdup-${p.isbn || p._id}`, { aunConFicheros: true }).catch(() => 'conservada');
+                    if (r === 'conservada') {   // la Papelera no la aceptó: la ficha tampoco se borra (si no, la carpeta quedaría huérfana)
+                        hashNoRetirados.push(fichaDoc(p, { motivo: 'la Papelera no aceptó su carpeta', queda: String(queda._id) }));
+                        continue;
+                    }
+                }
+                await col.deleteOne({ _id: p._id });
+                await desindexarDoc(p._id).catch(() => {});
+                // Quien llegue por el id retirado (enlaces, NFC, notas) va al que se queda.
+                await db.collection('redirecciones').updateOne({ _id: p._id },
+                    { $set: { a: queda._id, motivo: 'duplicado por hash (Integridad)', fecha: new Date() } }, { upsert: true }).catch(() => {});
+                await db.collection('redirecciones').updateMany({ a: p._id }, { $set: { a: queda._id } }).catch(() => {});
+                // Su contenido sigue en el que se conserva (byte a byte): sus fichas de lectura y sus selecciones pasan a
+                // él (encargo 18, S-1: las fichas de lectura no se pierden con el documento).
+                await db.collection('fichas_lectura').updateMany({ ambito: 'documento', ref: p._id }, { $set: { ref: queda._id } }).catch(() => {});
+                await db.collection('selecciones').updateMany({ docs: p._id }, { $addToSet: { docs: queda._id } }).catch(() => {});
+                await db.collection('selecciones').updateMany({ docs: p._id }, { $pull: { docs: p._id } }).catch(() => {});
+                hashEliminados++;
+            }
         }
+        R.hashDuplicadosEliminados = hashEliminados;
+        R.hashGruposSinCopiaVerificada = hashSinCopiaVerificada.length;
+        anotar('hashGruposSinCopiaVerificada', hashSinCopiaVerificada, x => x);
+        R.hashDuplicadosNoRetirados = hashNoRetirados.length;
+        anotar('hashDuplicadosNoRetirados', hashNoRetirados, x => x);
+
+        // Las carpetas que NO se han tocado por tener ficheros. Van al informe: seguirán apareciendo en el próximo
+        // diagnóstico bajo su categoría, y ahora además se sabe que la reparación las dejó a propósito.
+        R.carpetasConservadas = conservadas.length;
+        anotar('carpetasConservadas', conservadas, x => x);
+
+        // Cuarentena/duplicados (encargo 21, V-3). Antes se resolvían por TAMAÑO/FECHA (`ganaEntrante`): el más grande
+        // sustituía al fichero de la ficha aunque fuera otra edición, solo se miraba el primer fichero del depósito y
+        // el resto se reciclaba sin decirlo. Eso contradice la política (los de contenido distinto se quedan para que
+        // los decidas tú). Ahora la reparación SOLO retira un depósito cuando TODO lo que trae es byte a byte el fichero
+        // de la ficha, y ese fichero está en su carpeta con esa huella: entonces no aporta nada y va a la Papelera
+        // entero. Lo demás se queda, contado, para el panel de Cuarentena.
+        let cuarentenaResueltos = 0;
+        const cuarentenaParaRevisar = [];
+        for (const dep of depositos) {
+            const depDir = path.join(DIR_CUARENTENA, 'duplicados', dep.name);
+            try {
+                const estado = JSON.parse(await fs.readFile(path.join(depDir, 'estado.json'), 'utf8'));
+                const ents = await fs.readdir(depDir, { withFileTypes: true });
+                if (ents.some(e => e.isDirectory())) { cuarentenaParaRevisar.push({ deposito: dep.name, motivo: 'tiene subcarpetas' }); continue; }
+                const fichs = ents.filter(e => e.name !== 'estado.json' && !/\.meta\.json$/i.test(e.name) && !ignorar(e.name)).map(e => path.join(depDir, e.name));
+                if (!fichs.length) { cuarentenaParaRevisar.push({ deposito: dep.name, motivo: 'no trae ningún fichero' }); continue; }
+                const idEx = estado.documento_existente_id;
+                const doc = (idEx && ObjectId.isValid(idEx)) ? await col.findOne({ _id: new ObjectId(idEx) }) : null;
+                if (!doc?.hash_contenido || !(await tieneSuHuella(doc, doc.hash_contenido))) {
+                    cuarentenaParaRevisar.push({ deposito: dep.name, motivo: doc ? 'el fichero de la ficha no está o no tiene su huella' : 'la ficha ya no existe' });
+                    continue;
+                }
+                let identicos = true;
+                for (const f of fichs) if ((await calcularHashArchivo(f).catch(() => null)) !== doc.hash_contenido) { identicos = false; break; }
+                if (!identicos) { cuarentenaParaRevisar.push({ deposito: dep.name, motivo: 'contenido distinto: decídelo en Cuarentena' }); continue; }
+                // Idéntico byte a byte a lo catalogado → a la Papelera ENTERO (nunca fs.rm).
+                if (await reciclarArbolAPapelera(depDir, 'cuarentena-duplicado-identico')) cuarentenaResueltos++;
+                else cuarentenaParaRevisar.push({ deposito: dep.name, motivo: 'idéntico, pero la Papelera no lo aceptó' });
+            } catch (e) { cuarentenaParaRevisar.push({ deposito: dep.name, motivo: `no se pudo revisar: ${e.message}` }); }
+        }
+        R.cuarentenaResueltos = cuarentenaResueltos;
+        R.cuarentenaParaRevisar = cuarentenaParaRevisar.length;
+        anotar('cuarentenaParaRevisar', cuarentenaParaRevisar, x => x, 15);
+
+        prog('hecho');
+        return informe;
     }
-    R.hashDuplicadosEliminados = hashEliminados;
-
-    // Las carpetas que NO se han tocado por tener ficheros. Van al informe: seguirán apareciendo en el próximo
-    // diagnóstico bajo su categoría, y ahora además se sabe que la reparación las dejó a propósito.
-    R.carpetasConservadas = conservadas.length;
-    anotar('carpetasConservadas', conservadas, x => x);
-
-    // Cuarentena/duplicados: resolver por la política tamaño/fecha (reusa utils/duplicados).
-    let cuarentenaResueltos = 0;
-    for (const dep of depositos) {
-        const depDir = path.join(DIR_CUARENTENA, 'duplicados', dep.name);
-        try {
-            const estado = JSON.parse(await fs.readFile(path.join(depDir, 'estado.json'), 'utf8'));
-            const fichs = (await fs.readdir(depDir)).filter(n => n !== 'estado.json').map(n => path.join(depDir, n));
-            const entrante = fichs[0]; if (!entrante) continue;
-            const idEx = estado.documento_existente_id;
-            const doc = (idEx && ObjectId.isValid(idEx)) ? await col.findOne({ _id: new ObjectId(idEx) }) : null;
-            const en = await metricasFichero(entrante);
-            const ex = await metricasFichero(doc ? await ficheroOriginal(absDe(doc.ruta_base)) : null);
-            if (doc && ganaEntrante(ex, en)) await reemplazarFicheroDeDoc(doc, entrante);
-            // El depósito (con el entrante) se RECICLA a la Papelera, NUNCA fs.rm: aunque el duplicado se haya
-            // resuelto, no se pierde el ejemplar entrante (política anti-pérdida).
-            await reciclarArbolAPapelera(depDir, 'cuarentena-duplicado-resuelto').catch(() => {});
-            cuarentenaResueltos++;
-        } catch { /* deja el depósito si algo falla */ }
-    }
-    R.cuarentenaResueltos = cuarentenaResueltos;
-
-    prog('hecho');
-    return informe;
 }
 
 // ── Ejecución en SEGUNDO PLANO (para el panel): la POST arranca y devuelve al instante; el progreso y el
@@ -614,13 +749,17 @@ export function estadoIntegridad() {
 export function ultimoInformeIntegridad() { return trabajoInteg.informe || null; }
 export function lanzarIntegridad({ reparar = false } = {}) {
     if (trabajoInteg.en_curso) return { ok: false, motivo: 'ya hay una verificación en curso' };
+    // El turno común de los trabajos por lotes (encargo 21, V-7): uno a la vez entre Integridad, el índice, sanear,
+    // emparejar portadas, los scripts y los demás lotes del panel (700 MB de memoria).
+    const turno = iniciarTrabajoLote('integridad', reparar ? 'Integridad (reparar)' : 'Integridad', () => estadoIntegridad());
+    if (!turno) return { ok: false, motivo: motivoOcupado() };
     trabajoInteg = { en_curso: true, fase: 'cargando', progreso: {}, reparar: !!reparar, ts: new Date().toISOString(), informe: null, error: null };
     (async () => {
         try {
             const inf = await verificarIntegridad({ reparar, onProgress: (p) => { trabajoInteg.fase = p.fase; trabajoInteg.progreso = p; } });
             trabajoInteg.informe = inf;
         } catch (e) { trabajoInteg.error = e.message; }
-        finally { trabajoInteg.en_curso = false; trabajoInteg.fase = 'hecho'; }
+        finally { trabajoInteg.en_curso = false; trabajoInteg.fase = 'hecho'; turno.fin(); }
     })();
     return { ok: true };
 }

@@ -3,7 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { rutaCatalogo, SEGMENTO_DE_TIPO, SEGMENTOS_TIPO } from '../utils/rutas.js';
+import { rutaCatalogo, SEGMENTO_DE_TIPO, SEGMENTOS_TIPO, sanitizarSegmento } from '../utils/rutas.js';
 import { conectarDB } from '../database.js';
 import { arbolCDU } from '../utils/cdu-arbol.js';
 import { aMARCXML } from '../marc21.js';
@@ -301,7 +301,17 @@ export async function recolocarSegunCdu(doc) {
     return reubicarPorCdu(doc, doc.cdu, { recolocar: true });
 }
 
-export async function reubicarPorCdu(doc, nuevaCdu, { recolocar = false } = {}) {
+// Caracteres que rompen la URL de /recursos (# = fragmento, % = escape, control). Ver `sanearNombres`.
+const RE_SEGMENTO_ROTO = new RegExp('[#%\\u0000-\\u001f]');
+
+/**
+ * @param {object} [opciones]
+ * @param {boolean} [opciones.recolocar]  la CDU no cambia: solo llevar la carpeta a donde dice la ficha
+ * @param {boolean} [opciones.sanearNombres]  además, los tramos de la ruta con «#», «%» o caracteres de control se
+ *   sanean (`sanitizarSegmento`). Lo usa sanear-catalogo (encargo 21, V-4): antes movía la carpeta por su cuenta y
+ *   solo corregía UNA ficha, dejando a las que la compartían, a las anidadas y a las pistas apuntando a nada.
+ */
+export async function reubicarPorCdu(doc, nuevaCdu, { recolocar = false, sanearNombres = false } = {}) {
     const destinoCdu = String(nuevaCdu || '').trim();
     // recolocar: la CDU no cambia, pero la carpeta NO está en su árbol (lo dejaron así las colisiones antiguas de
     // re-clasificar-cdu, que cambiaban la CDU en BD sin mover los ficheros) → se mueve a donde dice la ficha.
@@ -362,6 +372,8 @@ export async function reubicarPorCdu(doc, nuevaCdu, { recolocar = false } = {}) 
                 .segmentos.slice(arbolCDU(destinoCdu).segmentos.length)
             : [tipoSeg, ...resto.slice(1)];
     }
+    // Solo los tramos ROTOS: sanear todos cambiaría también nombres válidos («O'Brien» → «O_Brien») y movería de más.
+    if (sanearNombres) resto = resto.map((s) => (RE_SEGMENTO_ROTO.test(s) ? sanitizarSegmento(s) : s));
     let segsNuevos = [...arbolCDU(destinoCdu).segmentos, ...resto];
     let carpetaNueva = path.join(DIR_CDU, ...segsNuevos);
 

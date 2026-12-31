@@ -19,6 +19,7 @@ import 'dotenv/config';
 import '../src/utils/log-script.js';   // marca de tiempo en pantalla + registro en logs/scripts (estándar)
 import '../src/config.js';
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import { verificarIntegridad } from '../src/integridad.js';
 import { informeTexto, informeHtml } from '../src/utils/informe-integridad.js';
 
@@ -36,7 +37,8 @@ const FASES = {
     cargando: 'Cargando documentos', 'docs-sin-carpeta': 'Comprobando carpetas', 'docs-sin-fichero': 'Comprobando ficheros',
     'audios-rotos': 'Comprobando pistas de audio', 'hash-desactualizado': 'Comprobando hashes',
     'recorrido-arbol': 'Recorriendo el árbol CDU', 'duplicados-hash': 'Duplicados por hash', cuarentena: 'Revisando Cuarentena',
-    reparando: 'Reparando', hecho: 'Terminado',
+    'esperando-ingesta': 'Esperando a que la ingesta suelte el turno', reparando: 'Reparando',
+    'reparando-duplicados-hash': 'Verificando y retirando duplicados por hash', hecho: 'Terminado',
 };
 const t0 = Date.now();
 let faseActual = null, inicioFase = Date.now();
@@ -69,6 +71,7 @@ if (RUTA_INFORME) {
     // se pasa `base`: desde el CLI no hay petición de la que sacar la dirección del panel, así que los
     // documentos salen sin enlace a su ficha (el resto va igual). Para el informe enlazado, el botón del panel.
     const html = /\.html?$/i.test(RUTA_INFORME);
+    await fs.mkdir(path.dirname(path.resolve(RUTA_INFORME)), { recursive: true });
     await fs.writeFile(RUTA_INFORME, html ? informeHtml(inf) : informeTexto(inf), 'utf8');
     console.log(`  Informe detallado escrito en: ${RUTA_INFORME}`);
 }

@@ -214,6 +214,7 @@ export const AJUSTES = {
     RECURSOS_CON_SESION: 1,                    // 1 = /recursos y /api/descargar exigen sesión (cookie `recursos_sesion`/testigo) o el `s` de un enlace; 0 = TODO público (también sidecars, «solo admin», NSFW y notas): solo para salir del paso
     RECURSOS_FIRMADO_H: 2,                     // horas que vale la dirección firmada de un libro HTML (`html_url` de la ficha); cerrar la sesión la anula antes
     TRUST_PROXY: 'loopback, linklocal, uniquelocal', // de qué reenvíos se fía Express (X-Forwarded-For/-Proto): la red local; «true» = de todos
+    PASSWORD_MIN: 8,                 // longitud mínima de una contraseña NUEVA del panel (las que ya existen siguen valiendo)
 
     // --- Acciones por lotes de la ficha ---
     CAMBIAR_TIPO_MAX: 5000,                    // tope de fichas por llamada a «🔀 Cambiar tipo» (413 por encima)

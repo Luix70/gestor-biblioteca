@@ -20,6 +20,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { ObjectId } from 'mongodb';
+import { iniciarTrabajoLote, motivoOcupado } from './trabajos-lote.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ = path.resolve(__dirname, '..', '..');
@@ -41,6 +42,16 @@ const PROY = { titulo: 1, titulo_original: 1, titulos_originales: 1, subtitulo: 
 
 let db = null, intentado = false, disponible = false;
 let stmtInsert = null, stmtDelete = null, stmtCount = null, stmtBuscar = null;
+let stmtMetaLeer = null, stmtMetaPoner = null, stmtMetaQuitar = null;
+
+// ÍNDICE INCOMPLETO (encargo 21, V-13). La reconstrucción VACÍA la tabla antes de leer Mongo: mientras dura, y si
+// Atlas falla a mitad, el índice tiene solo una parte. Antes se seguía dando por bueno (`disponible: true`) y las
+// búsquedas salían a medias sin decirlo. Ahora la marca `incompleto` se guarda EN EL PROPIO .db (la ve también otro
+// proceso: scripts/reindexar-busqueda.js) antes de vaciar y se quita solo al terminar bien; con ella puesta,
+// `buscar` devuelve null y /catalogo usa la búsqueda Mongo de respaldo.
+function indiceIncompleto() {
+    try { return !!stmtMetaLeer?.get('incompleto'); } catch { return false; }
+}
 
 /** Abre/crea el .db una sola vez (lazy, ESCRIBIBLE). Devuelve si el índice está disponible. */
 async function asegurar() {
@@ -61,6 +72,10 @@ async function asegurar() {
         stmtDelete = db.prepare('DELETE FROM docs WHERE id = ?');
         stmtCount = db.prepare('SELECT count(*) AS n FROM docs');
         stmtBuscar = db.prepare('SELECT id FROM docs WHERE docs MATCH ? ORDER BY bm25(docs) LIMIT ?');
+        db.exec('CREATE TABLE IF NOT EXISTS meta (clave TEXT PRIMARY KEY, valor TEXT);');
+        stmtMetaLeer = db.prepare('SELECT valor FROM meta WHERE clave = ?');
+        stmtMetaPoner = db.prepare('INSERT OR REPLACE INTO meta (clave, valor) VALUES (?, ?)');
+        stmtMetaQuitar = db.prepare('DELETE FROM meta WHERE clave = ?');
         disponible = true;
         console.log(`🔎 Índice de búsqueda conectado: ${ruta}`);
     } catch (e) {
@@ -161,7 +176,7 @@ export async function desindexarDoc(id) {
  *          disponible (el llamante debe CAER a la búsqueda Mongo).
  */
 export async function buscar(q, { limite = 1000, estricto = false } = {}) {
-    if (!(await asegurar())) return null;
+    if (!(await asegurar()) || indiceIncompleto()) return null;
     const tokens = String(q || '').toLowerCase().match(/[\p{L}\p{N}]+/gu);
     if (!tokens || !tokens.length) return [];
     // LAXO (por defecto): cada término como PREFIJO con AND implícito → todas las palabras, en cualquier
@@ -189,7 +204,7 @@ export async function buscar(q, { limite = 1000, estricto = false } = {}) {
  * @returns {Promise<string[]|null>} ids · [] sin keywords · null = índice no disponible (caer a Mongo).
  */
 export async function buscarPalabrasClave(keywords, { limite = 1000 } = {}) {
-    if (!(await asegurar())) return null;
+    if (!(await asegurar()) || indiceIncompleto()) return null;
     const porId = new Map();
     let alguna = false;
     for (const kw of keywords || []) {
@@ -218,7 +233,10 @@ export async function buscarPalabrasClave(keywords, { limite = 1000 } = {}) {
 export async function estadoIndice() {
     const ruta = resolverRutaIndice();
     if (!(await asegurar())) return { disponible: false, total: 0, ruta };
-    try { return { disponible: true, total: stmtCount.get().n, ruta }; }
+    // Incompleto (reconstruyéndose, o una reconstrucción que no acabó): NO disponible para buscar; `incompleto`
+    // (campo nuevo) dice por qué y desde cuándo.
+    const marca = (() => { try { return stmtMetaLeer.get('incompleto')?.valor || null; } catch { return null; } })();
+    try { return { disponible: !marca, total: stmtCount.get().n, ruta, ...(marca ? { incompleto: true, incompleto_desde: marca } : {}) }; }
     catch (e) { return { disponible: false, total: 0, ruta, error: e.message }; }
 }
 
@@ -238,6 +256,8 @@ export async function reconstruir(dbMongo, onProgress = () => {}) {
 
     const total = await dbMongo.collection('biblioteca').countDocuments();
     onProgress({ fase: 'reconstruyendo', total, hechos: 0 });
+    // La marca ANTES de vaciar; se quita solo si todo va bien (si Atlas falla a mitad, se queda puesta).
+    stmtMetaPoner.run('incompleto', new Date().toISOString());
     db.exec('DELETE FROM docs;');
 
     const insertarLote = db.transaction((filas) => { for (const f of filas) stmtInsert.run(f); });
@@ -253,6 +273,7 @@ export async function reconstruir(dbMongo, onProgress = () => {}) {
     }
     if (lote.length) { insertarLote(lote); hechos += lote.length; }
     try { db.exec("INSERT INTO docs(docs) VALUES('optimize');"); } catch { /* optimize es opcional */ }
+    stmtMetaQuitar.run('incompleto');
     onProgress({ fase: 'completado', total, hechos });
     return { total: hechos };
 }
@@ -263,13 +284,17 @@ let trabajoIndice = { en_curso: false, fase: null, progreso: {}, ts: null, resul
 export function estadoReindexado() { return { ...trabajoIndice }; }
 export function lanzarReindexado(dbMongo) {
     if (trabajoIndice.en_curso) return { ok: false, motivo: 'ya hay una reindexación en curso' };
+    // El turno común de los trabajos por lotes (encargo 21, V-7): uno a la vez entre Integridad, el índice, sanear,
+    // emparejar portadas, los scripts y los demás lotes del panel (700 MB de memoria).
+    const turno = iniciarTrabajoLote('reindexar', 'Reconstruir el índice de búsqueda', () => estadoReindexado());
+    if (!turno) return { ok: false, motivo: motivoOcupado() };
     trabajoIndice = { en_curso: true, fase: 'cargando', progreso: {}, ts: new Date().toISOString(), resultado: null, error: null };
     (async () => {
         try {
             const res = await reconstruir(dbMongo, (p) => { trabajoIndice.fase = p.fase; trabajoIndice.progreso = p; });
             trabajoIndice.resultado = res;
         } catch (e) { trabajoIndice.error = e.message; }
-        finally { trabajoIndice.en_curso = false; trabajoIndice.fase = 'hecho'; }
+        finally { trabajoIndice.en_curso = false; trabajoIndice.fase = 'hecho'; turno.fin(); }
     })();
     return { ok: true };
 }

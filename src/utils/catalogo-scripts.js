@@ -61,7 +61,9 @@ export const CATALOGO_SCRIPTS = [
     S({ id: 'integridad', cat: 'Integridad y disco', escribe: true, aplica: '--reparar', peligroso: true,
         resumen: 'Diagnostica y (al aplicar) repara DB↔disco en una pasada',
         proposito: 'Consolida auditoría + duplicados + recolector + dedup por hash. En modo DIAGNÓSTICO no toca nada. En modo REPARAR poda solo ramas literalmente vacías y dedup por hash exacto (todo a la Papelera); una carpeta CON ficheros NO se toca. Escribe además un informe detallado si das ruta.',
-        params: [{ nombre: 'informe', flag: '--informe', tipo: 'texto', etiqueta: 'Ruta del informe (opcional)', ejemplo: '/app/logs/integridad.txt' }] }),
+        // El informe se escribe SIEMPRE en logs/informes/ con el nombre que des (encargo 21, V-21): antes valía
+        // cualquier ruta, también en el ensayo y sin contraseña.
+        params: [{ nombre: 'informe', flag: '--informe', tipo: 'texto', soloNombreEnLogs: true, etiqueta: 'Nombre del informe (opcional; se guarda en logs/informes/)', ejemplo: 'integridad.txt' }] }),
     S({ id: 'limpiar-huerfanos', cat: 'Integridad y disco', escribe: true, aplica: '--ejecutar',
         resumen: 'Poda autores/editoriales sin referencias y obras/colecciones vacías',
         proposito: 'Borra lo que nada más limpia: autores y editoriales con 0 documentos y obras/colecciones sin miembros. Se recrean solos si un documento futuro los necesita.', params: [] }),
@@ -131,21 +133,21 @@ export const CATALOGO_SCRIPTS = [
         resumen: 'Corrige ruta_base obsoletas buscando el fichero en el árbol',
         proposito: 'Cuando la carpeta de un documento no está donde dice la base, busca el fichero por su nombre en el árbol y corrige la ruta (y portada/imágenes). No mueve nada. Si el nombre aparece en varios sitios, no elige: lo señala.',
         params: [{ nombre: 'coleccion', flag: '--coleccion', tipo: 'texto', etiqueta: 'Id de colección (opcional)', ejemplo: '6a53bbb3c0a40089cd18b956' }] }),
-    S({ id: 'restaurar-originales', cat: 'Integridad y disco', escribe: false, aplica: '--ejecutar',
+    S({ id: 'restaurar-originales', cat: 'Integridad y disco', escribe: true, aplica: '--ejecutar',
         resumen: 'Recupera el fichero original desaparecido de la carpeta de un doc',
         proposito: 'Busca el .epub/.pdf que falta en Reintentos/Inbox/Cuarentena y lo copia de vuelta (copia NO destructiva; no borra el respaldo). No toca Mongo.', params: [] }),
 
     // ── Cuarentena y duplicados ──────────────────────────────────────────────
-    S({ id: 'organizar-cuarentena', cat: 'Cuarentena y duplicados', escribe: false, aplica: '--ejecutar',
+    S({ id: 'organizar-cuarentena', cat: 'Cuarentena y duplicados', escribe: true, aplica: '--ejecutar',
         resumen: 'Ordena Cuarentena en subcarpetas por categoría',
         proposito: 'Clasifica los depósitos en duplicados / no-identificados / otros. Hashea cada fichero y lo compara con la biblioteca para detectar duplicados reales.', params: [] }),
-    S({ id: 'reprocesar-cuarentena', cat: 'Cuarentena y duplicados', escribe: false, aplica: '--ejecutar',
+    S({ id: 'reprocesar-cuarentena', cat: 'Cuarentena y duplicados', escribe: true, aplica: '--ejecutar',
         resumen: 'Devuelve depósitos de Cuarentena al Inbox para recatalogar',
         proposito: 'Reingiere con el pipeline actual (que ya no descarta lo que tiene ISBN/ISSN válido). Mueve por rename atómico; borra el depósito solo tras confirmar la salida.', params: [] }),
-    S({ id: 'resolver-duplicados', cat: 'Cuarentena y duplicados', escribe: false, aplica: '--ejecutar',
+    S({ id: 'resolver-duplicados', cat: 'Cuarentena y duplicados', escribe: true, aplica: '--ejecutar',
         resumen: 'Auto-resuelve el backlog de Cuarentena/duplicados',
-        proposito: 'Mismo hash → borra el entrante; formato distinto → conserva ambos; mismo formato y hash distinto → conserva el mayor. (Ya incluido en «integridad».)', params: [] }),
-    S({ id: 'purgar-duplicados', cat: 'Cuarentena y duplicados', escribe: false, aplica: '--ejecutar',
+        proposito: 'Mismo hash → borra el entrante (copia idéntica); formato distinto → conserva ambos (el entrante vuelve al Inbox); mismo formato y contenido distinto → lo deja en Cuarentena para que lo decidas tú.', params: [] }),
+    S({ id: 'purgar-duplicados', cat: 'Cuarentena y duplicados', escribe: true, aplica: '--ejecutar',
         resumen: 'Purga SEGURA de Cuarentena/duplicados',
         proposito: 'Re-verifica por contenido que el gemelo catalogado sigue en disco ANTES de borrar. Si no está, no borra: podría ser la única copia.', params: [] }),
     S({ id: 'purgar-ilegibles', cat: 'Cuarentena y duplicados', escribe: true, aplica: '--ejecutar', peligroso: true,
@@ -336,7 +338,9 @@ export const CATALOGO_SCRIPTS = [
     S({ id: 'reindexar-busqueda', cat: 'Infraestructura', escribe: false, aplica: null,
         resumen: 'Reconstruye el índice de búsqueda (busqueda.db)',
         proposito: 'Derivado y seguro: vacía y re-inserta desde Mongo. Úsalo tras el 1er despliegue o una recuperación. Mientras no exista, la búsqueda cae a $regex.', params: [] }),
-    S({ id: 'setup-mongo', cat: 'Infraestructura', escribe: true, aplica: null,
+    // Cambia índices y validadores de la base y no tiene ensayo: pide la contraseña aunque no tenga modo «aplicar»
+    // (encargo 21, V-16).
+    S({ id: 'setup-mongo', cat: 'Infraestructura', escribe: true, aplica: null, pideClave: true,
         resumen: 'Crea índices + validadores de Mongo (idempotente)',
         proposito: 'Seguro de ejecutar varias veces. Córrelo tras tocar el esquema.', params: [] }),
     S({ id: 'describir-cdus', cat: 'Metadatos y clasificación', escribe: true, aplica: '--ejecutar',
@@ -355,14 +359,45 @@ export function scriptPorId(id) {
     return POR_ID.get(String(id || '')) || null;
 }
 
-/** Valor de un parámetro válido: sin caracteres de control (nada que rompa un argumento o inyecte líneas). */
+/**
+ * Valor de un parámetro válido: sin caracteres de control (nada que rompa un argumento o inyecte líneas) y que NO
+ * EMPIECE POR GUION (encargo 21, V-1). Los scripts buscan sus opciones en cualquier posición
+ * (`process.argv.includes('--ejecutar')`), así que un «--ejecutar» escrito en una casilla de texto convertía un
+ * ensayo en una aplicación de verdad sin pedir la contraseña. Se mira cada línea de un `multi` por separado.
+ */
 function valorLimpio(v, { multi = false } = {}) {
     const s = String(v);
     // Nunca NUL. En multi se permiten saltos de línea (se separan fuera); en simple, no.
     if (s.includes('\0')) return null;
     if (!multi && /[\r\n]/.test(s)) return null;
+    if (/^\s*-/.test(s)) return null;
     return s;
 }
+
+// QUIÉN GASTA IA (encargo 21, V-14), para que el panel lo diga antes de lanzar. «puede»: llega al clasificador de
+// CDU, a las descripciones o al agente, que usan la IA como último recurso; «opcional»: solo con su interruptor;
+// «minima»: una llamada de prueba por clave. La rotación de visión usa primero los proveedores gratuitos: Gemini de
+// pago solo si está activado y los gratuitos se han agotado. Lo que no está aquí no usa IA.
+const IA_POR_SCRIPT = {
+    'verificar-gemini': 'minima',
+    'inspeccionar-estructura': 'puede',
+    'reparar-cdu-contaminada': 'puede',
+    'auditar-equivalencias-cdu': 'puede',
+    'cotejar-por-isbn': 'puede',
+    'roles-autores': 'puede',
+    'recuperar-contribuciones': 'puede',
+    're-enriquecer-degradados': 'puede',
+    'describir-clasificaciones': 'puede',
+    'describir-cdus': 'puede',
+    'reclasificar-editoriales': 'opcional',
+    'reidentificar-sin-isbn': 'opcional',
+};
+const IA_DETALLE = {
+    no: 'No usa IA.',
+    minima: 'Una llamada mínima de prueba por cada clave configurada (también la de pago, si la hay).',
+    puede: 'Puede usar IA como último recurso. La rotación usa primero los proveedores gratuitos; Gemini de pago solo si está activado y los gratuitos se han agotado.',
+    opcional: 'Solo usa IA si marcas su opción de IA. Entonces, como la rotación: gratuitos primero, Gemini de pago al final.',
+};
 
 /**
  * Construye el ARGV para spawn a partir de un script de la lista blanca y los valores del formulario.
@@ -388,8 +423,16 @@ export function construirArgv(script, valores = {}, aplicar = false) {
         }
         const partes = p.multi ? String(bruto).split(/\r?\n/).map((x) => x.trim()).filter(Boolean) : [String(bruto).trim()];
         for (const parte of partes) {
-            const limpio = valorLimpio(parte, { multi: false });
-            if (limpio === null) return { ok: false, motivo: `valor no válido en «${p.etiqueta || p.nombre}»` };
+            let limpio = valorLimpio(parte, { multi: false });
+            if (limpio === null) return { ok: false, motivo: `valor no válido en «${p.etiqueta || p.nombre}» (no puede empezar por «-» ni llevar caracteres de control)` };
+            if (p.soloNombreEnLogs) {
+                // Solo un NOMBRE de fichero (sin carpetas), y siempre dentro de logs/informes/.
+                const nombre = limpio.split(/[\\/]/).pop();
+                if (!/^[\w .()-]{1,80}\.txt$/i.test(nombre) || nombre.startsWith('.')) {
+                    return { ok: false, motivo: `«${p.etiqueta || p.nombre}»: pon solo un nombre acabado en .txt (se guarda en logs/informes/)` };
+                }
+                limpio = `logs/informes/${nombre}`;
+            }
             if (p.tipo === 'numero' && !/^-?\d+$/.test(limpio)) return { ok: false, motivo: `«${p.etiqueta || p.nombre}» debe ser un número` };
             if (p.flag) argv.push(p.flag);
             argv.push(limpio);
@@ -405,6 +448,10 @@ export function catalogoParaPanel() {
     return CATALOGO_SCRIPTS.map((s) => ({
         id: s.id, cat: s.cat, resumen: s.resumen, proposito: s.proposito,
         escribe: !!s.escribe, peligroso: !!s.peligroso, aplica: s.aplica || null,
+        // Campos nuevos (encargo 21): si pide la contraseña siempre, y si gasta IA.
+        pide_clave: !!s.pideClave,
+        ia: IA_POR_SCRIPT[s.id] || 'no',
+        ia_detalle: IA_DETALLE[IA_POR_SCRIPT[s.id] || 'no'],
         params: (s.params || []).map((p) => ({
             nombre: p.nombre, tipo: p.tipo, etiqueta: p.etiqueta, ayuda: p.ayuda || '',
             ejemplo: p.ejemplo || '', requerido: !!p.requerido, multi: !!p.multi,

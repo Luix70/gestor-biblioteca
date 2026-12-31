@@ -11743,8 +11743,10 @@ if ($('#logVerbose'))
   };
 async function purgaLog(body, msg) {
   try {
-    await api('/logs/purgar', { method: 'POST', body: JSON.stringify(body) });
-    toast(msg);
+    const r = await api('/logs/purgar', { method: 'POST', body: JSON.stringify(body) });
+    // Las copias rotadas (app.log.1…) no se tocan: se dice cuántas quedan.
+    const rotadas = (r && r.copias_rotadas) || [];
+    toast(rotadas.length ? `${msg} · quedan ${rotadas.length} copia(s) rotada(s) (app.log.1…)` : msg);
     loadLogs();
   } catch (e) {
     toast(e.message, 'bad');
@@ -11752,8 +11754,13 @@ async function purgaLog(body, msg) {
 }
 $('#logPurge7').onclick = () => purgaLog({ dias: 7 }, 'Logs: conservados los últimos 7 días');
 $('#logPurge30').onclick = () => purgaLog({ dias: 30 }, 'Logs: conservados los últimos 30 días');
-$('#logClear').onclick = () => {
-  if (confirm('¿Vaciar TODO el log?')) purgaLog({ todo: true }, 'Log vaciado');
+$('#logClear').onclick = async () => {
+  const password = await modalPassword({
+    titulo: '¿Vaciar TODO el log?',
+    aviso: 'Se pierde la constancia de lo que ha pasado (también de las llamadas de IA de pago). Las copias rotadas (app.log.1…) se conservan.',
+    boton: '🗑 Vaciar',
+  });
+  if (password) purgaLog({ todo: true, password }, 'Log vaciado');
 };
 
 // ── integridad ──
@@ -12336,6 +12343,11 @@ function renderScriptFicha() {
       ? '<span style="color:#b9770e">✎ escribe en la base/disco</span>'
       : '<span style="color:#2d7d46">👁 solo lectura</span>';
   const tieneAplicar = !!x.aplica;
+  // Si gasta IA, dicho ANTES de lanzar (encargo 21, V-14).
+  const iaHtml =
+    x.ia && x.ia !== 'no'
+      ? `<div style="font-size:12px;margin:2px 0 6px;color:#7d3c98">🤖 ${esc(x.ia_detalle || 'Puede usar IA.')}</div>`
+      : '';
 
   const paramsHtml = (x.params || [])
     .map((p) => {
@@ -12360,10 +12372,17 @@ function renderScriptFicha() {
          <input type="password" id="scrPass" placeholder="Contraseña de administrador" style="width:100%;box-sizing:border-box" />
          <div class="muted" style="font-size:11px">${x.peligroso ? '⚠ Acción destructiva. Haz copia de seguridad antes.' : 'Requerida para aplicar.'}</div>
        </div>`
-    : '<div class="muted" style="font-size:12px;margin:8px 0">Este script no modifica nada (o reconstruye datos derivados): se ejecuta sin contraseña.</div>';
+    : x.pide_clave
+      ? `<div style="margin:10px 0 4px;font-size:12px">No tiene ensayo: cambia la base al ejecutarse.</div>
+       <div id="scrPassWrap" style="margin:6px 0">
+         <input type="password" id="scrPass" placeholder="Contraseña de administrador" style="width:100%;box-sizing:border-box" />
+         <div class="muted" style="font-size:11px">Requerida para ejecutarlo.</div>
+       </div>`
+      : '<div class="muted" style="font-size:12px;margin:8px 0">Este script no modifica nada (o reconstruye datos derivados): se ejecuta sin contraseña.</div>';
 
   cont.innerHTML = `
     <div style="font-size:12px;margin-bottom:4px">${badge}</div>
+    ${iaHtml}
     <p style="margin:4px 0 8px;font-size:13px;line-height:1.5">${esc(x.proposito)}</p>
     <div class="mono muted" style="font-size:11px;margin-bottom:8px">node scripts/${esc(x.id)}.js</div>
     ${paramsHtml}
@@ -12386,7 +12405,17 @@ function renderScriptFicha() {
     try {
       await api('/scripts/detener', { method: 'POST', body: '{}' });
     } catch (e) {
-      toast(e.message, 'bad');
+      // Uno que está APLICANDO no se corta sin confirmarlo: pararlo a medias puede dejar una carpeta movida con su
+      // ficha sin cambiar (el servidor contesta 409 y lo explica).
+      if (/aplicando cambios/i.test(e.message) && confirm(`${e.message}\n\n¿Cortarlo igualmente?`)) {
+        try {
+          await api('/scripts/detener', { method: 'POST', body: JSON.stringify({ forzar: true }) });
+        } catch (e2) {
+          toast(e2.message, 'bad');
+        }
+      } else {
+        toast(e.message, 'bad');
+      }
     }
   };
   refrescarEstadoScript();
@@ -12400,8 +12429,9 @@ async function lanzarScriptUI() {
   document.querySelectorAll('#scrFicha [data-sp]').forEach((el) => {
     valores[el.dataset.sp] = el.type === 'checkbox' ? el.checked : el.value;
   });
-  const password = aplicar && $('#scrPass') ? $('#scrPass').value : undefined;
-  if (aplicar && !password) {
+  const pideClave = aplicar || !!x.pide_clave;
+  const password = pideClave && $('#scrPass') ? $('#scrPass').value : undefined;
+  if (pideClave && !password) {
     toast('Escribe la contraseña de administrador', 'warn');
     return;
   }
@@ -12636,17 +12666,17 @@ async function correrIntegridad(reparar) {
   }
 }
 // ¿qué fila se AUTO-repara con el botón? (las demás son solo diagnóstico → acción manual en la ficha)
+// Las «carpetas huérfanas» ya NO salen como «auto» (encargo 21, V-12): por definición guardan su registro.json y lo
+// que tiene ficheros no se toca, así que «Reparar» no las arregla nunca. Los duplicados (por hash y de Cuarentena)
+// se arreglan solo EN PARTE: los idénticos y verificados en disco; el resto queda para mirarlo.
 const INTEG_AUTOREPARA = new Set([
   'ramasMuertas',
-  'carpetasHuerfanas',
   'rutaBaseDesajustada',
-  'hashDuplicadosGrupos',
-  'hashDuplicadosDocs',
-  'cuarentenaDuplicados',
   'hashDesactualizado',
   'nombreUnicodeDistinto',
   'imagenesFueraDeCarpeta',
 ]);
+const INTEG_EN_PARTE = new Set(['hashDuplicadosGrupos', 'hashDuplicadosDocs', 'cuarentenaDuplicados']);
 function pintarInteg(r) {
   const d = r.diagnostico || {},
     m = r.muestras || {};
@@ -12693,7 +12723,9 @@ function pintarInteg(r) {
       v > 0
         ? INTEG_AUTOREPARA.has(k)
           ? '<span class="tag ok" title="Se arregla con «Diagnosticar y reparar»">auto</span>'
-          : '<span class="tag warn" title="Acción manual: abre la ficha y usa Reprocesar/Eliminar">manual</span>'
+          : INTEG_EN_PARTE.has(k)
+            ? '<span class="tag" title="«Reparar» retira solo los idénticos byte a byte y comprobados en disco; los demás quedan para mirarlos">en parte</span>'
+            : '<span class="tag warn" title="Acción manual: abre la ficha y usa Reprocesar/Eliminar, o mira la carpeta">manual</span>'
         : '';
     // Filas que tienen un FILTRO del Catálogo equivalente: además del detalle desplegable, un enlace directo
     // que los abre TODOS en la Búsqueda, que es donde se puede actuar sobre ellos (abrir ficha, poner portada
@@ -12720,19 +12752,25 @@ function pintarInteg(r) {
       <h3 style="margin:0">Diagnóstico · ${esc(new Date(r.ts).toLocaleString('es-ES'))} · ${r.totalDocs} docs</h3>${btnTxt}
     </div>
     <table style="margin-top:10px">${Object.keys(et).map(fila).join('')}</table>
-    <div class="muted" style="font-size:11px;margin-top:8px"><span class="tag ok">auto</span> lo arregla el botón «Reparar» · <span class="tag warn">manual</span> requiere abrir la ficha (Reprocesar/Eliminar). Pincha una fila para ver qué documentos.</div>
+    <div class="muted" style="font-size:11px;margin-top:8px"><span class="tag ok">auto</span> lo arregla el botón «Reparar» · <span class="tag">en parte</span> solo los idénticos comprobados · <span class="tag warn">manual</span> requiere abrir la ficha (Reprocesar/Eliminar) o mirar la carpeta: lo que tiene ficheros no se toca. Pincha una fila para ver qué documentos.</div>
     <div id="integDetalle" style="margin-top:12px"></div></div>`;
   if (r.reparado) {
     const rp = r.reparado,
       er = {
         ramasPodadas: 'Ramas podadas',
         rutasReparadas: 'ruta_base reparadas',
-        carpetasHuerfanasRecicladas: 'Huérfanas recicladas',
+        carpetasHuerfanasRecicladas: 'Huérfanas quitadas (solo las vacías)',
         hashDuplicadosEliminados: 'Hash-duplicados eliminados',
+        imagenesReubicadas: 'Imágenes devueltas a su carpeta',
         hashesRegenerados: 'Hashes regenerados',
         nombresUnicodeCorregidos: 'Nombres Unicode corregidos',
         hashesConfirmados: 'Hashes confirmados (huella anotada)',
-        cuarentenaResueltos: 'Cuarentena resueltos',
+        cuarentenaResueltos: 'Cuarentena resueltos (idénticos)',
+        // Lo que la reparación dejó a propósito (V-15): para mirarlo a mano.
+        carpetasConservadas: 'Carpetas NO tocadas (tienen ficheros)',
+        hashDuplicadosNoRetirados: 'Duplicados por hash no retirados',
+        hashGruposSinCopiaVerificada: 'Grupos sin ninguna copia verificada',
+        cuarentenaParaRevisar: 'Cuarentena para revisar',
       };
     h +=
       `<div class="card" style="margin-bottom:14px"><h3>🛠 Reparado (a la Papelera)</h3><table>` +

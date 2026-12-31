@@ -156,6 +156,15 @@ instructions.txt «ENCARGOS I/J/K» y «AUTORES CON EL ROL PEGADO».
   con el alternativo sucio) → `--ejecutar`
 - [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt «ENCARGOS I/J/K»)
 
+### 0.48703 Encargo 21 de BiblioLud: Integridad, scripts, cuentas (31-dic) — desplegar
+La reparación de Integridad podía mandar a la Papelera el único ejemplar de un libro (V-2, V-22, V-6), decidir la
+Cuarentena por tamaño (V-3) y borrar sin Papelera carpetas con ficheros «#…»/«@…» (V-23). Corregido, con lo demás.
+- [ ] Desplegar
+- [ ] Hasta desplegarlo: NO usar «Reparar» de Integridad; si hay una tarea de DSM con `--reparar`, quitárselo
+- [ ] Después, la tarea de DSM: solo diagnóstico (el CLI no comparte el turno con la ingesta de la app)
+- [ ] DECIDIR: ¿enseñar en el panel la fecha y el tamaño de la última copia de la base? (solo lectura; hoy las copias
+  están en el PC, no en el NAS)
+
 ### 0.48702 Encargo 20 de BiblioLud: Conformador, campañas, IA (31-dic) — desplegar
 «Completar» para si no avanza; campañas desconocidas 404; política de IA del Conformador; ajustes validados; candado
 respetado por las campañas; consumo y tráfico solo admin.

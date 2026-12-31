@@ -38,7 +38,7 @@ import { informePlanHtml } from './utils/informe-plan.js';
 import { planificarInbox } from './vigilante.js';
 import { guardarPlan, listarPlanes, leerPlan } from './utils/planes-guardados.js';
 import { utilidadInbox, OPERACIONES, OPERACIONES_PELIGROSAS } from './utils/utilidades-inbox.js';
-import { sanearCatalogo, lanzarSaneador, estadoSaneador } from './sanear-catalogo.js';
+import { ensayarSaneo, lanzarSaneador, estadoSaneador } from './sanear-catalogo.js';
 import { purgarObra } from './utils/purga.js';
 import { reprocesarDocumento, eliminarDocumento } from './utils/reproceso.js';
 import { tomarTurnoConEspera } from './utils/turno-pesado.js';
@@ -741,7 +741,8 @@ export function rutasPanel() {
         if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
         res.json(lanzarIntegridad({ reparar: req.body?.reparar === true }));
     });
-    r.get('/integridad/estado', (req, res) => res.json(estadoIntegridad()));
+    // `ahora` (V-24): la hora del SERVIDOR, para que otro equipo con otro reloj sepa si el diagnóstico es reciente.
+    r.get('/integridad/estado', (req, res) => res.json({ ...estadoIntegridad(), ahora: new Date().toISOString() }));
 
     // ── Emparejar PORTADAS/.opf de una carpeta del Inbox con una SELECCIÓN guardada (rescate de cubiertas que
     //    quedaron sueltas al ingerir una colección Calibre). Proceso PESADO → 2º plano + sondeo. Solo admin. ──
@@ -1015,7 +1016,10 @@ export function rutasPanel() {
     r.post('/sanear', async (req, res) => {        // DRY-RUN (diagnóstico): síncrono y rápido
         try {
             if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
-            res.json({ ok: true, ...await sanearCatalogo({ ejecutar: false }) });
+            // Uno a la vez (V-20) y guardado como último ensayo en /sanear/estado (V-11).
+            const inf = await ensayarSaneo();
+            if (inf?.ok === false) return res.status(inf.codigo || 409).json({ ok: false, motivo: inf.motivo });
+            res.json({ ok: true, ...inf });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     r.post('/sanear/ejecutar', (req, res) => {     // EJECUTA en 2º plano (puede tardar / usar IA)
@@ -1084,9 +1088,14 @@ export function rutasPanel() {
     // ── Logs (vista en vivo + tamaño + purga) ──
     r.get('/logs', (req, res) => res.json({ lineas: ultimasLineas(Math.min(2000, Math.max(20, Number(req.query.n) || 400))) }));
     r.get('/logs/info', (req, res) => res.json({ ...infoLog(), verbose: getVerboso() }));
-    r.post('/logs/purgar', (req, res) => {
-        const { dias, todo } = req.body || {};
-        res.json(purgarLog({ dias, todo: todo === true }));
+    r.post('/logs/purgar', async (req, res) => {
+        const { dias, todo, conRotadas, password } = req.body || {};
+        // Vaciarlo ENTERO borra la única constancia de lo que pasó (y de las llamadas de pago): pide la contraseña
+        // (encargo 21, V-18). Recortar a N días, no.
+        if (todo === true && !(await verificarPasswordAdmin(password))) {
+            return res.status(403).json({ ok: false, motivo: 'contraseña de administrador incorrecta' });
+        }
+        res.json(purgarLog({ dias, todo: todo === true, conRotadas: conRotadas === true }));
     });
     // Verbosidad del log: OFF = simple (titulares + resúmenes + avisos); ON = detallado. Solo admin.
     r.post('/logs/verbose', (req, res) => {
@@ -1115,18 +1124,21 @@ export function rutasPanel() {
         // APLICAR (de verdad) exige contraseña; los scripts SIN modo de aplicación (diagnóstico / reconstrucción
         // derivada) se ejecutan sin ella. Un script con `aplica` que se lanza en dry-run tampoco la pide.
         const esAplicar = !!aplicar && !!script.aplica;
-        if (esAplicar && !(await verificarPasswordAdmin(password))) {
+        // `pideClave`: los que escriben sin tener ensayo (setup-mongo) la piden siempre (V-16).
+        if ((esAplicar || script.pideClave) && !(await verificarPasswordAdmin(password))) {
             return res.status(403).json({ ok: false, motivo: 'contraseña de administrador incorrecta' });
         }
         const armado = construirArgv(script, valores, esAplicar);
         if (!armado.ok) return res.status(400).json({ ok: false, motivo: armado.motivo });
-        const r0 = lanzarScript({ id: script.id, argv: armado.argv, aplicar: esAplicar });
+        const r0 = lanzarScript({ id: script.id, argv: armado.argv, aplicar: esAplicar, valores: valores && typeof valores === 'object' ? valores : null });
         if (!r0.ok) return res.status(409).json(r0);
         res.json({ ok: true, aplicar: esAplicar, argv: armado.argv });
     });
     r.post('/scripts/detener', (req, res) => {
         if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
-        res.json(detenerScript());
+        const r0 = detenerScript({ forzar: req.body?.forzar === true });
+        if (r0.codigo) return res.status(r0.codigo).json(r0);
+        res.json(r0);
     });
 
     // Lista de obras (con su estado de completitud) para el panel.

@@ -10,10 +10,11 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { anotar } from './registro-logs.js';
+import { iniciarTrabajoLote, motivoOcupado } from './trabajos-lote.js';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-let actual = null;   // { id, aplicar, desde, lineas, hijo, terminado, codigo }
+let actual = null;   // { id, aplicar, desde, lineas, hijo, terminado, codigo, argv, valores, turno }
 
 export function estadoEjecutor() {
     if (!actual) return { activo: false };
@@ -25,6 +26,9 @@ export function estadoEjecutor() {
         lineas: actual.lineas,
         terminado: actual.terminado,
         codigo: actual.codigo,
+        // Con qué se lanzó (encargo 21, V-11): para saber si lo que se aplica es lo que se ensayó.
+        argv: actual.argv,
+        valores: actual.valores,
     };
 }
 
@@ -32,10 +36,14 @@ export function estadoEjecutor() {
  * Lanza un script. `id` y `argv` vienen ya validados/armados por el llamante (endpoint).
  * Devuelve { ok } o { ok:false, motivo } si ya hay uno en marcha.
  */
-export function lanzarScript({ id, argv = [], aplicar = false }) {
+export function lanzarScript({ id, argv = [], aplicar = false, valores = null }) {
     if (actual && !actual.terminado) {
         return { ok: false, motivo: `ya se está ejecutando «${actual.id}»; espera a que termine` };
     }
+    // El turno común de los trabajos por lotes (encargo 21, V-7): un script no se cruza con Integridad, el índice,
+    // sanear, emparejar portadas ni los lotes del panel (700 MB de memoria; y dos que muevan carpetas se pisarían).
+    const turno = iniciarTrabajoLote('script', `Script «${id}»`, () => estadoEjecutor());
+    if (!turno) return { ok: false, motivo: motivoOcupado() };
     const script = path.join(RAIZ, 'scripts', `${id}.js`);
     const cabecera = `📜 script «${id}» ${aplicar ? '⚙️ APLICAR' : '🔍 dry-run'} — node scripts/${id}.js ${argv.join(' ')}`;
     anotar(cabecera);
@@ -46,7 +54,7 @@ export function lanzarScript({ id, argv = [], aplicar = false }) {
         env: { ...process.env, LOG_VERBOSE: '1' },
     });
 
-    actual = { id, aplicar, desde: Date.now(), lineas: 0, hijo, terminado: false, codigo: null };
+    actual = { id, aplicar, desde: Date.now(), lineas: 0, hijo, terminado: false, codigo: null, argv: [...argv], valores, turno };
 
     // stdout/stderr → buffer de logs, respetando los saltos de línea (buffer parcial entre chunks).
     const volcar = (prefijo) => {
@@ -68,17 +76,27 @@ export function lanzarScript({ id, argv = [], aplicar = false }) {
     hijo.on('error', (e) => {
         anotar(`📜 script «${id}» NO se pudo lanzar: ${e.message}`);
         if (actual) { actual.terminado = true; actual.codigo = -1; }
+        turno.fin();
     });
     hijo.on('close', (codigo) => {
         anotar(`📜 script «${id}» terminado (código ${codigo}).`);
         if (actual) { actual.terminado = true; actual.codigo = codigo; }
+        turno.fin();
     });
 
     return { ok: true };
 }
 
-/** Corta el script en marcha (SIGTERM). Nunca lanza. */
-export function detenerScript() {
+/**
+ * Corta el script en marcha (SIGTERM). Nunca lanza.
+ * Uno que está APLICANDO cambios no se corta sin `forzar` (encargo 21, V-17): el SIGTERM lo para donde esté, y uno
+ * que mueve carpetas puede dejar una movida con su ficha sin cambiar. Sin `forzar` contesta `codigo: 409` y por qué.
+ */
+export function detenerScript({ forzar = false } = {}) {
+    if (actual && !actual.terminado && actual.hijo && actual.aplicar && !forzar) {
+        return { ok: false, codigo: 409, aplicando: true,
+            motivo: `«${actual.id}» está aplicando cambios: cortarlo a medias puede dejar una carpeta movida con su ficha sin cambiar. Para cortarlo igualmente, confírmalo (forzar).` };
+    }
     if (actual && !actual.terminado && actual.hijo) {
         try { actual.hijo.kill('SIGTERM'); } catch { /* ya estaba muerto */ }
         anotar(`📜 script «${actual.id}» detenido a petición del usuario.`);
