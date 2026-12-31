@@ -7404,3 +7404,66 @@ Qué cambia para un cliente: 400 con la raíz, rutas anidadas o repetidas, y nom
   `elementos_mas`, `con_guia`, `no_movidos`, `no_retirados`, `vacios_recientes`, `partes`, `original`, `aviso`,
   `ficheros`, `bytes`, `zip`, `marca`, `carpeta_existia`, `nombre`); rutas nuevas /inbox/grupo/quitar,
   /preproceso/estado y /preproceso/lotes. comprimir: zip STORE y marcado «software» en la guía.
+
+RESPUESTA AL ENCARGO 25 · 2026-12-31
+Script: scripts/referencias-colgantes.js (motor src/utils/referencias-colgantes.js). Está en la lista blanca del panel
+  (catalogo-scripts.js, id «referencias-colgantes», «Integridad y disco»): ensayo sin contraseña, aplicar = --ejecutar
+  con contraseña, como los demás. Parámetros: --selecciones, --solo-destino-registrado y --hay-copia (switches).
+Cómo lanzarlo (en el NAS):
+  1. Ensayo:  sudo docker exec -t gestor-biblioteca node scripts/referencias-colgantes.js
+     (con --selecciones crea además una selección por tipo de caso para revisarlos desde el panel)
+  2. Copia:   sudo docker exec -t gestor-biblioteca node scripts/copia-base.js
+  3. Aplicar: sudo docker exec -t gestor-biblioteca node scripts/referencias-colgantes.js --ejecutar
+  4. Deshacer, si hace falta: … node scripts/referencias-colgantes.js --deshacer logs/referencias-colgantes/deshacer-<fecha>.jsonl
+     (en seco dice cuántos se pueden deshacer; con --ejecutar lo hace).
+Z-1 · HECHO. Referenciadores revisados: los de Q-1 —fichas_lectura (obra, colección y también selección), obras.coleccion,
+  biblioteca.obra/coleccion, selecciones.docs, biblioteca_fusionados (principal y ficha.obra/coleccion) y
+  biblioteca.documentos_fusionados[].ficha.obra/coleccion, redirecciones.a— y además, porque al mirar también apuntan a
+  entidades: biblioteca.autores, biblioteca.contribuciones[].persona, biblioteca.editorial,
+  biblioteca.colecciones_adicionales[].coleccion, obras.editorial, colecciones.editorial, los inventarios (obras.volumenes,
+  volumenes_sin_numero, numeros, numeros_sin_fecha; colecciones.numeros, numeros_sin_fecha), biblioteca_fusionados
+  ficha.autores/contribuciones/editorial y enlaces.objetivo (este último solo se informa: el enlace ya da 404).
+Z-2 · HECHO. En seco por defecto y sin escribir nada en la base ni en cachés (comprobado: recuentos y fechas iguales antes
+  y después del ensayo real). Escribe solo el informe (logs/informes/referencias-colgantes-<fecha>.txt) y el guion del
+  seco (logs/guiones/referencias-colgantes.json, 48 h). log-script, progreso con tiempo estimado en cada fase.
+Z-3 · HECHO. Informe por colección de la base y por tipo de caso: título, id, a qué apuntaba (id y el nombre que tenía, y
+  de dónde sale: copia archivada, nombre copiado en la ficha o en sus miembros, ficha archivada) y qué haría. Reapuntar
+  cuando consta el destino: fusión archivada (retirada.fundida_en / fundido_en, en cadena), redirección (en cadena),
+  «fundida en «X»» del motivo de la copia (scripts viejos que no guardaban el id), el nombre como alternativo de una viva
+  (titulos_alt, nombres_alt, nombres_alternativos), autores con la misma grafía exacta si es única y, para obras y
+  colecciones sin destino registrado, la serie/editorial de la mayoría (≥60 %) de sus miembros. Nunca por un nombre que
+  solo se parece.
+Z-4 · HECHO con --selecciones: «Referencias colgantes: <tipo> (N)», con los documentos vivos de cada caso (el documento;
+  los tomos de la obra; el principal de la ficha archivada). Es lo único que escribe el ensayo, y solo si se pide, porque
+  Z-2 pide un ensayo que no escriba nada. Los tipos sin documentos (selecciones, redirecciones) no tienen selección.
+Z-5 · HECHO. --ejecutar aplica el guion del último ensayo y nunca decide en la misma pasada (sin guion de menos de 48 h,
+  no hace nada). Exige una copia de menos de 24 h en logs/copias-bd (o --hay-copia si la hiciste desde el PC). Antes de
+  cada caso vuelve a mirar (guion-seco·sigueIgual) que la ficha siga apuntando ahí, que la referencia siga sin existir y
+  que el destino siga vivo; escribe con comparación y deja el diario logs/referencias-colgantes/deshacer-<fecha>.jsonl
+  (cada campo con su valor antes y después, EJSON). Deshacer solo devuelve un campo si sigue como lo dejó el arreglo.
+Z-6 · HECHO. Nada se borra. Soltar quita el campo (en un documento: obra/colección con sus campos de pertenencia, como
+  «Deshacer» del panel, pero conserva isbn_obra; en una colección adicional solo el id, se quedan el nombre y el número).
+  Las fichas de lectura sin destino se marcan `huerfana` {fecha, motivo, nombre} y las de un documento borrado
+  `documento_eliminado` con su título archivado; las ya marcadas no son caso. Lo que quitaría un dato del libro (autor,
+  colaborador, editorial sin destino) o una decisión tuya (obra/colección archivada que se podría restaurar) queda como
+  «revisar a mano»: sale en el informe y no se toca.
+ENSAYO DEL 31-12 (base real, desde el PC; no se cambió nada): 599 casos, 594 aplicables y 5 para revisar a mano.
+  obras.coleccion ............ 447: soltar 300, reapuntar 147 (145 por la serie de sus tomos, 2 por «fundida en «X»»)
+  biblioteca_fusionados.principal 129: reapuntar 129 (el principal se fundió después en otro: redirección)
+  selecciones.docs ............. 9: soltar 9 (documentos que no existen ni redirigen)
+  colecciones.numeros .......... 5: soltar 5 (números de Crochet Now, Watercolor Artist ×2, Family Crosswords, Family Criss Cross Jumbo)
+  documentos_fusionados ........ 3: soltar 3 (capítulos unidos de Joe McNally, Theory of Machines y Freeman BIOLOGIA: su obra se vació al unirlos)
+  obras.volumenes .............. 1: soltar 1 («Freeman»: el tomo es ahora parte del libro unido, que no es de la obra)
+  contribuciones (colaborador) . 3: revisar («Alas tenebrosas», «Villanos victorianos», «El bosque animado»; sin nombre conocido)
+  fichas archivadas (autor) .... 2: revisar (copias de versiones; se dejan)
+  Fichas de lectura, redirecciones, editoriales y obras/colecciones de documentos vivos: 0 casos.
+Dudosos (para que decidas):
+  · 108 de los 145 reapuntes de obras.coleccion se apoyan en UN solo tomo (la obra toma la serie en la que está su único
+    tomo; p. ej. «Martín Lutero» → «Biblioteca de Autores Cristianos. Serie Maior»). Es lo que dice el tomo, pero si
+    prefieres no deducir nada, lanza el ensayo y el --ejecutar con --solo-destino-registrado: esos pasan a «soltar».
+  · La obra «Freeman» puede quedarse sin tomos al soltar la casilla: si es así, «limpiar-huerfanos» la retira (archivada).
+  · De las 447 obras con la serie rota, 233 apuntaban a colecciones que reorganizar-colecciones convirtió en selecciones
+    («de carpeta: convertida en selección») y 180 a colecciones borradas sin copia: soltar es lo coherente con aquella
+    decisión cuando sus tomos no dicen otra serie.
+Qué cambia para un cliente: nada en las respuestas; un script nuevo en el catálogo (Mantenimiento → Scripts). Hasta que
+  se despliegue, solo está en el código.

@@ -156,6 +156,17 @@ instructions.txt «ENCARGOS I/J/K» y «AUTORES CON EL ROL PEGADO».
   con el alternativo sucio) → `--ejecutar`
 - [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt «ENCARGOS I/J/K»)
 
+### 0.48707 Encargo 25 de BiblioLud: referencias colgantes (31-dic) — desplegar y ensayar
+Lo que apunta a obras, colecciones, autores, editoriales o documentos que ya no existen (restos de antes del encargo 16).
+Ensayo del PC: 599 casos (447 obras con la serie rota, 129 fichas archivadas con el principal fundido después, 9 en
+selecciones, 6 casillas de inventario, 3 capítulos archivados, 5 para revisar a mano).
+- [ ] Desplegar
+- [ ] `sudo docker exec -t gestor-biblioteca node scripts/referencias-colgantes.js --selecciones` y revisar el informe
+- [ ] DECIDIR: ¿las 108 obras que tomarían la serie de su ÚNICO tomo? (si no: `--solo-destino-registrado` en ensayo y aplicar)
+- [ ] `node scripts/copia-base.js` → `node scripts/referencias-colgantes.js --ejecutar` → repetir el ensayo: solo deben
+  quedar los «revisar a mano»
+- [ ] A mano: 3 colaboradores sin nombre conocido («Alas tenebrosas», «Villanos victorianos», «El bosque animado»)
+
 ### 0.48706 Encargo 23 de BiblioLud: preparar la entrada y PreProceso (31-dic) — desplegar
 Agrupar podía sacar ficheros del Inbox con «..» (X-1) y las utilidades aceptaban el Inbox entero (X-2: «eliminar» lo
 borraba todo sin Papelera); comprimir montaba el zip en memoria (X-3), aplanar subía las guías y @eaDir (X-4) y expandir
