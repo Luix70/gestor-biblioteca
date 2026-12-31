@@ -365,7 +365,10 @@ async function reprocesarLibroConMaterial(db, doc, { conservar, carpeta, nombre,
  * de un escaneo…) hace contestar `ok:false` con `quedarian` (los ficheros) en vez de reciclarlo. Una carpeta que
  * comparte con otro documento no se recicla (desvincularYReciclar), así que ahí no hay nada que comprobar.
  */
-export async function reprocesarDocumento(db, doc, { conservar = true, datos = null } = {}) {
+export async function reprocesarDocumento(db, doc, { conservar = true, datos = null, aunqueEsteProtegida = false } = {}) {
+    // Una ficha PROTEGIDA (`locked`) no se rehace sin decirlo (encargo 22, W-7): reprocesar la borra y la vuelve a crear.
+    if (doc.locked && !aunqueEsteProtegida)
+        return { ok: false, protegida: true, motivo: 'la ficha está protegida (locked): reprocesarla la rehace entera; pide aunqueEsteProtegida si es lo que quieres' };
     // conservar: true = conservador · false = nuevo desde cero · 'identidad' = desde el contenido (ver sidecarPreservar).
     const sidecar = { modo: conservar === 'identidad' ? 'identidad' : 'conservar', datos };
     const carpeta = carpetaDeDoc(doc);

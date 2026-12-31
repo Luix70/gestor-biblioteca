@@ -9650,8 +9650,8 @@ async function seguirBorradoLote(total) {
   cerrarCmp();
   const cancelado = e.cancelar && e.hechos < e.total;
   toast(
-    `Eliminado(s) ${e.eliminados || 0} libro(s)${e.fallidos ? ` · ${e.fallidos} fallido(s)` : ''}${cancelado ? ` · CANCELADO (${e.total - e.hechos} sin tocar)` : ''} → Papelera`,
-    cancelado || e.fallidos ? 'warn' : 'ok',
+    `Eliminado(s) ${e.eliminados || 0} libro(s)${e.fallidos ? ` · ${e.fallidos} fallido(s)` : ''}${e.protegidas ? ` · ${e.protegidas} protegida(s) sin tocar` : ''}${cancelado ? ` · CANCELADO (${e.total - e.hechos} sin tocar)` : ''} → Papelera`,
+    cancelado || e.fallidos || e.protegidas ? 'warn' : 'ok',
   );
 }
 
@@ -16725,23 +16725,42 @@ function qrCanvas(qr, px) {
 // share nativo; `descHtml` es el texto del modal. Reutilizado por documento, grupo (colección/obra), selección
 // y búsqueda. Si `regenerar(ttlMs)` viene dado, muestra el selector «Caduca en:» y, al cambiarlo, pide un token
 // NUEVO con esa vigencia (devuelve la URL nueva) y re-dibuja el QR + el enlace.
+// Encargo 22 de BiblioLud (W-1/W-2/W-3): `url` puede ser { url, res, ttlMs } — `res` es la respuesta del servidor
+// (enlace_id, caduca, para_adultos). Cambiar «Caduca en:» RETIRA el enlace que se enseñaba y crea otro (antes el
+// primero, permanente, seguía valiendo aunque se eligiera «7 días»). «Retirar» lo anula al momento.
+const TTLS_COMPARTIR = [['86400000', '1 día'], ['604800000', '7 días'], ['2592000000', '30 días'], ['0', 'No caduca']];
+const TTL_COMPARTIR_DEFECTO = '604800000';   // 7 días: la propuesta nunca es «No caduca»
+function _avisoCompartido(res) {
+  if (!res) return '';
+  const partes = [];
+  partes.push(res.caduca ? `Caduca el <b>${esc(new Date(res.caduca).toLocaleString())}</b>.` : '<b>No caduca</b>: retíralo cuando ya no haga falta.');
+  if (res.para_adultos)
+    partes.push(res.sin_adultos
+      ? `Deja fuera <b>${res.para_adultos}</b> documento(s) marcado(s) para adultos.`
+      : `<b style="color:var(--bad,#c33)">LLEVA ${res.para_adultos} DOCUMENTO(S) MARCADO(S) PARA ADULTOS</b>, que quien lo reciba verá.`);
+  partes.push('Las descargas ya empezadas no se cortan; retirar el enlace impide las siguientes.');
+  return `<p class="muted" id="cmpAviso" style="font-size:12px;line-height:1.5;margin:6px 0 0">${partes.join(' ')}</p>`;
+}
 function _modalCompartir(url, titulo, descHtml, regenerar = null) {
-  // Presets de caducidad (ms). «No caduca» = permanente (por defecto, como hasta ahora).
-  const TTLS = [['0', 'No caduca'], ['86400000', '1 día'], ['604800000', '7 días'], ['2592000000', '30 días']];
+  let res = null, ttlInicial = TTL_COMPARTIR_DEFECTO;
+  if (url && typeof url === 'object') { res = url.res || null; ttlInicial = String(url.ttlMs ?? TTL_COMPARTIR_DEFECTO); url = url.url; }
   const ttlSel = regenerar
     ? `<div class="row" style="justify-content:center;align-items:center;gap:6px;margin:0 0 10px;font-size:13px">
          <label for="cmpTtl">Caduca en:</label>
-         <select id="cmpTtl" style="max-width:150px">${TTLS.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select>
+         <select id="cmpTtl" style="max-width:150px">${TTLS_COMPARTIR.map(([v, t]) => `<option value="${v}"${v === ttlInicial ? ' selected' : ''}>${t}</option>`).join('')}</select>
        </div>` : '';
   $('#cmpModal').innerHTML =
     `<div class="box card" style="max-width:360px;text-align:center"><h3 style="margin-top:0">🔗 Compartir</h3>
     ${ttlSel}
     <div id="qrBox" style="display:flex;justify-content:center;margin:4px 0 12px"></div>
     <p class="muted" style="font-size:12px;line-height:1.5">${descHtml}</p>
+    <div id="cmpAvisoBox">${_avisoCompartido(res)}</div>
     <div class="row" style="gap:8px;justify-content:center;margin-top:10px;flex-wrap:wrap">
       <button class="btn pri" id="cmpShare">📤 Compartir</button>
       <button class="btn" id="cmpCopyImg">🖼️ Copiar imagen</button>
       <button class="btn" id="cmpCopy">📋 Copiar enlace</button>
+      ${res && res.enlace_id ? '<button class="btn" id="cmpRetirar" title="Anula este enlace al momento: la página y sus descargas">🚫 Retirar</button>' : ''}
+      <button class="btn" id="cmpLista" title="Los enlaces creados, con su caducidad; desde ahí se retiran">🗂️ Enlaces</button>
       <button class="btn" id="cmpXq">Cerrar</button></div></div>`;
   $('#cmpScrim').style.display = 'block';
   $('#cmpModal').style.display = 'grid';
@@ -16780,35 +16799,101 @@ function _modalCompartir(url, titulo, descHtml, regenerar = null) {
     };
   } else sh.style.display = 'none';
 
-  // Cambiar la caducidad → token nuevo con esa vigencia + QR/enlace actualizados.
+  const retirar = async () => {
+    if (!res || !res.enlace_id) return true;
+    const r = await api('/compartidos/' + encodeURIComponent(res.enlace_id) + '/revocar', { method: 'POST', body: '{}' });
+    if (!r.ok) throw new Error(r.motivo || 'no se pudo retirar el enlace');
+    return true;
+  };
+  const cableaRetirar = () => {
+    const b = $('#cmpRetirar');
+    if (!b) return;
+    b.onclick = async () => {
+      if (!confirm('¿Retirar este enlace? Quien lo tenga ya no podrá abrirlo ni descargar.')) return;
+      try { await retirar(); toast('Enlace retirado'); cerrarCmp(); } catch (e) { toast(e.message, 'bad'); }
+    };
+  };
+  cableaRetirar();
+  $('#cmpLista').onclick = () => abrirEnlacesCompartidos();
+
+  // Cambiar la caducidad → RETIRA el enlace que se enseñaba y crea otro con esa vigencia (W-2).
   if (regenerar && $('#cmpTtl')) {
     $('#cmpTtl').onchange = async (e) => {
       const ttlMs = Number(e.target.value) || 0;
       e.target.disabled = true;
       try {
+        await retirar();
         const nueva = await regenerar(ttlMs);
-        if (nueva) { urlActual = nueva; pintarQR(); toast(ttlMs ? 'Caducidad aplicada al enlace' : 'Enlace permanente'); }
-      } catch (err) { toast(err.message || 'No se pudo actualizar la caducidad', 'bad'); }
+        if (nueva) {
+          if (typeof nueva === 'object') { urlActual = nueva.url; res = nueva.res || null; } else { urlActual = nueva; res = null; }
+          pintarQR();
+          $('#cmpAvisoBox').innerHTML = _avisoCompartido(res);
+          toast('Enlace nuevo; el anterior queda retirado');
+        }
+      } catch (err) { toast(err.message || 'No se pudo cambiar la caducidad', 'bad'); }
       finally { e.target.disabled = false; }
     };
   }
+}
+
+// Lista de los enlaces compartidos (W-1): vigentes, caducados y retirados, con «Retirar». Solo administrador.
+async function abrirEnlacesCompartidos(estado = 'vigente') {
+  let r;
+  try { r = await api('/compartidos?estado=' + encodeURIComponent(estado) + '&limite=300'); }
+  catch (e) { toast(e.message, 'bad'); return; }
+  const tipoTxt = { doc: 'Ficha', obra: 'Obra', coleccion: 'Colección', seleccion: 'Selección' };
+  const filas = (r.enlaces || []).map((x) => `<div style="display:flex;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--line);text-align:left">
+      <div style="flex:1;min-width:0;font-size:13px"><b>${esc(x.titulo || '(sin título)')}</b>
+        <div class="muted" style="font-size:11px">${esc(tipoTxt[x.tipo] || x.tipo)} · ${x.creado ? esc(new Date(x.creado).toLocaleString()) : ''}${x.creado_por ? ' · ' + esc(x.creado_por) : ''}
+        · ${x.estado === 'vigente' ? (x.caduca ? 'caduca ' + esc(new Date(x.caduca).toLocaleString()) : '<b>no caduca</b>') : esc(x.estado)}
+        ${x.para_adultos ? ' · ' + (x.sin_adultos ? 'sin' : '<b>con</b>') + ' ' + x.para_adultos + ' para adultos' : ''}${x.adjuntos ? ' · con material' : ''}</div></div>
+      ${x.estado === 'vigente' ? `<button class="btn" data-retirar="${esc(x.id)}" style="padding:3px 8px;font-size:12px">🚫 Retirar</button>` : ''}</div>`).join('');
+  const pest = ['vigente', 'caducado', 'retirado'].map((e) => `<button class="btn${e === estado ? ' pri' : ''}" data-est="${e}" style="padding:3px 8px;font-size:12px">${e === 'vigente' ? 'Vigentes' : e === 'caducado' ? 'Caducados' : 'Retirados'}</button>`).join('');
+  $('#cmpModal').innerHTML = `<div class="box card" style="max-width:520px"><h3 style="margin-top:0">🗂️ Enlaces compartidos</h3>
+    <div class="row" style="gap:6px;margin-bottom:8px">${pest}</div>
+    <div style="max-height:60vh;overflow:auto">${filas || '<div class="muted" style="padding:8px 0">No hay ninguno.</div>'}</div>
+    <p class="muted" style="font-size:11px;margin:8px 0 0">${r.antiguos_valen ? 'Los enlaces creados antes del registro (31-dic) no salen aquí y siguen valiendo.' : 'Los enlaces creados antes del registro (31-dic) ya no valen.'}</p>
+    <div class="row" style="justify-content:flex-end;margin-top:8px"><button class="btn" id="cmpListaX">Cerrar</button></div></div>`;
+  $('#cmpScrim').style.display = 'block';
+  $('#cmpModal').style.display = 'grid';
+  $('#cmpListaX').onclick = cerrarCmp;
+  $('#cmpModal').querySelectorAll('[data-est]').forEach((b) => { b.onclick = () => abrirEnlacesCompartidos(b.dataset.est); });
+  $('#cmpModal').querySelectorAll('[data-retirar]').forEach((b) => {
+    b.onclick = async () => {
+      if (!confirm('¿Retirar este enlace? Quien lo tenga ya no podrá abrirlo ni descargar.')) return;
+      try {
+        const rr = await api('/compartidos/' + encodeURIComponent(b.dataset.retirar) + '/revocar', { method: 'POST', body: '{}' });
+        if (!rr.ok) throw new Error(rr.motivo || 'no se pudo retirar');
+        toast('Enlace retirado');
+        abrirEnlacesCompartidos(estado);
+      } catch (e) { toast(e.message, 'bad'); }
+    };
+  });
 }
 // Compartir una COLECCIÓN u OBRA: token firmado del grupo → mismo modal; abre todos sus documentos y su descarga.
 // Pregunta si el enlace debe incluir el MATERIAL ADJUNTO. Por defecto NO: el material puede ser privado y,
 // además, bajar la carpeta entera arrastraría datos que no son del libro. La decisión viaja FIRMADA en el
 // token (el destinatario no puede cambiarla manipulando la URL). Devuelve true/false, o null si se cancela.
-function _preguntarAdjuntosCompartir(queEs) {
+function _preguntarAdjuntosCompartir(queEs, { conAdjuntos = true } = {}) {
   return new Promise((resolve) => {
     $('#cmpModal').innerHTML = `<div class="box card" style="max-width:420px">
       <h3 style="margin-top:0">🔗 Compartir ${esc(queEs)}</h3>
       <p class="muted" style="font-size:13px;line-height:1.5">Se comparte <b>solo lectura</b>: quien reciba el enlace puede
       ver y descargar, nunca modificar. Sus <b>datos personales no viajan</b> (fichas de lectura, progreso de lectura,
       ubicación física) ni el material marcado «solo administradores».</p>
-      <label style="display:flex;align-items:flex-start;gap:8px;font-size:13px;margin:12px 0;cursor:pointer">
+      ${conAdjuntos ? `<label style="display:flex;align-items:flex-start;gap:8px;font-size:13px;margin:12px 0;cursor:pointer">
         <input type="checkbox" id="cmpAdj" style="margin-top:3px">
         <span>Incluir también el <b>material adjunto</b> de cada documento (código de ejemplo, anexos…).
         <span class="muted">Por defecto solo se comparte el documento principal.</span></span>
+      </label>` : ''}
+      <label style="display:flex;align-items:flex-start;gap:8px;font-size:13px;margin:12px 0;cursor:pointer">
+        <input type="checkbox" id="cmpSinAd" style="margin-top:3px">
+        <span>Dejar fuera lo <b>marcado para adultos</b> <span class="muted">(lo que un invitado sin permiso no vería).</span></span>
       </label>
+      <div class="row" style="align-items:center;gap:6px;font-size:13px;margin:0 0 12px">
+        <label for="cmpTtl0">Caduca en:</label>
+        <select id="cmpTtl0" style="max-width:150px">${TTLS_COMPARTIR.map(([v, t]) => `<option value="${v}"${v === TTL_COMPARTIR_DEFECTO ? ' selected' : ''}>${t}</option>`).join('')}</select>
+      </div>
       <div class="row" style="justify-content:flex-end;gap:8px">
         <button class="btn" id="cmpAdjX">Cancelar</button>
         <button class="btn pri" id="cmpAdjOk">Generar enlace</button>
@@ -16817,21 +16902,28 @@ function _preguntarAdjuntosCompartir(queEs) {
     $('#cmpModal').style.display = 'grid';
     const fin = (v) => { cerrarCmp(); resolve(v); };
     $('#cmpAdjX').onclick = () => fin(null);
-    $('#cmpAdjOk').onclick = () => fin(!!$('#cmpAdj').checked);
+    // Devuelve las opciones: { adjuntos, sinAdultos, ttlMs } (antes solo el booleano de adjuntos).
+    $('#cmpAdjOk').onclick = () => fin({
+      adjuntos: !!($('#cmpAdj') && $('#cmpAdj').checked),
+      sinAdultos: !!$('#cmpSinAd').checked,
+      ttlMs: Number($('#cmpTtl0').value) || 0,
+    });
   });
 }
 
 async function compartirGrupo(tipo, id, nombre) {
   const etiq = tipo === 'obra' ? 'la obra' : tipo === 'seleccion' ? 'la selección' : 'la colección';
-  const adjuntos = await _preguntarAdjuntosCompartir(etiq);
-  if (adjuntos === null) return;   // cancelado
+  const op = await _preguntarAdjuntosCompartir(etiq);
+  if (op === null) return;   // cancelado
+  const { adjuntos, sinAdultos } = op;
   const ruta = tipo === 'obra' ? 'obras' : tipo === 'seleccion' ? 'selecciones' : 'colecciones';
   const gen = async (ttlMs) => {
-    const res = await api('/' + ruta + '/' + encodeURIComponent(id) + '/compartir', { method: 'POST', body: JSON.stringify({ adjuntos, ttlMs }) });
-    return location.origin + '/?s=' + res.token;
+    const res = await api('/' + ruta + '/' + encodeURIComponent(id) + '/compartir', { method: 'POST', body: JSON.stringify({ adjuntos, ttlMs, sinAdultos }) });
+    if (!res.ok) throw new Error(res.motivo || 'no se pudo compartir');
+    return { url: location.origin + '/?s=' + res.token, res, ttlMs };
   };
   let url;
-  try { url = await gen(0); } catch (e) { toast(e.message, 'bad'); return; }
+  try { url = await gen(op.ttlMs); } catch (e) { toast(e.message, 'bad'); return; }
   _modalCompartir(url, nombre || (tipo === 'obra' ? 'Obra' : tipo === 'seleccion' ? 'Selección' : 'Colección'),
     `Escanea el QR o comparte el enlace. Abre ${etiq} con <b>todos sus documentos</b> y su descarga — sin acceso al resto de la biblioteca`
     + (adjuntos ? ' e <b>incluyendo el material adjunto</b>.' : ' y <b>solo el documento principal</b> de cada uno.'), gen);
@@ -16843,15 +16935,19 @@ async function compartirGrupo(tipo, id, nombre) {
 // reutiliza el compartir de selección para cambiar la caducidad sin crear otra selección.
 async function compartirConjunto(ids, nombre) {
   if (!ids || !ids.length) { toast('No hay documentos que compartir', 'warn'); return; }
+  // La caducidad y «sin lo de adultos» se eligen ANTES de crear nada (W-2): el conjunto nace ya con su caducidad.
+  const op = await _preguntarAdjuntosCompartir(ids.length + ' libro(s)', { conAdjuntos: false });
+  if (op === null) return;
   let sel;
-  try { sel = await api('/compartir/conjunto', { method: 'POST', body: JSON.stringify({ ids, nombre, ttlMs: 0 }) }); }
+  try { sel = await api('/compartir/conjunto', { method: 'POST', body: JSON.stringify({ ids, nombre, ttlMs: op.ttlMs, sinAdultos: op.sinAdultos }) }); }
   catch (e) { toast(e.message, 'bad'); return; }
   if (!sel || !sel.ok) { toast((sel && sel.motivo) || 'No se pudo compartir', 'bad'); return; }
   const gen = async (ttlMs) => {
-    const r = await api('/selecciones/' + encodeURIComponent(sel.id) + '/compartir', { method: 'POST', body: JSON.stringify({ ttlMs }) });
-    return location.origin + '/?s=' + r.token;
+    const r = await api('/selecciones/' + encodeURIComponent(sel.id) + '/compartir', { method: 'POST', body: JSON.stringify({ ttlMs, sinAdultos: op.sinAdultos }) });
+    if (!r.ok) throw new Error(r.motivo || 'no se pudo compartir');
+    return { url: location.origin + '/?s=' + r.token, res: r, ttlMs };
   };
-  _modalCompartir(location.origin + '/?s=' + sel.token, nombre || 'Selección',
+  _modalCompartir({ url: location.origin + '/?s=' + sel.token, res: sel, ttlMs: op.ttlMs }, nombre || 'Selección',
     `Escanea el QR o comparte el enlace. Abre <b>${sel.n} libro(s)</b> en una vista de <b>solo lectura</b> con descarga — sin acceso al resto de la biblioteca. Es una foto fija: no cambia aunque luego edites la búsqueda.`, gen);
 }
 // Compartir la SELECCIÓN marcada en el catálogo (los libros tildados).
@@ -17172,13 +17268,17 @@ async function borrarSeleccionUI(id, nombre) {
 // la ficha (y, si es digital, permite la descarga); no da acceso al resto de la app.
 async function compartirDoc(d) {
   const esDigital = !(d.formatos || []).includes('papel');
-  // regenerar(ttlMs): pide un token con esa caducidad (el modal lo usa al cambiar «Caduca en:»).
+  // La caducidad se elige ANTES de crear el enlace (W-2: antes se creaba uno permanente al abrir el diálogo).
+  const op = await _preguntarAdjuntosCompartir('la ficha', { conAdjuntos: false });
+  if (op === null) return;
+  // regenerar(ttlMs): crea otro con esa caducidad (el modal retira antes el que enseñaba).
   const gen = async (ttlMs) => {
-    const res = await api('/documentos/' + encodeURIComponent(d._id) + '/compartir', { method: 'POST', body: JSON.stringify({ ttlMs }) });
-    return location.origin + '/?s=' + res.token;
+    const res = await api('/documentos/' + encodeURIComponent(d._id) + '/compartir', { method: 'POST', body: JSON.stringify({ ttlMs, sinAdultos: op.sinAdultos }) });
+    if (!res.ok) throw new Error(res.motivo || 'no se pudo compartir');
+    return { url: location.origin + '/?s=' + res.token, res, ttlMs };
   };
   let url;
-  try { url = await gen(0); } catch (e) { toast(e.message, 'bad'); return; }
+  try { url = await gen(op.ttlMs); } catch (e) { toast(e.message, 'bad'); return; }
   _modalCompartir(url, d.titulo || 'Ficha',
     `Escanea el QR o comparte el enlace. Abre ${esDigital ? 'la ficha y permite la <b>descarga</b>' : 'solo la ficha'} — sin acceso al resto de la biblioteca.`, gen);
 }

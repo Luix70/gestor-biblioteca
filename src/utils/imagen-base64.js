@@ -14,7 +14,7 @@ const MAX_IMAGEN_BYTES = 12 * 1024 * 1024;
  * o de logo). Devuelve 'jpg' | 'png' | 'webp', o null si no es ninguna de las tres.
  */
 const FIRMA_PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-function firmaImagen(buf) {
+export function firmaImagen(buf) {
     if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg';
     if (buf.length >= 8 && buf.subarray(0, 8).equals(FIRMA_PNG)) return 'png';
     if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return 'webp';

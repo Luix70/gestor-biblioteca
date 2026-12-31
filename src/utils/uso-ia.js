@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { politicaIA } from './politica-ia.js';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PENDIENTE = path.join(RAIZ, 'logs', 'uso-ia-pendiente.jsonl');
@@ -54,6 +55,11 @@ let temporizador = null;
  * dice nada, se cuenta la llamada con 0 tokens). Nunca lanza.
  */
 export function anotarUsoIA({ proveedor, tier, uso = {}, precio = null, modelo = null, tarea = null, respuesta = null }) {
+  // Quién contestó, para quien corre bajo una política de IA (encargo 22, W-6: «a fondo» lo dice en su respuesta).
+  try {
+    const pol = politicaIA();
+    if (pol) (pol.usados ||= []).push({ proveedor, tier, modelo: modelo || null });
+  } catch { /* nunca rompe el contador */ }
   try {
     const origen = origenActual();
     if (tier === 'paid') anotarLlamadaPago({ proveedor, modelo, tarea, ok: true, uso, precio, respuesta });

@@ -7268,3 +7268,55 @@ Qué cambia para un cliente: 403 en /recursos-firmado con «#»; las descargas d
   las otras fichas; `adjunto=` no inventariado → 404 a quien no es admin; `que=todo` de una carpeta vacía → 404 (antes un
   ZIP vacío o roto); una escritura con ?token= → 401; descargas firmadas anuladas al cerrar sesión; campo añadido
   `descarga_testigo` en la ficha.
+
+RESPUESTA AL ENCARGO 22 · 2026-12-31
+Compartir, imágenes y reprocesar. Cada punto comprobado en el código actual antes de tocarlo; todos se confirmaron.
+Pruebas: Express real con las rutas del panel y las públicas, BD en memoria, ficheros de verdad (49 comprobaciones).
+Solo en el código: SIN DESPLEGAR.
+W-1 · CORREGIDO. Colección `enlaces` (id corto aleatorio, tipo, objetivo, título, descarga, adjuntos, sin_adultos,
+  para_adultos, creado, creado_por, caduca, revocado, revocado_por, revocado_fecha). El id va FIRMADO en el testigo
+  (`e`) y validarCompartir lo mira en cada uso: retirar cierra la vista, sus ficheros por /recursos?s= y sus descargas
+  (/api/descargar y el ZIP del grupo), que pasan todos por ahí. GET /api/compartidos (admin; `estado`=vigente|caducado|
+  retirado, `tipo`, `objetivo`, `limite`) → { enlaces:[{id, tipo, objetivo, titulo, descarga, adjuntos, sin_adultos,
+  para_adultos, creado, creado_por, caduca, estado, revocado_por, revocado_fecha}], total, antiguos_valen };
+  POST /api/compartidos/:id/revocar (admin) → { ok, id, ya_estaba } (404 si no existe). La lista de retirados está en
+  memoria, se relee cada 15 s y al momento al retirar; si nunca se pudo leer, un enlace con id NO vale (falla cerrado).
+  Los enlaces de ANTES (sin id) no se pueden listar ni retirar uno a uno: siguen valiendo — DECISIÓN DEL PROPIETARIO:
+  COMPARTIR_ANTIGUOS_VALEN=0 (config.js o .env) los anula todos de una vez.
+  Las cinco rutas de compartir añaden `enlace_id`, `caduca`, `para_adultos`, `sin_adultos`; el `token` sigue igual.
+W-2 · CORREGIDO (panel). La caducidad (propuesta: 7 días), «sin lo de adultos» y el material se eligen ANTES de crear
+  nada; se crea un solo enlace. Cambiar «Caduca en:» después RETIRA el que se enseñaba y crea otro. El modal trae
+  «🚫 Retirar» y «🗂️ Enlaces» (la lista, con retirar). «No caduca» sigue entre las opciones, la última.
+W-3 · CORREGIDO. La respuesta de compartir dice `para_adultos` (marca propia, o de su obra/colección; un grupo
+  marcado entero cuenta todos). `sinAdultos: true` va firmado (`na`): la vista pública, el ZIP, /descargar y
+  /recursos?s= dejan fuera lo que un invitado sin permiso no vería; una ficha suelta oculta → 404; un grupo marcado
+  entero → 404. El panel lo avisa en mayúsculas.
+T-3 · cubierto: un enlace «sin material» solo da el libro (encargo 19) y ahora retirarlo corta también las descargas.
+W-4 · CORREGIDO en el encargo 26 (el ZIP de grupo enumera las entradas; nada de --exclude por patrón).
+W-5 · CORREGIDO. `ficha` solo rellena una lista cerrada (subtitulo, año_edicion, idioma, paginas, dimensiones, dewey,
+  lcc, idioma_original, cdu_autoridad) con valores del tipo esperado; sin `campos` (o vacío) → 400; propuesta que no es
+  un objeto → 400. Al aplicar se vuelve a mirar la ficha de AHORA en todo: sinopsis, ISBN, año, idioma original y
+  contribuciones solo en hueco; materias se SUMAN; autores: los actuales se quedan y se añaden los nuevos (solo se
+  sustituyen si los de ahora son de relleno, «Various»…, como al proponer).
+W-6 · CORREGIDO. POST /documentos/:id/a-fondo admite `ia`: 'todas' (por defecto, como antes) | 'gratis' | 'ninguna'
+  (otro → 400); la respuesta añade `ia: { modo, proveedores[], de_pago, sin_ia_por_politica }`.
+W-7 · CORREGIDO. Reprocesar una ficha `locked` → ok:false, `protegida:true`, salvo `aunqueEsteProtegida:true`.
+  Eliminar en lote se salta las protegidas (salvo el mismo campo) y el estado añade `protegidas` y `protegidas_ids`.
+W-8 · CORREGIDO. Fusionar exige que estén TODAS las pedidas (si no, ok:false + `faltan`) y que sean de la misma
+  cuenta (sin dueño = del admin); si no, 409 + `cuentas`. Ninguna se borra en esos casos.
+W-9 · CORREGIDO. Portada común: tope propio PORTADA_LOTE_MAX (300; por encima 413 + `maximo`), salta las `locked`
+  (salvo `aunqueEsteProtegida`) y añade `fallidos_ids: [{ id, motivo }]` (no encontrada, protegida, error). Sigue
+  respondiendo al acabar (cambiarlo a segundo plano rompería la forma).
+W-10 · CORREGIDO. Nombres con sufijo aleatorio (`otra-<hora>-<6 hex>`…) y escritos sin pisar nunca uno que exista.
+W-11 · CORREGIDO. El tipo lo dicen los bytes (JPG/PNG/WebP); lo demás → «imagen inválida». También la portada descargada.
+W-12 · CORREGIDO. Imágenes y pistas se escriben solo si la lista sigue como se leyó; si no, se relee y se recalcula
+  (4 intentos; después ok:false + `conflicto:true`). Quitar o editar una imagen recicla la vieja DESPUÉS de guardar.
+W-13 · CORREGIDO. Compartir una obra, colección o selección que no existe → 404.
+W-14 · CORREGIDO. La vista pública de una ficha lleva `valoracion: 0` (el campo se queda; las estrellas no viajan).
+W-15 · CORREGIDO. «A fondo» guarda en `deshacer` ({ fecha, origen:'a-fondo', antes }) cada campo que escribe tal
+  como estaba (null = vacío).
+Qué cambia para un cliente: campos añadidos en compartir (`enlace_id`, `caduca`, `para_adultos`, `sin_adultos`), en
+  a-fondo (`ia`), en eliminar-lote/estado (`protegidas`, `protegidas_ids`) y en portada común (`fallidos_ids`); rutas
+  nuevas /compartidos y /compartidos/:id/revocar; 404 al compartir lo que no existe; 400 al aplicar a fondo sin campos;
+  409 / ok:false al fusionar selecciones ajenas o que faltan; ok:false al reprocesar una protegida; 413 en una portada
+  común de más de 300; «imagen inválida» para lo que no es JPG/PNG/WebP; la vista pública ya no trae las estrellas.

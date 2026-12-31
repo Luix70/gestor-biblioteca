@@ -233,6 +233,7 @@ export function crearPuertaRecursos({ conectarDB, puedeNsfw, raiz = null }) {
 
   // ¿Cubre el enlace compartido `enlace` a este documento? (como api-panel·puedeDescargarOculto)
   async function cubre(db, enlace, d) {
+    if (enlace.sin_adultos && await ocultoPorNsfw(db, d)) return false;   // enlace «sin lo de adultos» (encargo 22, W-3)
     if (enlace.tipo === 'doc') return enlace.docId === String(d._id);
     if (enlace.tipo === 'obra') return String(d.obra || '') === enlace.docId;
     if (enlace.tipo === 'coleccion') return String(d.coleccion || '') === enlace.docId;

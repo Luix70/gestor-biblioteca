@@ -19,6 +19,10 @@ import { variantesISBN, validarISSN } from './utils/identificadores.js';
 import { verificarPasswordAdmin, firmarCompartir, firmarDescarga, validarCompartir, validar, tokenDe, hayAdminBootstrap, listarUsuarios as listarUsuariosArranque, firmarPrefijoRecursos } from './auth.js';
 import { urlFirmadaRecurso, conTestigoRecurso, recursosConSesion } from './utils/sesion-recursos.js';
 import { vetoDeCarpeta, esAdjuntoDeFicha, argBsdtar } from './utils/descarga-carpeta.js';
+import { registrarEnlace, listarEnlaces, revocarEnlace, refrescarRetirados, antiguosValen as antiguosValenEnlaces } from './utils/enlaces-compartidos.js';
+
+// La lista de enlaces retirados se lee al arrancar (validarCompartir la consulta en memoria).
+refrescarRetirados();
 import { registrar, ipDe, registrarVista, registrarDescarga, debeRegistrar, listarActividad, resumenActividad, usuariosDelRegistro, ultimoAccesoPorUsuario } from './utils/registro-actividad.js';
 import { listarUsuariosBD, crearUsuario, editarUsuario, borrarUsuario, contarAdminsActivosBD, buscarUsuario } from './utils/usuarios-db.js';
 import { compararDuplicado, resolverDuplicado } from './utils/duplicados.js';
@@ -65,6 +69,7 @@ import { investigarIdentificador, aplicarCotejo, alcanceCompartidos } from './ut
 import { cduSinIAActivo, setCduSinIA, inspeccionIAActiva, setInspeccionIA, ajusteIngestaGuardado } from './utils/ajustes-ingesta.js';
 import { analizarAFondo, aplicarAFondo } from './mantenimiento/enriquecer-a-fondo.js';
 import { conformarAlIngerir, saludDocumento, dessellarTareas } from './mantenimiento/conformador.js';
+import { conPoliticaIA, politicaIA } from './utils/politica-ia.js';
 import { carpetaDeDoc, DIR_CDU, archivoOriginal } from './mantenimiento/util-mantenimiento.js';
 import { spawn } from 'node:child_process';
 import { readdir, stat, mkdir, rename } from 'node:fs/promises';
@@ -475,7 +480,7 @@ const LECTURAS_SOLO_ADMIN = new Set([
     '/uso-ia', '/trafico-atlas',
 ]);
 // (Las SELECCIONES no van aquí: cada cuenta lee las suyas y el admin todas — se filtran en sus propias rutas.)
-const PREFIJOS_SOLO_ADMIN = ['/logs', '/inbox', '/cuarentena', '/papelera', '/saneamiento', '/isbn/', '/portadas-artefacto',
+const PREFIJOS_SOLO_ADMIN = ['/compartidos', '/logs', '/inbox', '/cuarentena', '/papelera', '/saneamiento', '/isbn/', '/portadas-artefacto',
     '/integridad'];   // estado e informe del diagnóstico de Integridad (S-2)
 // Rutas con un id en medio.
 const PATRONES_SOLO_ADMIN = [
@@ -2819,7 +2824,17 @@ export function rutasPanel() {
             const db = await conectarDB();
             const doc = await db.collection('biblioteca').findOne({ _id: new ObjectId(req.params.id) });
             if (!doc) return res.status(404).json({ ok: false, motivo: 'documento no encontrado' });
-            res.json(await analizarAFondo(db, doc));
+            // `ia`: 'todas' (por defecto, como antes) | 'gratis' | 'ninguna' (encargo 22, W-6). La respuesta añade `ia`:
+            // el modo y qué proveedor contestó (vacío = no hizo falta IA, o no la hubo).
+            const modo = req.body?.ia ?? 'todas';
+            if (!['todas', 'gratis', 'ninguna'].includes(modo)) return res.status(400).json({ ok: false, motivo: 'ia debe ser todas, gratis o ninguna' });
+            const r2 = await conPoliticaIA(modo, async () => {
+                const a = await analizarAFondo(db, doc);
+                const pol = politicaIA();
+                return { ...a, ia: { modo, proveedores: [...new Set((pol?.usados || []).map((u) => u.proveedor))],
+                    de_pago: (pol?.usados || []).some((u) => u.tier === 'paid'), sin_ia_por_politica: (pol?.bloqueos || 0) > 0 } };
+            });
+            res.json(r2);
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     // Aplicar los campos elegidos del balance (resuelve nombres→personas y persiste). Admin.
@@ -2831,7 +2846,13 @@ export function rutasPanel() {
             const doc = await db.collection('biblioteca').findOne({ _id: new ObjectId(req.params.id) });
             if (!doc) return res.status(404).json({ ok: false, motivo: 'documento no encontrado' });
             if (doc.locked) return res.json({ ok: false, motivo: 'documento bloqueado (locked)' });
-            const r2 = await aplicarAFondo(db, doc, req.body?.propuesta || {}, req.body?.campos || null, { reclasificar: req.body?.reclasificar === true });
+            // Los campos a aplicar se dicen siempre (W-5): sin ellos, antes se aplicaba TODO lo que trajera la propuesta.
+            const campos = req.body?.campos;
+            if (!Array.isArray(campos) || !campos.length || !campos.every((c) => typeof c === 'string'))
+                return res.status(400).json({ ok: false, motivo: 'campos: la lista de lo que se aplica' });
+            const propuesta = req.body?.propuesta;
+            if (!propuesta || typeof propuesta !== 'object' || Array.isArray(propuesta)) return res.status(400).json({ ok: false, motivo: 'propuesta no válida' });
+            const r2 = await aplicarAFondo(db, doc, propuesta, campos, { reclasificar: req.body?.reclasificar === true });
             res.json(r2);
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
@@ -2877,7 +2898,7 @@ export function rutasPanel() {
             // que la persona confirmó a partir de lo que dice el propio fichero (utils/reproceso·sidecarPreservar).
             const conservar = req.body?.conservar === 'identidad' ? 'identidad' : req.body?.conservar !== false;
             const datos = conservar === 'identidad' && req.body?.datos && typeof req.body.datos === 'object' ? req.body.datos : null;
-            const r2 = await reprocesarDocumento(db, doc, { conservar, datos });
+            const r2 = await reprocesarDocumento(db, doc, { conservar, datos, aunqueEsteProtegida: req.body?.aunqueEsteProtegida === true });
             res.json(r2);
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
@@ -3031,7 +3052,9 @@ export function rutasPanel() {
             // Un solo trabajo por lotes a la vez (P-15): no se borra lo que otro trabajo está tocando.
             if (trabajoLoteEnCurso()) return res.status(409).json({ ok: false, motivo: motivoOcupado() });
             const db = await conectarDB();
-            trabajoBorrado = { en_curso: true, total: ids.length, hechos: 0, eliminados: 0, fallidos: 0, sin_reciclar_carpeta: 0, cancelar: false, titulo: '', error: null };
+            // Las fichas protegidas (`locked`) se saltan salvo que se diga (W-7); se cuentan y se listan.
+            const aunqueProtegidas = req.body?.aunqueEsteProtegida === true;
+            trabajoBorrado = { en_curso: true, total: ids.length, hechos: 0, eliminados: 0, fallidos: 0, sin_reciclar_carpeta: 0, protegidas: 0, protegidas_ids: [], cancelar: false, titulo: '', error: null };
             const turno = iniciarTrabajoLote('eliminar-lote', 'Eliminar en lote', () => trabajoBorrado);   // estado en disco (P-16)
             (async () => {
                 for (const id of ids) {
@@ -3040,6 +3063,11 @@ export function rutasPanel() {
                         const doc = await db.collection('biblioteca').findOne({ _id: new ObjectId(id) });
                         if (!doc) { trabajoBorrado.fallidos++; continue; }
                         trabajoBorrado.titulo = doc.titulo || '';
+                        if (doc.locked && !aunqueProtegidas) {
+                            trabajoBorrado.protegidas++;
+                            if (trabajoBorrado.protegidas_ids.length < 200) trabajoBorrado.protegidas_ids.push(String(doc._id));
+                            continue;
+                        }
                         const r2 = await eliminarDocumento(db, doc);
                         if (r2?.ok !== false) {
                             trabajoBorrado.eliminados++;
@@ -3221,7 +3249,9 @@ export function rutasPanel() {
         try {
             const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
             if (!ids.length) return res.status(400).json({ ok: false, motivo: 'no se recibieron documentos' });
-            res.json(await anadirPortadaLote(await conectarDB(), ids, req.body?.base64));
+            const r2 = await anadirPortadaLote(await conectarDB(), ids, req.body?.base64, { aunqueEsteProtegida: req.body?.aunqueEsteProtegida === true });
+            if (r2.codigo) return res.status(r2.codigo).json(r2);
+            res.json(r2);
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     // Dimensiones físicas del libro (cm), estimadas en el cliente sobre la alfombrilla reglada (solo admin).
@@ -4160,18 +4190,49 @@ export function rutasPanel() {
         try {
             if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ ok: false, motivo: 'id inválido' });
             const db = await conectarDB();
-            const doc = await db.collection('biblioteca').findOne({ _id: new ObjectId(req.params.id) }, { projection: { formatos: 1 } });
+            const doc = await db.collection('biblioteca').findOne({ _id: new ObjectId(req.params.id) }, { projection: { formatos: 1, titulo: 1, nsfw: 1, obra: 1, coleccion: 1 } });
             if (!doc) return res.status(404).json({ ok: false, motivo: 'documento no encontrado' });
             const esDigital = !(doc.formatos || []).includes('papel');
-            res.json({ ok: true, token: firmarCompartir(req.params.id, { descarga: esDigital, adjuntos: !!req.body?.adjuntos, exp: expDeBody(req.body) }), descarga: esDigital });
+            const paraAdultos = (await docOcultoPorNsfw(db, doc)) ? 1 : 0;
+            const c = await compartirRegistrado(db, req, { tipo: 'doc', id: req.params.id, titulo: doc.titulo, descarga: esDigital, paraAdultos });
+            if (!c.ok) return res.status(c.codigo).json(c);
+            res.json({ ok: true, token: c.token, descarga: esDigital, ...c.campos });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
 
     // Compartir una COLECCIÓN o una OBRA: un enlace público con TODOS sus miembros y su descarga. Mismo token
-    // firmado, con `tipo`. (Los ficheros bajo /recursos ya son públicos; esto solo acota la vista a ese grupo.)
-    r.post('/colecciones/:id/compartir', (req, res) => {
-        if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ ok: false, motivo: 'id inválido' });
-        res.json({ ok: true, token: firmarCompartir(req.params.id, { tipo: 'coleccion', descarga: true, adjuntos: !!req.body?.adjuntos, exp: expDeBody(req.body) }) });
+    // firmado, con `tipo`. Tiene que existir (W-13: antes daba un enlace a nada y decía que sí).
+    r.post('/colecciones/:id/compartir', async (req, res) => {
+        try {
+            if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ ok: false, motivo: 'id inválido' });
+            const c = await compartirGrupo(req, 'coleccion', req.params.id);
+            if (!c.ok) return res.status(c.codigo).json(c);
+            res.json({ ok: true, token: c.token, ...c.campos });
+        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+    });
+
+    // ─── ENLACES COMPARTIDOS (encargo 22 de BiblioLud, W-1): cuáles hay y retirarlos. Solo administrador (la puerta
+    //     de mutaciones cierra el POST; el GET va en LECTURAS_SOLO_ADMIN). Retirar uno cierra su vista, sus ficheros
+    //     y sus descargas al momento. Los de antes del registro no salen: no se apuntaron.
+    r.get('/compartidos', async (req, res) => {
+        try {
+            const db = await conectarDB();
+            const lista = await listarEnlaces(db, {
+                estado: ['vigente', 'caducado', 'retirado'].includes(req.query.estado) ? req.query.estado : null,
+                tipo: typeof req.query.tipo === 'string' ? req.query.tipo : null,
+                objetivo: typeof req.query.objetivo === 'string' ? req.query.objetivo : null,
+                limite: req.query.limite,
+            });
+            res.json({ ok: true, enlaces: lista, total: lista.length, antiguos_valen: antiguosValenEnlaces() });
+        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+    });
+    r.post('/compartidos/:id/revocar', async (req, res) => {
+        try {
+            const db = await conectarDB();
+            const rr = await revocarEnlace(db, req.params.id, req.usuario?.usuario || null);
+            if (!rr.ok) return res.status(rr.codigo || 400).json(rr);
+            res.json({ ok: true, id: req.params.id, ya_estaba: !!rr.ya });
+        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     // ── SELECCIONES PERSONALES: agrupaciones arbitrarias y curadas (un libro puede estar en VARIAS). La
     //    pertenencia vive en la propia selección (`docs[]`), no en el libro → el pipeline ni se entera.
@@ -4278,7 +4339,11 @@ export function rutasPanel() {
     });
     r.post('/selecciones/fusionar', async (req, res) => {
         if (req.usuario?.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
-        try { res.json(await fusionarSelecciones(await conectarDB(), req.body?.ids, { nombre: req.body?.nombre })); }
+        try {
+            const r2 = await fusionarSelecciones(await conectarDB(), req.body?.ids, { nombre: req.body?.nombre });
+            if (r2.codigo) return res.status(r2.codigo).json(r2);
+            res.json(r2);
+        }
         catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     r.post('/selecciones/:id/borrar', async (req, res) => {
@@ -4342,8 +4407,11 @@ export function rutasPanel() {
             const db = await conectarDB();
             const _id = new ObjectId(req.params.id);
             const sel = await db.collection('selecciones').findOne({ _id }, { projection: { efimera: 1 } });
+            if (!sel) return res.status(404).json({ ok: false, motivo: 'selección no encontrada' });   // W-13
             if (sel?.efimera) await db.collection('selecciones').updateOne({ _id }, exp ? { $set: { exp: new Date(exp) } } : { $unset: { exp: '' } });
-            res.json({ ok: true, token: firmarCompartir(req.params.id, { tipo: 'seleccion', descarga: true, adjuntos: !!req.body?.adjuntos, exp }) });
+            const c = await compartirGrupo(req, 'seleccion', req.params.id);
+            if (!c.ok) return res.status(c.codigo).json(c);
+            res.json({ ok: true, token: c.token, ...c.campos });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
 
@@ -4360,15 +4428,19 @@ export function rutasPanel() {
             const db = await conectarDB();
             const r2 = await crearSeleccion(db, { nombre, docs: ids, efimera: true, ttlMs });
             if (!r2.ok) return res.status(400).json(r2);
-            const exp = ttlMs > 0 ? Date.now() + ttlMs : 0;
-            res.json({ ok: true, id: r2._id, n: r2.n,
-                token: firmarCompartir(r2._id, { tipo: 'seleccion', descarga: true, adjuntos: !!req.body?.adjuntos, exp }) });
+            const c = await compartirGrupo(req, 'seleccion', String(r2._id));
+            if (!c.ok) return res.status(c.codigo).json(c);
+            res.json({ ok: true, id: r2._id, n: r2.n, token: c.token, ...c.campos });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
 
-    r.post('/obras/:id/compartir', (req, res) => {
-        if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ ok: false, motivo: 'id inválido' });
-        res.json({ ok: true, token: firmarCompartir(req.params.id, { tipo: 'obra', descarga: true, adjuntos: !!req.body?.adjuntos, exp: expDeBody(req.body) }) });
+    r.post('/obras/:id/compartir', async (req, res) => {
+        try {
+            if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ ok: false, motivo: 'id inválido' });
+            const c = await compartirGrupo(req, 'obra', req.params.id);
+            if (!c.ok) return res.status(c.codigo).json(c);
+            res.json({ ok: true, token: c.token, ...c.campos });
+        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
 
     // ─── GESTIÓN DE USUARIOS (solo admin) ────────────────────────────────────────────────────────────────
@@ -4492,6 +4564,48 @@ async function materiasConLibros(db) {
  * o invitado con permiso NSFW) o con el testigo `s` de un enlace compartido que permite descargar y cubre este
  * documento (es él, o es de la obra/colección/selección compartida). El testigo de la sesión viaja en `token`.
  */
+// ─── COMPARTIR CON REGISTRO (encargo 22 de BiblioLud, W-1/W-3) ─────────────────────────────────────────────────
+/**
+ * Firma un enlace de compartir y lo apunta en el registro (`enlaces`), con quien lo pidió. `body.sinAdultos`
+ * (firmado dentro: `na`) deja fuera de la vista y las descargas lo que un invitado no vería. Devuelve
+ * { ok, token, campos } — `campos` se añaden a la respuesta: `enlace_id`, `caduca`, `para_adultos`, `sin_adultos`.
+ */
+async function compartirRegistrado(db, req, { tipo, id, titulo, descarga, paraAdultos }) {
+    const body = req.body || {};
+    const t = Number(body.ttlMs);
+    const exp = Number.isFinite(t) && t > 0 ? Date.now() + t : 0;
+    const sinAdultos = body.sinAdultos === true;
+    const adjuntos = !!body.adjuntos;
+    const enlace = await registrarEnlace(db, {
+        tipo, objetivo: id, titulo, descarga, adjuntos, sinAdultos, paraAdultos, exp, creadoPor: req.usuario?.usuario || null,
+    });
+    const token = firmarCompartir(id, { tipo, descarga, adjuntos, exp, enlace, sinAdultos });
+    return {
+        ok: true, token,
+        campos: {
+            enlace_id: enlace,
+            caduca: exp ? new Date(exp).toISOString() : null,
+            // Cuántos de lo compartido están marcados para adultos (propia marca, o la de su obra/colección) (W-3).
+            para_adultos: paraAdultos,
+            sin_adultos: sinAdultos,
+        },
+    };
+}
+
+/** Compartir una obra, colección o selección: que exista (W-13), cuántos para adultos lleva (W-3) y registrarlo. */
+async function compartirGrupo(req, tipo, id) {
+    const db = await conectarDB();
+    const _id = new ObjectId(id);
+    const coleccionBd = tipo === 'obra' ? 'obras' : tipo === 'coleccion' ? 'colecciones' : 'selecciones';
+    const grupo = await db.collection(coleccionBd).findOne({ _id }, { projection: { nombre: 1, titulo: 1, nsfw: 1, docs: 1 } });
+    if (!grupo) return { ok: false, codigo: 404, motivo: `${tipo === 'obra' ? 'obra' : tipo === 'coleccion' ? 'colección' : 'selección'} no encontrada` };
+    const filtro = tipo === 'seleccion' ? { _id: { $in: grupo.docs || [] } } : { [tipo]: _id };
+    const paraAdultos = grupo.nsfw
+        ? await db.collection('biblioteca').countDocuments(filtro)
+        : await cuantosOcultos(db, filtro, await condicionesNsfw(db));
+    return compartirRegistrado(db, req, { tipo, id, titulo: grupo.nombre || grupo.titulo, descarga: true, paraAdultos });
+}
+
 // Lo que /descargar necesita de una ficha (y de las que comparten su carpeta).
 const PROY_DESCARGA = {
     titulo: 1, ruta_base: 1, audios: 1, textos: 1, imagenes: 1, portada: 1, nombre_archivo: 1,
@@ -4547,6 +4661,8 @@ async function puedeDescargarOculto(db, req, doc) {
  * corta sus descargas. (validarCompartir ya rechaza el enlace caducado.)
  */
 async function enlaceCubreDoc(db, enlace, doc) {
+    // «Sin lo marcado para adultos» (W-3): lo oculto a un invitado no lo cubre, aunque sea de lo compartido.
+    if (enlace.sin_adultos && await docOcultoPorNsfw(db, doc)) return false;
     const id = String(doc._id);
     if (enlace.tipo === 'doc') return enlace.docId === id;
     if (enlace.tipo === 'obra') return String(doc.obra || '') === enlace.docId;
@@ -4564,11 +4680,12 @@ const conTestigo = (url, token) => (url && token && url.startsWith('/api/descarg
 // Datos PÚBLICOS de una ficha (vista compartida por QR): solo lo bibliográfico + portada. SIN ubicación
 // física, sin campos internos ni acceso al resto del catálogo. La descarga solo si el token la autoriza
 // y el medio es digital (un libro en papel no tiene fichero que bajar).
-async function fichaCompartida(docId, permiteDescarga, incluirAdjuntos = false, token = null) {
+async function fichaCompartida(docId, permiteDescarga, incluirAdjuntos = false, token = null, { sinAdultos = false } = {}) {
     if (!ObjectId.isValid(docId)) return null;
     const db = await conectarDB();
     const doc = await db.collection('biblioteca').findOne({ _id: new ObjectId(docId) });
     if (!doc) return null;
+    if (sinAdultos && await docOcultoPorNsfw(db, doc)) return null;   // enlace «sin lo de adultos» (W-3)
     const { autores, editorial } = await resolverNombres(db, doc);
     const colDoc = doc.coleccion ? await db.collection('colecciones').findOne({ _id: doc.coleccion }, { projection: { nombre: 1 } }) : null;
     const cdesc = await cduDesc(db, doc.cdu);
@@ -4591,7 +4708,8 @@ async function fichaCompartida(docId, permiteDescarga, incluirAdjuntos = false, 
         isbn: doc.isbn || null, issn: doc.issn || null,
         idioma: doc.idioma || null, tipo_recurso: doc.tipo_recurso || null,
         formatos: doc.formatos || [], es_digital: esDigital,
-        valoracion: doc.valoracion || 0, sinopsis: doc.sinopsis || null,
+        // Las estrellas son del administrador, no del libro (W-14): la vista pública no las lleva (el campo se queda).
+        valoracion: 0, sinopsis: doc.sinopsis || null,
         // Con /recursos cerrado (encargo 17), la portada lleva el testigo del enlace para que la vea quien no tiene sesión.
         portada: conTestigoRecurso(doc.portada || null, token),
         descarga_url: !descargable ? null
@@ -4604,10 +4722,10 @@ async function fichaCompartida(docId, permiteDescarga, incluirAdjuntos = false, 
 
 // Datos PÚBLICOS de un GRUPO compartido (colección u obra): su nombre + la lista de MIEMBROS (título, portada,
 // año, volumen) con la URL de descarga de cada uno. SIN ubicación física ni acceso al resto del catálogo.
-async function grupoCompartido(tipo, id, incluirAdjuntos = false, token = null) {
+async function grupoCompartido(tipo, id, incluirAdjuntos = false, token = null, { sinAdultos = false } = {}) {
     if (!ObjectId.isValid(id)) return null;
     const db = await conectarDB();
-    const PROY = { titulo: 1, portada: 1, formatos: 1, 'año_edicion': 1, volumen_numero: 1, coleccion_numero: 1, ruta_base: 1, nombre_archivo: 1 };
+    const PROY = { titulo: 1, portada: 1, formatos: 1, 'año_edicion': 1, volumen_numero: 1, coleccion_numero: 1, ruta_base: 1, nombre_archivo: 1, nsfw: 1, obra: 1, coleccion: 1 };
     let grupo, miembros;
     if (tipo === 'seleccion') {
         // SELECCIÓN PERSONAL: la pertenencia vive en la propia selección (`docs[]`) y su ORDEN es el que curó
@@ -4628,6 +4746,13 @@ async function grupoCompartido(tipo, id, incluirAdjuntos = false, token = null) 
         miembros.sort(tipo === 'obra'
             ? (a, b) => num(a.volumen_numero) - num(b.volumen_numero) || String(a.titulo || '').localeCompare(String(b.titulo || ''))
             : (a, b) => num(a.coleccion_numero) - num(b.coleccion_numero) || String(a.titulo || '').localeCompare(String(b.titulo || '')));
+    }
+    // Enlace «sin lo de adultos» (W-3): fuera lo que un invitado no vería; un grupo marcado entero, nada que enseñar.
+    if (sinAdultos) {
+        if (grupo.nsfw) return null;
+        const visibles = [];
+        for (const m of miembros) if (!(await docOcultoPorNsfw(db, m))) visibles.push(m);
+        miembros = visibles;
     }
     // Tamaño esperado por miembro (y el total del ZIP grupal). Se recorre la carpeta de cada uno, así que se
     // acota a grupos no enormes para no cargar un endpoint PÚBLICO; por encima del tope, no se muestra tamaño.
@@ -4828,8 +4953,13 @@ export function rutasPublicas() {
             }
             if (!ids.length) return res.status(404).send('no hay documentos');
 
-            const docs = await db.collection('biblioteca')
+            let docs = await db.collection('biblioteca')
                 .find({ _id: { $in: ids } }, { projection: { ...PROY_DESCARGA, formatos: 1 } }).toArray();
+            if (info.sin_adultos) {   // enlace «sin lo de adultos» (W-3)
+                const visibles = [];
+                for (const d of docs) if (!(await docOcultoPorNsfw(db, d))) visibles.push(d);
+                docs = visibles;
+            }
             const raizCdu = path.resolve(DIR_CDU);
             const objetivos = [];   // rutas relativas al árbol CDU
             // Los sidecars de cualquier nivel (los nombres son literales: sin caracteres de patrón).
@@ -4879,8 +5009,8 @@ export function rutasPublicas() {
             const info = validarCompartir(req.params.token);
             if (!info) return res.status(404).json({ ok: false, motivo: 'enlace no válido' });
             const ficha = info.tipo === 'doc'
-                ? await fichaCompartida(info.docId, info.descarga, info.adjuntos, req.params.token)
-                : await grupoCompartido(info.tipo, info.docId, info.adjuntos, req.params.token);
+                ? await fichaCompartida(info.docId, info.descarga, info.adjuntos, req.params.token, { sinAdultos: info.sin_adultos })
+                : await grupoCompartido(info.tipo, info.docId, info.adjuntos, req.params.token, { sinAdultos: info.sin_adultos });
             if (!ficha) return res.status(404).json({ ok: false, motivo: 'no encontrado' });
             res.json({ ok: true, ficha });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }

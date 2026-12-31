@@ -156,6 +156,14 @@ instructions.txt «ENCARGOS I/J/K» y «AUTORES CON EL ROL PEGADO».
   con el alternativo sucio) → `--ejecutar`
 - [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt «ENCARGOS I/J/K»)
 
+### 0.48705 Encargo 22 de BiblioLud: compartir, imágenes, reprocesar (31-dic) — desplegar
+Los enlaces de compartir se apuntan (colección `enlaces`) y se pueden listar y retirar; el panel elige la caducidad
+antes de crear el enlace y avisa de lo marcado para adultos; «a fondo» con lista cerrada, IA gratis y deshacer; las
+protegidas no se rehacen ni se borran en lote; imágenes sin pisarse.
+- [ ] Desplegar
+- [ ] DECIDIR: ¿siguen valiendo los enlaces de compartir de antes del 31-dic (no se pueden retirar uno a uno)?
+  COMPARTIR_ANTIGUOS_VALEN=0 los anula todos (hoy 1 = valen)
+
 ### 0.48704 Encargo 26 de BiblioLud: segunda revisión de la cookie (31-dic) — desplegar
 Un «#» saltaba el filtro de /recursos-firmado (AA-1); las descargas daban la carpeta compartida entera, con lo de la
 otra ficha y sus «solo admin» (AA-2), y las pistas de una carpeta «solo admin» (AA-3). Corregido, con los menores.

@@ -197,11 +197,29 @@ export async function analizarAFondo(db, doc, { maxImagenes = 6 } = {}) {
  * @param {string[]} campos  subconjunto de claves de `propuesta` a aplicar (por defecto, todas).
  * @returns {Promise<{ok:boolean, aplicados:string[]}>}
  */
+// Lo único que «ficha» puede rellenar (encargo 22, W-5): los datos de catalogación que huecos-autoridad·huecosEscalares
+// propone. Antes se guardaba cualquier clave que llegara vacía (`locked`, `ruta_base`, `hash_contenido`…), y la
+// propuesta la manda el navegador.
+const CAMPOS_FICHA = new Set(['subtitulo', 'año_edicion', 'idioma', 'paginas', 'dimensiones', 'dewey', 'lcc', 'idioma_original', 'cdu_autoridad']);
+const esHueco = (v) => v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length);
+const valorDeFicha = (k, v) => {
+    if (v == null || v === '') return false;
+    if (k === 'dimensiones') return typeof v === 'string' || (typeof v === 'object' && !Array.isArray(v));
+    if (k === 'paginas' || k === 'año_edicion') return (typeof v === 'number' && Number.isFinite(v)) || (typeof v === 'string' && v.length <= 20);
+    return typeof v === 'string' && v.length <= 500;
+};
+
 export async function aplicarAFondo(db, doc, propuesta = {}, campos = null, { reclasificar = false } = {}) {
     const elegidos = Array.isArray(campos) && campos.length ? campos : Object.keys(propuesta);
     const set = {};
     const aplicados = [];
+    // Lo que había antes en cada campo que se escribe (W-15): va a `deshacer` para poder volver atrás.
+    const antes = {};
+    const anotarAntes = (k) => { if (!(k in antes)) antes[k] = doc[k] === undefined ? null : doc[k]; };
 
+    // Todo se vuelve a comprobar AL APLICAR contra la ficha de AHORA (W-5): la propuesta se leyó antes y la trae el
+    // navegador. Los autores nunca pierden a nadie: los actuales se quedan salvo que sean de relleno («Various»…),
+    // como al proponer.
     if (elegidos.includes('autores') && Array.isArray(propuesta.autores)) {
         const ids = []; const vistos = new Set();
         for (const bruto of propuesta.autores)
@@ -209,9 +227,16 @@ export async function aplicarAFondo(db, doc, propuesta = {}, campos = null, { re
                 const r = await resolverPersona(db, nombre);
                 if (r && !vistos.has(String(r._id))) { vistos.add(String(r._id)); ids.push(r._id); }
             }
-        if (ids.length) { set.autores = ids; aplicados.push('autores'); }
+        if (ids.length) {
+            const [edNombre, actuales] = await Promise.all([nombreEditorial(db, doc), nombresAutores(db, doc)]);
+            const deRelleno = !actuales.length || actuales.every((n) => esAutorPlaceholder(n, edNombre));
+            const final = deRelleno ? ids : [...(doc.autores || [])];
+            if (!deRelleno) for (const id of ids) if (!final.some((x) => String(x) === String(id))) final.push(id);
+            const cambia = final.length !== (doc.autores || []).length || final.some((x, i) => String(x) !== String((doc.autores || [])[i]));
+            if (cambia) { anotarAntes('autores'); set.autores = final; aplicados.push('autores'); }
+        }
     }
-    if (elegidos.includes('contribuciones') && Array.isArray(propuesta.contribuciones)) {
+    if (elegidos.includes('contribuciones') && Array.isArray(propuesta.contribuciones) && esHueco(doc.contribuciones)) {
         const out = []; const vistos = new Set();
         for (const c of propuesta.contribuciones) {
             if (!ROLES_VALIDOS.includes(c.rol) || c.rol === 'autor') continue;
@@ -226,47 +251,59 @@ export async function aplicarAFondo(db, doc, propuesta = {}, campos = null, { re
                 out.push({ persona: r._id, rol: c.rol });
             }
         }
-        if (out.length) { set.contribuciones = out; aplicados.push('contribuciones'); }
+        if (out.length) { anotarAntes('contribuciones'); set.contribuciones = out; aplicados.push('contribuciones'); }
     }
-    if (elegidos.includes('sinopsis') && propuesta.sinopsis) { set.sinopsis = propuesta.sinopsis; aplicados.push('sinopsis'); }
+    if (elegidos.includes('sinopsis') && typeof propuesta.sinopsis === 'string' && propuesta.sinopsis.trim() && esHueco(doc.sinopsis)) {
+        anotarAntes('sinopsis'); set.sinopsis = propuesta.sinopsis; aplicados.push('sinopsis');
+    }
     // Datos físicos/de catalogación: se vuelve a comprobar el hueco AL APLICAR (el doc pudo cambiar desde la
     // propuesta): nunca se escribe encima de un valor que ya esté.
     if (elegidos.includes('ficha') && propuesta.ficha && typeof propuesta.ficha === 'object') {
         let alguno = false;
         for (const [k, v] of Object.entries(propuesta.ficha)) {
-            const actual = doc[k];
-            const hueco = actual === undefined || actual === null || actual === '' || (Array.isArray(actual) && !actual.length);
-            if (hueco && v != null && v !== '') { set[k] = v; alguno = true; }
+            if (!CAMPOS_FICHA.has(k) || !valorDeFicha(k, v)) continue;   // lista cerrada (W-5)
+            if (esHueco(doc[k])) { anotarAntes(k); set[k] = v; alguno = true; }
         }
         if (alguno) aplicados.push('ficha');
     }
-    if (elegidos.includes('isbn') && Array.isArray(propuesta.isbn) && propuesta.isbn.length) {
+    if (elegidos.includes('isbn') && Array.isArray(propuesta.isbn) && propuesta.isbn.length && !doc.isbn) {
         const validos = propuesta.isbn.filter((x) => validarISBN(x));
         if (validos.length) {
+            anotarAntes('isbn'); anotarAntes('isbns_alternativos');
             set.isbn = validos[0];
             const extra = validos.slice(1).map((isbn) => ({ isbn, rol: 'otra' }));
             if (extra.length) set.isbns_alternativos = [...(doc.isbns_alternativos || []), ...extra];
             aplicados.push('isbn');
         }
     }
-    if (elegidos.includes('idioma_original') && propuesta.idioma_original) { set.idioma_original = propuesta.idioma_original; aplicados.push('idioma_original'); }
+    if (elegidos.includes('idioma_original') && typeof propuesta.idioma_original === 'string' && propuesta.idioma_original && esHueco(doc.idioma_original)) {
+        anotarAntes('idioma_original'); set.idioma_original = propuesta.idioma_original; aplicados.push('idioma_original');
+    }
     if (elegidos.includes('titulo_original') && propuesta.titulo_original && !doc.titulo_original) {
+        anotarAntes('titulo_original'); anotarAntes('titulos_originales');
         const p = propuesta.titulo_original; // { titulo_original, titulos_originales }
         if (p.titulo_original) set.titulo_original = String(p.titulo_original).trim();
         if (Array.isArray(p.titulos_originales) && p.titulos_originales.length) set.titulos_originales = p.titulos_originales;
         if (set.titulo_original || set.titulos_originales) aplicados.push('titulo_original');
     }
-    if (elegidos.includes('palabras_clave') && Array.isArray(propuesta.palabras_clave) && propuesta.palabras_clave.length) { set.palabras_clave = propuesta.palabras_clave; aplicados.push('palabras_clave'); }
-    if (elegidos.includes('año_edicion') && propuesta['año_edicion']) { set['año_edicion'] = propuesta['año_edicion']; aplicados.push('año_edicion'); }
+    // Materias: se AÑADEN a las que haya (como huecos-autoridad), nunca las sustituyen.
+    if (elegidos.includes('palabras_clave') && Array.isArray(propuesta.palabras_clave) && propuesta.palabras_clave.length) {
+        const previas = Array.isArray(doc.palabras_clave) ? doc.palabras_clave : [];
+        const juntas = [...new Set([...previas, ...propuesta.palabras_clave.filter((x) => typeof x === 'string' && x.trim())])];
+        if (juntas.length > previas.length) { anotarAntes('palabras_clave'); set.palabras_clave = juntas; aplicados.push('palabras_clave'); }
+    }
+    if (elegidos.includes('año_edicion') && propuesta['año_edicion'] && valorDeFicha('año_edicion', propuesta['año_edicion']) && esHueco(doc['año_edicion'])) {
+        anotarAntes('año_edicion'); set['año_edicion'] = propuesta['año_edicion']; aplicados.push('año_edicion');
+    }
     // EDITORIAL (nombre → ObjectId, check-then-create). Solo si el doc no tenía (anti-pérdida).
     if (elegidos.includes('editorial') && propuesta.editorial && !doc.editorial) {
         const id = await resolverEditorialComun(db, propuesta.editorial);   // por nombre o grafía
-        if (id) { set.editorial = id; aplicados.push('editorial'); }
+        if (id) { anotarAntes('editorial'); set.editorial = id; aplicados.push('editorial'); }
     }
     // CLASIFICACIÓN: guarda Dewey/LCC (para que re-clasificar-cdu deduzca la CDU) si faltaba la CDU.
     if (elegidos.includes('clasificacion') && propuesta.clasificacion && !doc.cdu) {
-        if (propuesta.clasificacion.dewey && !doc.dewey) set.dewey = String(propuesta.clasificacion.dewey).trim();
-        if (propuesta.clasificacion.lcc && !doc.lcc) set.lcc = String(propuesta.clasificacion.lcc).trim();
+        if (propuesta.clasificacion.dewey && !doc.dewey) { anotarAntes('dewey'); set.dewey = String(propuesta.clasificacion.dewey).trim(); }
+        if (propuesta.clasificacion.lcc && !doc.lcc) { anotarAntes('lcc'); set.lcc = String(propuesta.clasificacion.lcc).trim(); }
         if (set.dewey || set.lcc) aplicados.push('clasificacion');
     }
     // OBRA multivolumen: enlaza el tomo con su obra (dedup por isbn_obra en resolverObra) y lo registra en su
@@ -277,6 +314,7 @@ export async function aplicarAFondo(db, doc, propuesta = {}, campos = null, { re
         const colId = (doc.coleccion || set.coleccion || null);
         const { _id } = await resolverObra(db, { titulo: propuesta.obra.titulo, isbn_obra: propuesta.obra.isbn_obra, editorialId: edId, coleccionId: colId, cdu: doc.cdu });
         if (_id) {
+            for (const k of ['obra', 'obra_titulo', 'isbn_obra', 'volumen_numero']) anotarAntes(k);
             set.obra = _id;
             set.obra_titulo = propuesta.obra.titulo;
             if (propuesta.obra.isbn_obra) set.isbn_obra = propuesta.obra.isbn_obra;
@@ -290,6 +328,7 @@ export async function aplicarAFondo(db, doc, propuesta = {}, campos = null, { re
         const edId = (doc.editorial && typeof doc.editorial !== 'string') ? doc.editorial : (set.editorial || null);
         const { _id } = await resolverColeccion(db, propuesta.coleccion.nombre, edId);
         if (_id) {
+            for (const k of ['coleccion', 'coleccion_nombre', 'coleccion_numero']) anotarAntes(k);
             set.coleccion = _id;
             set.coleccion_nombre = propuesta.coleccion.nombre;
             if (propuesta.coleccion.numero) set.coleccion_numero = String(propuesta.coleccion.numero);
@@ -305,7 +344,9 @@ export async function aplicarAFondo(db, doc, propuesta = {}, campos = null, { re
     }
     set.fecha_actualizacion = new Date();
     set.alertas_agente = [...(doc.alertas_agente || []), `Enriquecido a fondo (visión): ${aplicados.join(', ')}.`];
-    await db.collection('biblioteca').updateOne({ _id: doc._id }, { $set: set });
+    // Con lo que ponía antes (W-15): `deshacer` guarda cada campo escrito tal como estaba (null = no había nada).
+    await db.collection('biblioteca').updateOne({ _id: doc._id },
+        { $set: set, $push: { deshacer: { fecha: new Date(), origen: 'a-fondo', antes } } });
     // Registrar el tomo en el inventario de su obra (qué tomos hay/faltan) tras enlazarlo.
     if (regObra) { try { await registrarVolumenEnObra(db, regObra.obraId, regObra.vol, doc._id, null); } catch { /* best-effort */ } }
     return { ok: true, aplicados };

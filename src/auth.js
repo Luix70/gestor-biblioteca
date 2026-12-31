@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { autenticarEnBD, verificarPasswordAdminBD, registrarNombresArranque, sesionDeCuentaVigente, refrescarCuentas, cuentasCargadas } from './utils/usuarios-db.js';
+import { enlaceRetirado, antiguosValen } from './utils/enlaces-compartidos.js';
 
 /**
  * Autenticación del panel. Dos roles: 'admin' (puede TODO) y 'guest' (invitado, SOLO LECTURA — GET; cualquier
@@ -308,6 +309,10 @@ export function firmarCompartir(id, opciones = {}) {
     // Caducidad OPCIONAL: `exp` = timestamp (ms) a partir del cual el enlace deja de valer. Sin `exp` = permanente
     // (comportamiento anterior). Va FIRMADO en el token → el destinatario no puede alargarlo manipulando la URL.
     if (Number.isFinite(opciones.exp) && opciones.exp > 0) datos.exp = opciones.exp;
+    // `e`: su identificador en el registro de enlaces (encargo 22, W-1): con él se lista y se retira.
+    if (opciones.enlace) datos.e = String(opciones.enlace);
+    // `na`: «sin lo marcado para adultos» (W-3): la vista y las descargas dejan fuera lo que un invitado no vería.
+    if (opciones.sinAdultos) datos.na = 1;
     // Un enlace de compartir NUNCA lleva cuenta ni rol de administrador: eso es solo del testigo de descarga de la
     // ficha (firmarDescarga), que va con otra clave (encargo 19, T-1).
     return firmarCon(SECRET, datos);
@@ -318,6 +323,12 @@ function datosDeCompartir(data, { esDescarga }) {
     if (!data || data.c !== 1 || !data.d) return null;   // no es un token de compartir
     if (Number.isFinite(data.exp) && Date.now() > data.exp) return null;   // enlace CADUCADO
     if (esDescarga && !Number.isFinite(data.exp)) return null;   // una descarga firmada siempre caduca
+    if (!esDescarga) {
+        // Registro de enlaces (encargo 22, W-1): uno retirado deja de valer al momento (vista, ficheros y descargas,
+        // que pasan todos por aquí). Uno de antes, sin identificador, vale si el propietario no ha dicho lo contrario.
+        if (data.e !== undefined) { if (enlaceRetirado(data.e)) return null; }
+        else if (!antiguosValen()) return null;
+    }
     if (esDescarga) {
         // Muere con la sesión que la pidió (encargo 26, menor: antes sobrevivía 30 min al cierre de sesión) y con su
         // cuenta, como el testigo de un libro HTML.
@@ -336,6 +347,8 @@ function datosDeCompartir(data, { esDescarga }) {
         usuario: esDescarga && data.u ? data.u : null,
         rol: esDescarga && data.u ? (data.r || null) : null,
         es_descarga: esDescarga,
+        enlace_id: !esDescarga && data.e ? String(data.e) : null,
+        sin_adultos: data.na === 1,
     };
 }
 

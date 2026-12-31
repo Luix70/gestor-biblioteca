@@ -173,8 +173,16 @@ export async function fusionarSelecciones(db, ids, { nombre = null } = {}) {
     const lista = (Array.isArray(ids) ? ids : []).map(oid).filter(Boolean);
     if (lista.length < 2) return { ok: false, motivo: 'elige al menos dos selecciones' };
     const sels = await db.collection('selecciones').find({ _id: { $in: lista } }).toArray();
-    if (sels.length < 2) return { ok: false, motivo: 'no se encontraron las selecciones' };
-    const destino = sels.find((s) => String(s._id) === String(lista[0])) || sels[0];
+    // Todas las pedidas, o ninguna (encargo 22, W-8): antes, si faltaba la primera, se quedaba con otra cualquiera.
+    const pedidas = [...new Set(lista.map(String))];
+    const faltan = pedidas.filter((id) => !sels.some((s) => String(s._id) === id));
+    if (faltan.length) return { ok: false, motivo: `no se encontró ${faltan.length === 1 ? 'una de las selecciones' : faltan.length + ' de las selecciones'}`, faltan };
+    if (sels.length < 2) return { ok: false, motivo: 'elige al menos dos selecciones' };
+    // Todas de la MISMA cuenta (W-8): fusionar borra las demás, y no se borra lo de otra persona. Sin dueño = del admin.
+    const admin = cuentaAdministrador();
+    const duenos = [...new Set(sels.map((s) => s.creada_por || admin))];
+    if (duenos.length > 1) return { ok: false, codigo: 409, motivo: 'las selecciones son de cuentas distintas: no se fusionan', cuentas: duenos };
+    const destino = sels.find((s) => String(s._id) === String(lista[0]));
     const otras = sels.filter((s) => s !== destino);
     const vistos = new Set();
     const docs = [];

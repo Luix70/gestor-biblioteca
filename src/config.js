@@ -209,6 +209,7 @@ export const AJUSTES = {
 
     // --- Descargas desde la ficha ---
     DESCARGA_FIRMADA_MIN: 30,                  // minutos que vale su enlace firmado (`descarga_url`, `&s=`; auth·firmarDescarga)
+    COMPARTIR_ANTIGUOS_VALEN: 1,               // ¿siguen valiendo los enlaces de compartir de antes del registro (31-dic, sin identificador, no se pueden retirar uno a uno)? 1 = sí (decisión del propietario; 0 los anula todos)
 
     // --- /recursos con sesión (encargo 17 de BiblioLud; utils/sesion-recursos.js) ---
     RECURSOS_CON_SESION: 1,                    // 1 = /recursos y /api/descargar exigen sesión (cookie `recursos_sesion`/testigo) o el `s` de un enlace; 0 = TODO público (también sidecars, «solo admin», NSFW y notas): solo para salir del paso
@@ -219,6 +220,7 @@ export const AJUSTES = {
     // --- Acciones por lotes de la ficha ---
     CAMBIAR_TIPO_MAX: 5000,                    // tope de fichas por llamada a «🔀 Cambiar tipo» (413 por encima)
     LOTE_ACCION_MAX: 5000,                     // tope de `ids` en cualquier POST /documentos|autores|editoriales/… (413 por encima)
+    PORTADA_LOTE_MAX: 300,                     // tope de fichas en «portada común» (POST /documentos/portada-lote espera a acabar; 413 por encima)
     OBRA_MAX_TOMOS: 1000,                      // nº de tomo / total de una obra admitido (más = error de dato; Q-11: mil millones agotaban la memoria)
     PORTADA_RANGO_MAX_PAGINAS: 30,             // «Portada sospechosa» por rango: como mucho tantas páginas rasterizadas
 };
