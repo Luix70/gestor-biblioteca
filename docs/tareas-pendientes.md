@@ -156,6 +156,16 @@ instructions.txt «ENCARGOS I/J/K» y «AUTORES CON EL ROL PEGADO».
   con el alternativo sucio) → `--ejecutar`
 - [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt «ENCARGOS I/J/K»)
 
+### 0.48701 Encargo 19 de BiblioLud: revisión de la cookie (31-dic) — DESPLEGAR YA
+El testigo de una descarga firmada valía como sesión de la API (de administrador si la ficha la abrió uno): ya
+desplegado con el 17, así que es urgente. Corregido T-1..T-7 y los menores (revocaciones en disco, trust proxy a la
+red local, caché invalidada al escribir, portadas derivadas NSFW). `/api/descargar` exige ahora sesión o un enlace.
+- [ ] Desplegar
+- [ ] Probar en el NAS: «🌐 Leer libro» de un libro HTML, una vista compartida por QR (portadas y descarga) y que
+  tras «Salir» las imágenes den 401
+- [ ] Si algo de la red no llega con su IP real (registro de actividad), poner TRUST_PROXY en .env con la IP del
+  proxy (o «true» como antes)
+
 ### 0.48700 Encargo 18 de BiblioLud: decisiones del propietario (30-dic) — desplegar
 Fichas de lectura de un documento eliminado se conservan y lo dicen (S-1); diagnósticos solo de administrador (S-2);
 solo las guías con estructura parten la carpeta madre (S-3). Detalle: instructions.txt «RESPUESTA AL ENCARGO 18».

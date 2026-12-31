@@ -22,6 +22,8 @@
  * unos minutos por carpeta. Una ruta que no es de ningún documento conocido (portadas de colección, logos…) pasa.
  */
 import { ObjectId } from 'mongodb';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { testigoRecursos, validarTestigoRecursos, validarPrefijoRecursos, validarCompartir, validar } from '../auth.js';
 
 export const COOKIE_RECURSOS = 'recursos_sesion';
@@ -30,6 +32,10 @@ const SIDECARS = /^registro\.(json|marc\.xml)$/i;
 const RE_IMAGEN = /\.(jpe?g|png|webp|gif)$/i;
 const CACHE_MS = 2 * 60 * 1000;
 const CACHE_MAX = 5000;
+const EN_WINDOWS = process.platform === 'win32';
+// Nombres de fichero: en Windows (el PC, no el NAS) el disco no distingue mayúsculas, así que la comparación tampoco.
+const mismoNombre = (a, b) => (EN_WINDOWS ? String(a).toLowerCase() === String(b).toLowerCase() : a === b);
+const RE_ID = /^[0-9a-f]{24}$/i;
 
 /** ¿Exige sesión /recursos? (por defecto sí; `RECURSOS_CON_SESION=0` lo apaga). */
 export function recursosConSesion() {
@@ -71,11 +77,52 @@ export function quitarCookieRecursos(req, res) {
   res.cookie(COOKIE_RECURSOS, '', { ...atributos(req), maxAge: 0 });
 }
 
+// ── La ruta pedida, ya normalizada (encargo 19, T-2 y T-4) ───────────────────────────────────────────────────
+
+/**
+ * Segmentos de una ruta bajo /recursos tal como se va a SERVIR, o null si no es válida. Antes solo se rechazaba «..» y
+ * los segmentos vacíos se tiraban: «/<carpeta>/./priv/x.pdf» o «registro.json/.» se decidían como otra ruta y `send`
+ * los servía normalizados. Ahora (ya decodificado) un segmento «.», «..» o vacío, una «\» o un \0 → no válida; en
+ * Windows también «:» (flujos `::$DATA`) y el punto o espacio final (Windows los quita). Con barra final la petición es
+ * de una carpeta y el estático serviría su index.html: se decide sobre esa ruta (T-4).
+ */
+export function segmentosDeRuta(rutaCodificada) {
+  let rel;
+  try { rel = decodeURIComponent(String(rutaCodificada || '')); } catch { return null; }
+  if (rel.includes('\0') || rel.includes('\\')) return null;
+  const partes = rel.split('/');
+  if (partes[0] === '') partes.shift();   // la «/» del principio
+  let carpeta = false;
+  if (partes.length && partes[partes.length - 1] === '') { partes.pop(); carpeta = true; }
+  for (const p of partes) {
+    if (p === '' || p === '.' || p === '..') return null;
+    if (EN_WINDOWS && (p.includes(':') || /[. ]$/.test(p))) return null;
+  }
+  if (carpeta && partes.length) partes.push('index.html');
+  return partes;
+}
+
+/**
+ * ¿Es `segs` el fichero real que se va a servir, dentro del árbol? `express.static` sigue los enlaces simbólicos, y en
+ * Windows otra grafía (mayúsculas, punto final) llega al mismo fichero: se compara la ruta REAL con la pedida. Lo que
+ * no existe se deja pasar (el estático dará 404).
+ */
+let _raizReal = null;
+async function esRutaReal(raiz, segs) {
+  if (!raiz || !segs.length) return true;
+  if (!_raizReal) _raizReal = await fs.realpath(raiz).catch(() => path.resolve(raiz));
+  const pedida = path.join(_raizReal, ...segs);
+  const real = await fs.realpath(pedida).catch(() => null);
+  if (real === null) return true;
+  return real === pedida;
+}
+
 // ── Caché pequeña con caducidad ──────────────────────────────────────────────────────────────────────────────
 
 function cache() {
   const m = new Map();
   return {
+    clear() { m.clear(); },
     get(k) {
       const e = m.get(k);
       if (!e) return undefined;
@@ -95,11 +142,24 @@ function cache() {
  * Middleware para `app.use('/recursos', puerta, express.static(...))`. `conectarDB` y `puedeNsfw(usuario)` se
  * inyectan (api-panel ya los tiene; así este módulo no importa el router).
  */
-export function crearPuertaRecursos({ conectarDB, puedeNsfw }) {
-  const docsPorCarpeta = cache();   // ruta web de carpeta → docs con esa ruta_base (o los de su antepasado)
-  const duenoFicha = cache();       // id de ficha de lectura → creada_por (o null)
-  const marcasNsfw = cache();       // 'obras' / 'colecciones' → Set de ids marcados nsfw
-  const permisoNsfw = cache();      // usuario → bool
+// Cachés de la puerta, del MÓDULO (las dos puertas las comparten) para poder vaciarlas al marcar algo.
+const docsPorCarpeta = cache();   // ruta web de carpeta → docs con esa ruta_base (o los de su antepasado)
+const duenoFicha = cache();       // id de ficha de lectura → creada_por (o null)
+const marcasNsfw = cache();       // 'obras' / 'colecciones' → Set de ids marcados nsfw
+const permisoNsfw = cache();      // usuario → bool
+const docPorId = cache();         // id → doc (portadas derivadas de colección «.portadas/<id>.jpg»)
+
+/**
+ * Olvida lo que la puerta tenía guardado (encargo 19, menor): marcar NSFW o «solo admin», cambiar el permiso NSFW de
+ * una cuenta o mover una carpeta se aplica en la siguiente petición, no a los 2 minutos.
+ */
+export function olvidarPermisosRecursos() {
+  for (const c of [docsPorCarpeta, duenoFicha, marcasNsfw, permisoNsfw, docPorId]) c.clear();
+}
+
+const PROY_PUERTA = { ruta_base: 1, nsfw: 1, obra: 1, coleccion: 1, nombre_archivo: 1, 'versiones.nombre_archivo': 1, adjuntos: 1 };
+
+export function crearPuertaRecursos({ conectarDB, puedeNsfw, raiz = null }) {
 
   // Los documentos dueños de la carpeta de `segs` (la ruta_base más larga que la contiene).
   async function docsDeRuta(db, segs) {
@@ -110,7 +170,7 @@ export function crearPuertaRecursos({ conectarDB, puedeNsfw }) {
     for (let i = segs.length - 1; i >= 1; i--) candidatos.push('/recursos/' + segs.slice(0, i).join('/'));
     const docs = await db.collection('biblioteca').find(
       { ruta_base: { $in: candidatos.flatMap((c) => [c, c + '/']) } },
-      { projection: { ruta_base: 1, nsfw: 1, obra: 1, coleccion: 1, nombre_archivo: 1, 'versiones.nombre_archivo': 1, adjuntos: 1 } },
+      { projection: PROY_PUERTA },
     ).limit(50).toArray();
     let mejor = [];
     let largo = -1;
@@ -151,9 +211,24 @@ export function crearPuertaRecursos({ conectarDB, puedeNsfw }) {
     const prof = base.replace(/^\/recursos\/?/, '').split('/').filter(Boolean).length;
     return segs[prof] ?? null;
   };
-  const esSoloAdmin = (d, nombre) => (d.adjuntos || []).some((a) => a?.soloAdmin && a.nombre === nombre);
-  const esAdjunto = (d, nombre) => (d.adjuntos || []).some((a) => a?.nombre === nombre);
-  const esSuFichero = (d, nombre) => nombre === d.nombre_archivo || (d.versiones || []).some((v) => v?.nombre_archivo === nombre);
+  const esSoloAdmin = (d, nombre) => (d.adjuntos || []).some((a) => a?.soloAdmin && mismoNombre(a.nombre, nombre));
+  const esAdjunto = (d, nombre) => (d.adjuntos || []).some((a) => a?.nombre && mismoNombre(a.nombre, nombre));
+  const esSuFichero = (d, nombre) => (!!d.nombre_archivo && mismoNombre(nombre, d.nombre_archivo))
+    || (d.versiones || []).some((v) => v?.nombre_archivo && mismoNombre(v.nombre_archivo, nombre));
+  const esDeFichas = (segs) => mismoNombre(segs[0], '.fichas-lectura');
+
+  // Portada derivada de un miembro de colección («<colección>/.portadas/<id>.jpg»): el documento cuyo es (o null).
+  async function docDePortadaDerivada(db, segs) {
+    if (segs.length < 2 || !mismoNombre(segs[segs.length - 2], '.portadas')) return null;
+    const id = segs[segs.length - 1].replace(/\.[^.]+$/, '');
+    if (!RE_ID.test(id)) return null;
+    let d = docPorId.get(id);
+    if (d === undefined) {
+      d = await db.collection('biblioteca').findOne({ _id: new ObjectId(id) }, { projection: PROY_PUERTA });
+      docPorId.set(id, d);
+    }
+    return d;
+  }
 
   // ¿Cubre el enlace compartido `enlace` a este documento? (como api-panel·puedeDescargarOculto)
   async function cubre(db, enlace, d) {
@@ -169,27 +244,37 @@ export function crearPuertaRecursos({ conectarDB, puedeNsfw }) {
   // 1) Enlace compartido: deja ver lo que la vista pública enseña de SUS documentos, y nada más.
   async function permitePorEnlace(db, enlace, segs) {
     if (SIDECARS.test(segs[segs.length - 1])) return false;
-    if (segs[0] === '.fichas-lectura') return false;
+    if (esDeFichas(segs)) return false;
     const { docs, base } = await docsDeRuta(db, segs);
-    // Ruta que no es de ningún documento (la portada derivada de una colección en «<colección>/.portadas/»…):
-    // solo una IMAGEN, que es lo que la vista compartida pinta de ahí.
-    if (!base) return RE_IMAGEN.test(segs[segs.length - 1]);
-    const nivel = primerNivel(segs, base);
-    for (const d of docs) {
-      if (!(await cubre(db, enlace, d))) continue;
-      if (nivel && esSoloAdmin(d, nivel)) return false;
-      if (nivel && esAdjunto(d, nivel) && !enlace.adjuntos) return false;
-      // Un documento suelto compartido sin descarga enseña su ficha y su portada, no su fichero.
-      if (nivel && esSuFichero(d, nivel) && enlace.tipo === 'doc' && !enlace.descarga) return false;
-      return true;
+    // Ruta que no es de ningún documento: solo la portada derivada de un miembro de colección
+    // («<colección>/.portadas/<id>.jpg»), que es lo que la vista compartida pinta de ahí, y solo si el enlace cubre a
+    // ese miembro (antes valía cualquier imagen del árbol).
+    if (!base) {
+      if (!RE_IMAGEN.test(segs[segs.length - 1])) return false;
+      const d = await docDePortadaDerivada(db, segs);
+      return !!d && await cubre(db, enlace, d);
     }
-    return false;
+    const nivel = primerNivel(segs, base);
+    const cubiertos = [];
+    const otros = [];
+    for (const d of docs) (await cubre(db, enlace, d) ? cubiertos : otros).push(d);
+    if (!cubiertos.length) return false;
+    if (nivel) {
+      // Carpeta compartida por varias fichas (T-7): el fichero o el adjunto de una ficha que el enlace NO cubre no se da.
+      const deCubierto = cubiertos.some((d) => esSuFichero(d, nivel) || esAdjunto(d, nivel));
+      if (!deCubierto && otros.some((d) => esSuFichero(d, nivel) || esAdjunto(d, nivel))) return false;
+      if (cubiertos.some((d) => esSoloAdmin(d, nivel))) return false;
+      if (!enlace.adjuntos && cubiertos.some((d) => esAdjunto(d, nivel))) return false;
+      // Un documento suelto compartido sin descarga enseña su ficha y su portada, no su fichero.
+      if (enlace.tipo === 'doc' && !enlace.descarga && cubiertos.some((d) => esSuFichero(d, nivel))) return false;
+    }
+    return true;
   }
 
   // 3) Invitado: motivo para negarle esta ruta (o null).
   async function motivoInvitado(db, sess, segs) {
     if (SIDECARS.test(segs[segs.length - 1])) return 'solo administradores';
-    if (segs[0] === '.fichas-lectura') {
+    if (esDeFichas(segs)) {
       const id = segs[1];
       if (!id || !ObjectId.isValid(id)) return 'solo administradores';
       let dueno = duenoFicha.get(id);
@@ -201,7 +286,12 @@ export function crearPuertaRecursos({ conectarDB, puedeNsfw }) {
       return dueno && dueno === sess.usuario ? null : 'nota de lectura de otra cuenta';
     }
     const { docs, base } = await docsDeRuta(db, segs);
-    if (!base) return null;
+    if (!base) {
+      // La portada derivada de un miembro de colección oculto por NSFW (o de una colección marcada) tampoco.
+      const d = await docDePortadaDerivada(db, segs);
+      if (d && !(await invitadoVeNsfw(sess.usuario)) && await ocultoPorNsfw(db, d)) return 'solo administradores';
+      return null;
+    }
     const nivel = primerNivel(segs, base);
     if (nivel && docs.some((d) => esSoloAdmin(d, nivel))) return 'material solo para administradores';
     if (!(await invitadoVeNsfw(sess.usuario))) {
@@ -218,11 +308,11 @@ export function crearPuertaRecursos({ conectarDB, puedeNsfw }) {
     if (!recursosConSesion()) return next();
     // Con sesión, nada de cachés compartidas (R: un intermediario no debe guardar lo de una cuenta para otra).
     res.setHeader('Cache-Control', 'private, max-age=0');
-    let rel;
-    try { rel = decodeURIComponent(req.path || ''); } catch { return res.status(400).json({ ok: false, motivo: 'ruta no válida' }); }
-    const segs = rel.split('/').filter(Boolean);
-    if (segs.some((s) => s === '..' || s.includes('\\'))) return res.status(400).json({ ok: false, motivo: 'ruta no válida' });
+    const segs = segmentosDeRuta(req.path || '');
+    if (!segs) return res.status(400).json({ ok: false, motivo: 'ruta no válida' });
     try {
+      // Lo que se decide es lo que se sirve: un enlace simbólico (o, en Windows, otra grafía) no lleva a otro sitio.
+      if (!(await esRutaReal(raiz, segs))) return res.status(404).json({ ok: false, motivo: 'no encontrado' });
       const enlaceTxt = typeof req.query?.s === 'string' ? req.query.s : '';
       const enlace = enlaceTxt ? validarCompartir(enlaceTxt) : null;
       if (enlace && segs.length && await permitePorEnlace(await conectarDB(), enlace, segs)) return next();
@@ -247,37 +337,49 @@ export function crearPuertaRecursos({ conectarDB, puedeNsfw }) {
  * prefijo (auth·firmarPrefijoRecursos), que la ruta esté bajo SU prefijo y, si es de invitado, que no pida un
  * sidecar ni material «solo admin» del primer nivel; luego reescribe la URL y la sirve el mismo estático.
  */
-export function crearPuertaRecursosFirmado({ estatico, conectarDB }) {
+export function crearPuertaRecursosFirmado({ estatico, conectarDB, puedeNsfw = async () => false, raiz = null }) {
   return async function puertaFirmada(req, res, next) {
+    // Que el testigo de la ruta no salga en la cabecera Referer de lo que el libro pida fuera (T-6).
+    res.setHeader('Referrer-Policy', 'no-referrer');
     const m = /^\/([^/]+)(\/.*)?$/.exec(req.url || '');
     if (!m) return res.status(404).json({ ok: false, motivo: 'no encontrado' });
     const firma = validarPrefijoRecursos(m[1]);
     if (!firma) return res.status(401).json({ ok: false, motivo: 'enlace caducado o no válido' });
     const resto = m[2] || '/';
-    let rel;
-    try { rel = decodeURIComponent(resto.split('?')[0]); } catch { return res.status(400).json({ ok: false, motivo: 'ruta no válida' }); }
-    const segs = rel.split('/').filter(Boolean);
-    if (segs.some((s) => s === '..' || s.includes('\\'))) return res.status(400).json({ ok: false, motivo: 'ruta no válida' });
+    const segs = segmentosDeRuta(resto.split('?')[0]);
+    if (!segs) return res.status(400).json({ ok: false, motivo: 'ruta no válida' });
     const prefijo = firma.prefijo.replace(/^\/recursos\/?/, '').split('/').filter(Boolean);
-    if (segs.length <= prefijo.length || prefijo.some((p, i) => segs[i] !== p))
+    if (segs.length <= prefijo.length || prefijo.some((p, i) => !mismoNombre(segs[i], p)))
       return res.status(403).json({ ok: false, motivo: 'fuera del documento de este enlace' });
-    if (firma.rol !== 'admin') {
-      if (SIDECARS.test(segs[segs.length - 1])) return res.status(403).json({ ok: false, motivo: 'solo administradores' });
-      try {
+    try {
+      if (!(await esRutaReal(raiz, segs))) return res.status(404).json({ ok: false, motivo: 'no encontrado' });
+      if (firma.rol !== 'admin') {
+        if (SIDECARS.test(segs[segs.length - 1])) return res.status(403).json({ ok: false, motivo: 'solo administradores' });
         const db = await conectarDB();
         const d = await db.collection('biblioteca').findOne(
-          { ruta_base: { $in: [firma.prefijo, firma.prefijo + '/'] } }, { projection: { adjuntos: 1 } });
+          { ruta_base: { $in: [firma.prefijo, firma.prefijo + '/'] } }, { projection: PROY_PUERTA });
         const nivel = segs[prefijo.length];
-        if (d && (d.adjuntos || []).some((a) => a?.soloAdmin && a.nombre === nivel))
+        if (d && (d.adjuntos || []).some((a) => a?.soloAdmin && mismoNombre(a.nombre, nivel)))
           return res.status(403).json({ ok: false, motivo: 'material solo para administradores' });
-      } catch (e) {
-        return res.status(503).json({ ok: false, motivo: 'no se pudo comprobar el permiso: ' + e.message });
+        // Marcada NSFW DESPUÉS de abrir el libro (T-5): el invitado sin permiso ya no sigue leyéndolo.
+        if (d && await ocultoPorNsfwSuelto(db, d) && !(await puedeNsfw(firma.usuario).catch(() => false)))
+          return res.status(404).json({ ok: false, motivo: 'no encontrado' });
       }
+    } catch (e) {
+      return res.status(503).json({ ok: false, motivo: 'no se pudo comprobar el permiso: ' + e.message });
     }
     res.setHeader('Cache-Control', 'private, max-age=0');
     req.url = resto;
     return estatico(req, res, next);
   };
+}
+
+// La marca NSFW de un documento, la de su obra o la de su colección (sin caché: una consulta por petición de invitado).
+async function ocultoPorNsfwSuelto(db, d) {
+  if (d.nsfw) return true;
+  if (d.obra && (await db.collection('obras').findOne({ _id: d.obra }, { projection: { nsfw: 1 } }))?.nsfw) return true;
+  if (d.coleccion && (await db.collection('colecciones').findOne({ _id: d.coleccion }, { projection: { nsfw: 1 } }))?.nsfw) return true;
+  return false;
 }
 
 /** Dirección firmada de un fichero bajo la carpeta de un documento: «/recursos-firmado/<t>/<ruta codificada>». */

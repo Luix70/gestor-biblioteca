@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { autenticarEnBD, verificarPasswordAdminBD } from './utils/usuarios-db.js';
 
 /**
@@ -11,8 +14,8 @@ import { autenticarEnBD, verificarPasswordAdminBD } from './utils/usuarios-db.js
  * El login devuelve un token FIRMADO (HMAC) y SIN ESTADO: lleva {usuario, rol, expiración} y se valida
  * recomputando la firma → SOBREVIVE a los reinicios del contenedor (ya no hay que re-loguear tras cada
  * deploy) y dura TTL_MS (por defecto 2 días). El panel lo guarda en localStorage y lo manda en
- * `Authorization: Bearer <token>`. logout es best-effort (revoca en memoria; tras un reinicio el token
- * sigue válido hasta expirar, pero el cliente lo descarta igualmente).
+ * `Authorization: Bearer <token>`. logout anota la huella del testigo en logs/sesiones-revocadas.json (sobrevive a
+ * los reinicios) hasta que caduca.
  */
 const ADMIN_USER = process.env.PANEL_ADMIN_USER || 'Luis';
 const ADMIN_PASS = process.env.ADMIN_PWD || process.env.PANEL_ADMIN_PASSWORD || '';
@@ -25,10 +28,37 @@ const TTL_MS = Number(process.env.PANEL_SESION_MS || 2 * 24 * 3600 * 1000); // 2
 // contraseñas) → los tokens siguen válidos tras un deploy. Cambiar una contraseña invalida los tokens.
 const SECRET = process.env.PANEL_TOKEN_SECRET
     || crypto.createHash('sha256').update('gestor-panel|' + ADMIN_USER + '|' + ADMIN_PASS + '|' + GUEST_PASS).digest('hex');
-const revocados = new Set(); // logout best-effort (se pierde al reiniciar)
+
+/*
+ * SESIONES CERRADAS (encargo 19 de BiblioLud, menor): el logout anota la HUELLA del testigo (no el testigo) con su
+ * caducidad, y se GUARDA en disco (logs/sesiones-revocadas.json, por máquina, como estado-vigilante.json): antes vivía
+ * en memoria y, tras un reinicio, una sesión cerrada y su cookie de /recursos volvían a valer hasta caducar. La misma
+ * huella anula la cookie de /recursos y los testigos de libros HTML que salieron de esa sesión.
+ */
+const RUTA_REVOCADOS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'logs', 'sesiones-revocadas.json');
+const huellaSesion = (token) => crypto.createHash('sha256').update(String(token)).digest('base64url').slice(0, 16);
+const revocadas = new Map();   // huella → caducidad (ms)
+try {
+    const guardadas = JSON.parse(fs.readFileSync(RUTA_REVOCADOS, 'utf8'));
+    for (const [h, exp] of Object.entries(guardadas || {})) if (Number(exp) > Date.now()) revocadas.set(h, Number(exp));
+} catch { /* sin fichero (primera vez) o ilegible: se empieza vacío */ }
+
+function guardarRevocadas() {
+    const ahora = Date.now();
+    for (const [h, exp] of revocadas) if (exp <= ahora) revocadas.delete(h);   // las caducadas ya no hace falta recordarlas
+    try {
+        fs.mkdirSync(path.dirname(RUTA_REVOCADOS), { recursive: true });
+        fs.writeFileSync(RUTA_REVOCADOS, JSON.stringify(Object.fromEntries(revocadas)));
+    } catch (e) { console.warn('⚠️ No se pudo guardar la lista de sesiones cerradas:', e.message); }
+}
+const huellaRevocada = (h) => !!h && revocadas.has(h);
+
+// Los ÚNICOS roles de una sesión. Un testigo sin uno de ellos no es una sesión (T-1).
+const ROLES = new Set(['admin', 'guest']);
 
 function firmarSesion(user, role) {
-    const payload = Buffer.from(JSON.stringify({ u: user, r: role, exp: Date.now() + TTL_MS })).toString('base64url');
+    // `s: 1` marca el testigo como de SESIÓN (los anteriores no lo llevan y siguen valiendo hasta caducar).
+    const payload = Buffer.from(JSON.stringify({ s: 1, u: user, r: role, exp: Date.now() + TTL_MS })).toString('base64url');
     const sig = crypto.createHmac('sha256', SECRET).update(payload).digest('base64url');
     return payload + '.' + sig;
 }
@@ -92,8 +122,14 @@ export async function loginBasic(authHeader) {
 }
 
 // Datos de un testigo de SESIÓN válido, con su caducidad (la usa la cookie de /recursos para durar lo mismo).
+//
+// SOLO UN TESTIGO DE SESIÓN VALE COMO SESIÓN (encargo 19 de BiblioLud, T-1): los enlaces de compartir se firman con
+// la misma clave (no se puede cambiar sin invalidar los QR ya repartidos) y, desde N-3, el testigo de una descarga
+// firmada llevaba `u` y `r` — pasaba por sesión, de administrador si la ficha la abrió uno. Ahora se rechaza todo lo
+// que lleve marcas de otro tipo (compartir `c`/`d`/`dl`/`adm`, cookie `rs`, prefijo `rp`) y se exige un rol válido.
+// (Las descargas firmadas usan además su propia clave: ver firmarDescarga.)
 function datosSesion(token) {
-    if (!token || typeof token !== 'string' || revocados.has(token)) return null;
+    if (!token || typeof token !== 'string' || huellaRevocada(huellaSesion(token))) return null;
     const i = token.lastIndexOf('.');
     if (i < 0) return null;
     const payload = token.slice(0, i), sig = token.slice(i + 1);
@@ -102,6 +138,9 @@ function datosSesion(token) {
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;   // firma inválida
     let data; try { data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')); } catch { return null; }
     if (!data || !data.u || !data.exp || Date.now() > data.exp) return null;   // expirado / corrupto
+    if (['c', 'd', 'dl', 'adj', 'adm', 't', 'rs', 'rp', 'p'].some((k) => data[k] !== undefined)) return null;   // otro tipo de testigo
+    if (data.s !== undefined && data.s !== 1) return null;
+    if (!ROLES.has(data.r)) return null;
     return { usuario: data.u, rol: data.r, exp: data.exp };
 }
 
@@ -111,9 +150,11 @@ export function validar(token) {
 }
 
 export function logout(token) {
-    if (!token) return;
-    revocados.add(token);
-    revocadosRecursos.add(huellaSesion(token));   // y la cookie de /recursos que salió de ella
+    const d = datosSesion(token);
+    if (!d) return;   // ya no vale (o nunca valió): nada que recordar
+    // Una sola huella anula la sesión, su cookie de /recursos y los testigos de libros HTML que salieron de ella.
+    revocadas.set(huellaSesion(token), d.exp);
+    guardarRevocadas();
 }
 
 /*
@@ -122,11 +163,12 @@ export function logout(token) {
  * La cookie NO lleva el testigo de sesión: lleva uno DERIVADO, firmado con OTRA clave (SECRET + «|recursos»), con la
  * cuenta, el rol, la misma caducidad y la huella de la sesión de la que sale. Así:
  *   · no vale para la API (validar() la rechaza: otra firma) — una página ajena no puede escribir con ella;
- *   · el logout la anula aunque el navegador la conserve (revocadosRecursos, por la huella; en memoria, como el resto).
+ *   · el logout la anula aunque el navegador la conserve (por la huella de la sesión; guardada en disco, ver arriba).
  */
 const SECRET_RECURSOS = crypto.createHash('sha256').update(SECRET + '|recursos').digest('hex');
-const revocadosRecursos = new Set();
-const huellaSesion = (token) => crypto.createHash('sha256').update(String(token)).digest('base64url').slice(0, 16);
+// Clave PROPIA de los testigos de descarga de la ficha (T-1): duran 30 minutos, así que cambiarla no rompe nada, y un
+// testigo de descarga ya no puede pasar por sesión ni por enlace de compartir (otra firma).
+const SECRET_DESCARGA = crypto.createHash('sha256').update(SECRET + '|descarga').digest('hex');
 
 function firmarCon(clave, datos) {
     const payload = Buffer.from(JSON.stringify(datos)).toString('base64url');
@@ -153,7 +195,7 @@ export function testigoRecursos(tokenSesion) {
 export function validarTestigoRecursos(valor) {
     const d = leerFirmado(SECRET_RECURSOS, valor);
     if (!d || d.rs !== 1 || !d.u || !Number.isFinite(d.exp) || Date.now() > d.exp) return null;
-    if (d.h && revocadosRecursos.has(d.h)) return null;
+    if (huellaRevocada(d.h)) return null;
     return { usuario: d.u, rol: d.r === 'admin' ? 'admin' : 'guest' };
 }
 
@@ -161,17 +203,21 @@ export function validarTestigoRecursos(valor) {
  * Testigo de PREFIJO para /recursos-firmado/<testigo>/… (libros HTML): el libro se abre con origen opaco (CSP
  * sandbox) y sus imágenes, estilos y marcos se piden «desde otro sitio», donde una cookie SameSite=Lax no viaja. El
  * testigo va en la propia ruta, así que las direcciones RELATIVAS del libro lo heredan solas. Vale solo bajo
- * `prefijo` (la carpeta del documento, «/recursos/…») y caduca a las `horas` dadas.
+ * `prefijo` (la carpeta del documento, «/recursos/…») y caduca a las `horas` dadas. Lleva la huella de la SESIÓN que
+ * lo pidió (`sesion`): cerrarla lo anula (encargo 19, T-5); el libro se vuelve a abrir desde la ficha.
  */
-export function firmarPrefijoRecursos(prefijo, { usuario = null, rol = null, horas = 12 } = {}) {
-    const exp = Date.now() + Math.max(1, Number(horas) || 12) * 3600000;
-    return { token: firmarCon(SECRET_RECURSOS, { rp: 1, p: String(prefijo), u: usuario, r: rol === 'admin' ? 'admin' : 'guest', exp }), exp };
+export function firmarPrefijoRecursos(prefijo, { usuario = null, rol = null, horas = 2, sesion = null } = {}) {
+    const exp = Date.now() + Math.max(0.25, Number(horas) || 2) * 3600000;
+    const datos = { rp: 1, p: String(prefijo), u: usuario, r: rol === 'admin' ? 'admin' : 'guest', exp };
+    if (sesion) datos.h = huellaSesion(sesion);
+    return { token: firmarCon(SECRET_RECURSOS, datos), exp };
 }
 
 /** Testigo de prefijo → { prefijo, usuario, rol } o null. */
 export function validarPrefijoRecursos(token) {
     const d = leerFirmado(SECRET_RECURSOS, token);
     if (!d || d.rp !== 1 || !d.p || !Number.isFinite(d.exp) || Date.now() > d.exp) return null;
+    if (huellaRevocada(d.h)) return null;   // la sesión que lo pidió se cerró
     return { prefijo: d.p, usuario: d.u || null, rol: d.r === 'admin' ? 'admin' : 'guest' };
 }
 
@@ -193,39 +239,39 @@ export function firmarCompartir(id, opciones = {}) {
     // Caducidad OPCIONAL: `exp` = timestamp (ms) a partir del cual el enlace deja de valer. Sin `exp` = permanente
     // (comportamiento anterior). Va FIRMADO en el token → el destinatario no puede alargarlo manipulando la URL.
     if (Number.isFinite(opciones.exp) && opciones.exp > 0) datos.exp = opciones.exp;
-    // `admin` (solo con caducidad): la descarga se sirve como al administrador — adjuntos «solo admin» y
-    // sidecars incluidos — y solo de ESE documento. Lo pone firmarDescarga para la ficha de un admin, nunca un
-    // enlace de compartir (que no lleva caducidad obligatoria).
-    if (opciones.admin && datos.exp) datos.adm = 1;
-    // `u`/`r` (solo con caducidad): la cuenta que pidió el testigo, SOLO para el registro de descargas (encargo 14
-    // de BiblioLud, N-3). No da ningún permiso: el rol que vale es `adm`.
-    if (datos.exp && opciones.usuario) { datos.u = String(opciones.usuario).slice(0, 80); datos.r = opciones.rol || null; }
-    const payload = Buffer.from(JSON.stringify(datos)).toString('base64url');
-    const sig = crypto.createHmac('sha256', SECRET).update(payload).digest('base64url');
-    return payload + '.' + sig;
+    // Un enlace de compartir NUNCA lleva cuenta ni rol de administrador: eso es solo del testigo de descarga de la
+    // ficha (firmarDescarga), que va con otra clave (encargo 19, T-1).
+    return firmarCon(SECRET, datos);
 }
 
-/** Valida un token de compartir → { docId, descarga, tipo } o null. (tipo='doc' si el token es antiguo.) */
-export function validarCompartir(token) {
-    if (!token || typeof token !== 'string') return null;
-    const i = token.lastIndexOf('.');
-    if (i < 0) return null;
-    const payload = token.slice(0, i), sig = token.slice(i + 1);
-    const esperado = crypto.createHmac('sha256', SECRET).update(payload).digest('base64url');
-    const a = Buffer.from(sig), b = Buffer.from(esperado);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-    let data; try { data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')); } catch { return null; }
+// Lo común de un testigo de compartir o de descarga ya verificado.
+function datosDeCompartir(data, { esDescarga }) {
     if (!data || data.c !== 1 || !data.d) return null;   // no es un token de compartir
     if (Number.isFinite(data.exp) && Date.now() > data.exp) return null;   // enlace CADUCADO
+    if (esDescarga && !Number.isFinite(data.exp)) return null;   // una descarga firmada siempre caduca
     return {
         docId: data.d, descarga: !!data.dl, adjuntos: !!data.adj,
         tipo: ['coleccion', 'obra', 'seleccion'].includes(data.t) ? data.t : 'doc',
         exp: data.exp || null,
-        admin: !!data.adm && Number.isFinite(data.exp),
+        // `admin` y la cuenta solo cuentan en un testigo de DESCARGA (su clave propia): un enlace de compartir
+        // firmado con la clave general que los trajera (los de antes de este arreglo) no los hace valer.
+        admin: esDescarga && !!data.adm,
         // Quién pidió el testigo (solo para anotar la descarga).
-        usuario: Number.isFinite(data.exp) && data.u ? data.u : null,
-        rol: Number.isFinite(data.exp) && data.u ? (data.r || null) : null,
+        usuario: esDescarga && data.u ? data.u : null,
+        rol: esDescarga && data.u ? (data.r || null) : null,
+        es_descarga: esDescarga,
     };
+}
+
+/**
+ * Valida un token de compartir → { docId, descarga, tipo, … } o null. (tipo='doc' si el token es antiguo.)
+ * `{ descarga: true }` acepta además el testigo de DESCARGA de la ficha (firmarDescarga): solo lo pide /descargar.
+ */
+export function validarCompartir(token, { descarga = false } = {}) {
+    const general = leerFirmado(SECRET, token);
+    if (general) return datosDeCompartir(general, { esDescarga: false });
+    if (!descarga) return null;
+    return datosDeCompartir(leerFirmado(SECRET_DESCARGA, token), { esDescarga: true });
 }
 
 /**
@@ -237,7 +283,13 @@ export function validarCompartir(token) {
 export function firmarDescarga(id, { admin = false, usuario = null, rol = null } = {}) {
     const minutos = Number(process.env.DESCARGA_FIRMADA_MIN) || 30;
     const exp = Date.now() + minutos * 60000;
-    return { token: firmarCompartir(id, { descarga: true, tipo: 'doc', adjuntos: true, exp, admin, usuario, rol }), exp };
+    const datos = { c: 1, d: String(id), dl: true, t: 'doc', adj: true, exp };
+    // `adm`: la descarga se sirve como al administrador (adjuntos «solo admin» y sidecars) y solo de ESE documento.
+    if (admin) datos.adm = 1;
+    // `u`/`r`: la cuenta que pidió el testigo, SOLO para el registro de descargas (N-3). No da ningún permiso.
+    if (usuario) { datos.u = String(usuario).slice(0, 80); datos.r = rol || null; }
+    // Con su PROPIA clave (T-1): no vale como sesión ni como enlace de compartir.
+    return { token: firmarCon(SECRET_DESCARGA, datos), exp };
 }
 
 /** Verifica una contraseña contra la de CUALQUIER admin (arranque .env o BD): re-confirma acciones destructivas. */

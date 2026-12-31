@@ -36,7 +36,7 @@ import { conectarDB } from './database.js';
 import { cargarAjustesIngesta } from './utils/ajustes-ingesta.js';
 import { login, logout, validar, autenticar, tokenDe, listarUsuarios, loginBasic, verificarPasswordAdmin } from './auth.js';
 import { cabecerasRecursos } from './utils/cabeceras-recursos.js';
-import { crearPuertaRecursos, crearPuertaRecursosFirmado, ponerCookieRecursos, quitarCookieRecursos, recursosConSesion } from './utils/sesion-recursos.js';
+import { crearPuertaRecursos, crearPuertaRecursosFirmado, ponerCookieRecursos, quitarCookieRecursos, recursosConSesion, olvidarPermisosRecursos } from './utils/sesion-recursos.js';
 import { registrar, ipDe } from './utils/registro-actividad.js';
 import { ObjectId } from 'mongodb';
 
@@ -111,7 +111,12 @@ const upload = multer({
 const app = express();
 // Detrás del proxy inverso de DSM: confiar en X-Forwarded-For para que req.ip sea la IP REAL del cliente (y no
 // la del proxy). Necesario para registrar la IP de accesos/búsquedas/descargas en el registro de actividad.
-app.set('trust proxy', true);
+// Solo de los reenvíos de la red local (encargo 19 de BiblioLud, menor): con `true` cualquiera que llegara directo
+// podía falsear X-Forwarded-For (la IP del registro) y X-Forwarded-Proto. TRUST_PROXY (config.js / .env) admite lo
+// que admite Express: «loopback, linklocal, uniquelocal» (por defecto: el proxy de DSM y el PC de BiblioLud están en
+// la red de casa), una lista de IP/redes, o «true» para fiarse de todos como antes.
+const confianzaProxy = String(process.env.TRUST_PROXY || 'loopback, linklocal, uniquelocal').trim();
+app.set('trust proxy', confianzaProxy === 'true' ? true : confianzaProxy.split(',').map((x) => x.trim()).filter(Boolean));
 app.use(express.json({ limit: '25mb' })); // 25mb: admite imágenes editadas (rotar/recortar/perspectiva) en base64
 
 // AUTO-LOGIN POR URL (https://user:pwd@host): el navegador manda esas credenciales como cabecera
@@ -148,9 +153,9 @@ const estaticoRecursos = express.static(DIR_CDU, {
     // árbol no puede leer el token del panel). Ver utils/cabeceras-recursos.js.
     setHeaders: cabecerasRecursos,
 });
-app.use('/recursos', crearPuertaRecursos({ conectarDB, puedeNsfw: usuarioPuedeNsfw }), estaticoRecursos);
+app.use('/recursos', crearPuertaRecursos({ conectarDB, puedeNsfw: usuarioPuedeNsfw, raiz: DIR_CDU }), estaticoRecursos);
 // Libros HTML: el testigo va en la ruta (origen opaco → la cookie Lax no viaja en sus imágenes y estilos).
-app.use('/recursos-firmado', crearPuertaRecursosFirmado({ estatico: estaticoRecursos, conectarDB }));
+app.use('/recursos-firmado', crearPuertaRecursosFirmado({ estatico: estaticoRecursos, conectarDB, puedeNsfw: usuarioPuedeNsfw, raiz: DIR_CDU }));
 
 // Panel de control (estático). La página y el login son públicos; los datos van por /api (protegido).
 app.use(express.static(DIR_PUBLIC, {
@@ -245,6 +250,13 @@ app.get('/api/exlibris', (req, res) => res.json({
 // token firmado se presenta — no autentica ni abre nada más de la app.
 app.use('/api', rutasPublicas());
 app.use('/api', autenticar); // todo lo que sigue bajo /api exige sesión
+// Tras una ESCRITURA que sale bien, la puerta de /recursos olvida lo que tenía guardado (encargo 19 de BiblioLud,
+// menor): marcar NSFW o «solo admin», cambiar el permiso NSFW de una cuenta o mover una carpeta se aplica en la
+// siguiente petición y no a los 2 minutos. Las escrituras son pocas; la caché solo ahorra consultas de invitados.
+app.use('/api', (req, res, next) => {
+    if (req.method !== 'GET') res.on('finish', () => { if (res.statusCode < 400) olvidarPermisosRecursos(); });
+    next();
+});
 
 // Rutas de operación del panel (protegidas por la puerta anterior).
 app.use('/api', rutasPanel());

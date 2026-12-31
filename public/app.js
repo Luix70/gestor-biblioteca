@@ -33,6 +33,20 @@ let ROL = null; // rol tras el login: 'admin' | 'guest'
 let USER = null; // nombre del usuario autenticado
 let PUEDE_NSFW = false; // permiso NSFW efectivo (admin siempre; invitado según su credencial) — de /api/yo
 let NSFW_DEFECTO = false; // estado inicial de la casilla 🔞 del filtro (ajuste global de Mantenimiento) — de /api/yo
+
+// La cookie de /recursos (imágenes, ficheros) la comparten este panel y BiblioLud, en el mismo servidor: un cierre de
+// sesión o un /api/yo caducado en BiblioLud la borra también aquí, y las portadas saldrían rotas hasta recargar
+// (encargo 19). Al volver a la pestaña y cada 10 minutos se renueva con nuestra propia sesión (/api/yo la pone).
+let _renovandoCookie = null;
+function _renovarCookieRecursos() {
+  if (_renovandoCookie) return;
+  const renovar = () => {
+    if (!TOKEN || APP_OFFLINE) return;
+    fetch('/api/yo', { headers: { Authorization: 'Bearer ' + TOKEN } }).catch(() => {});
+  };
+  _renovandoCookie = setInterval(renovar, 10 * 60 * 1000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') renovar(); });
+}
 let _nsfwTocado = false; // ¿el usuario ha tocado la casilla 🔞? Si no, «marcada por defecto» = INCLUIR (no «solo»)
 // ¿Está autorizado a ver NSFW? (admin o invitado con permiso). Para estos usuarios, el filtro arranca con
 // TODAS las casillas marcadas (todas las estrellas + «sin valorar» + 🔞): así ven TODO el catálogo por defecto.
@@ -20860,6 +20874,7 @@ $('#logout').onclick = async () => {
       PUEDE_NSFW = !!me.nsfw;
       NSFW_DEFECTO = !!me.nsfw_defecto;
       _recordarSesion();
+      _renovarCookieRecursos();
       arrancar();
     } else mostrarLogin();
   } catch {

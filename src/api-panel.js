@@ -17,7 +17,7 @@ import { normalizarDOI } from './utils/buscador-crossref.js';
 import { normalizarArxiv } from './utils/arxiv-id.js';
 import { variantesISBN, validarISSN } from './utils/identificadores.js';
 import { verificarPasswordAdmin, firmarCompartir, firmarDescarga, validarCompartir, validar, tokenDe, hayAdminBootstrap, listarUsuarios as listarUsuariosArranque, firmarPrefijoRecursos } from './auth.js';
-import { urlFirmadaRecurso, conTestigoRecurso } from './utils/sesion-recursos.js';
+import { urlFirmadaRecurso, conTestigoRecurso, recursosConSesion } from './utils/sesion-recursos.js';
 import { registrar, ipDe, registrarVista, registrarDescarga, debeRegistrar, listarActividad, resumenActividad, usuariosDelRegistro, ultimoAccesoPorUsuario } from './utils/registro-actividad.js';
 import { listarUsuariosBD, crearUsuario, editarUsuario, borrarUsuario, contarAdminsActivosBD, buscarUsuario } from './utils/usuarios-db.js';
 import { compararDuplicado, resolverDuplicado } from './utils/duplicados.js';
@@ -2377,8 +2377,10 @@ export function rutasPanel() {
             // la ruta, sus direcciones relativas lo heredan. Vale RECURSOS_FIRMADO_H horas. Campo añadido.
             let htmlUrl = null;
             if (doc.html?.entrada && doc.ruta_base) {
+                // Con la huella de ESTA sesión: cerrarla anula el enlace (encargo 19, T-5).
                 const pref = firmarPrefijoRecursos(String(doc.ruta_base).replace(/\/+$/, ''), {
-                    usuario: req.usuario?.usuario, rol: req.usuario?.rol, horas: Number(process.env.RECURSOS_FIRMADO_H) || 12 });
+                    usuario: req.usuario?.usuario, rol: req.usuario?.rol, horas: Number(process.env.RECURSOS_FIRMADO_H) || 2,
+                    sesion: tokenDe(req) });
                 htmlUrl = urlFirmadaRecurso(pref.token, `${String(doc.ruta_base).replace(/\/+$/, '')}/${doc.html.entrada}`);
             }
 
@@ -4463,8 +4465,16 @@ async function puedeDescargarOculto(db, req, doc) {
     const sess = validar(tokenDe(req));
     if (sess?.rol === 'admin') return true;
     if (sess && await usuarioPuedeNsfw(sess.usuario)) return true;
-    const enlace = validarCompartir(String(req.query.s || ''));
-    if (!enlace || !enlace.descarga) return false;
+    const enlace = validarCompartir(String(req.query.s || ''), { descarga: true });
+    return !!(enlace && enlace.descarga && await enlaceCubreDoc(db, enlace, doc));
+}
+
+/**
+ * ¿Cubre el enlace compartido (o el testigo de descarga de la ficha) a este documento? Es él, o es de la
+ * obra/colección/selección compartida. La selección se mira en la BD en cada petición: borrarla o sacar el documento
+ * corta sus descargas. (validarCompartir ya rechaza el enlace caducado.)
+ */
+async function enlaceCubreDoc(db, enlace, doc) {
     const id = String(doc._id);
     if (enlace.tipo === 'doc') return enlace.docId === id;
     if (enlace.tipo === 'obra') return String(doc.obra || '') === enlace.docId;
@@ -4624,7 +4634,19 @@ export function rutasPublicas() {
             const sess = validar(tokenDe(req));
             // …o del testigo de descarga firmado que la ficha de un ADMIN pone en sus enlaces (auth·firmarDescarga):
             // solo vale para ESTE documento y caduca.
-            const enlaceDescarga = validarCompartir(String(req.query.s || ''));
+            const enlaceDescarga = validarCompartir(String(req.query.s || ''), { descarga: true });
+            const que = String(req.query.que || 'todo');
+            const adjuntoQ = String(req.query.adjunto || '');
+            // CON SESIÓN (encargo 19 de BiblioLud, T-3): sin una sesión, solo con un enlace `s` vigente que cubra este
+            // documento y permita descargar; y uno «sin adjuntos» solo da el libro (fichero, principal o sus pistas),
+            // nunca la carpeta ni un adjunto. Caducar el enlace, borrar la selección o sacar de ella el documento
+            // corta la descarga. Como la ficha oculta: 404. (`RECURSOS_CON_SESION=0` lo abre como antes.)
+            if (recursosConSesion() && !sess) {
+                const vale = !!(enlaceDescarga && enlaceDescarga.descarga && await enlaceCubreDoc(db, enlaceDescarga, doc));
+                const soloElLibro = ['archivo', 'principal', 'audio'].includes(que) && !adjuntoQ;
+                if (!vale || (!enlaceDescarga.adjuntos && !soloElLibro))
+                    return res.status(404).send('documento sin carpeta descargable');
+            }
             const esAdmin = sess?.rol === 'admin'
                 || (!!enlaceDescarga?.admin && enlaceDescarga.tipo === 'doc' && enlaceDescarga.docId === String(doc._id));
             // Quién descarga, para el registro: la sesión o, con un testigo firmado de este documento, la cuenta que lo
@@ -4632,8 +4654,6 @@ export function rutasPublicas() {
             const quien = sess || (enlaceDescarga?.usuario && enlaceDescarga.docId === String(doc._id)
                 ? { usuario: enlaceDescarga.usuario, rol: enlaceDescarga.rol } : null);
             const adjSoloAdmin = new Set((doc.adjuntos || []).filter((a) => a.soloAdmin).map((a) => a.nombre));
-            const que = String(req.query.que || 'todo');
-            const adjuntoQ = String(req.query.adjunto || '');
             const segmentoSimple = (n) => !!n && !/[\\/]/.test(n) && n !== '..' && n !== '.';
 
             // FICHERO PRINCIPAL en crudo (sin ZIP): la descarga «⬇ Descargar» de la ficha. Se sirve el archivo

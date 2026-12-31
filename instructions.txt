@@ -7023,3 +7023,66 @@ Las tres decisiones del propietario (sección S). HECHO, SIN DESPLEGAR.
     · 403 a invitados en /integridad/estado, /integridad/informe.*, /busqueda/estado, /documentos/:id/salud,
       /api/mantenimiento/estado.
     · Guiar el idioma o la materia de una subcarpeta ya no deja a los libros sueltos de la madre sin su colección.
+
+RESPUESTA AL ENCARGO 19 · 2026-12-31
+
+Revisión de /recursos con sesión. Aviso: el 17 (y N-3) YA ESTABAN DESPLEGADOS en el NAS cuando llegó este
+encargo; T-1 estuvo abierto en producción hasta desplegar este arreglo. Todo corregido en el código y probado
+(70 comprobaciones de testigos y de la puerta con Express y BD simulada, y 14 de /descargar). Sin desplegar al
+escribir esto.
+
+T-1 · CORREGIDO. Solo un testigo de SESIÓN vale como sesión: auth·datosSesion rechaza todo testigo con marcas de
+  otro tipo (c, d, dl, adj, adm, t de compartir; rs de la cookie; rp/p del prefijo) y exige r = admin|guest. Las
+  sesiones nuevas llevan además s:1 (las de antes siguen valiendo hasta caducar: nadie tiene que volver a entrar).
+  El testigo de descarga de la ficha (descarga_url) va ahora con su PROPIA clave (derivada: SECRET+«|descarga»): no
+  vale como sesión, ni como enlace de compartir (/compartido/…), ni en /recursos; solo /api/descargar lo acepta
+  (validarCompartir(t, {descarga:true})). Los QR ya impresos siguen valiendo (su clave no cambia). Los enlaces de
+  compartir nunca llevan cuenta ni admin; un testigo de descarga anterior al arreglo (clave general, ≤30 min) ya no
+  da admin ni pasa por sesión. Prueba cruzada hecha: cada tipo (sesión admin, sesión invitado, compartir,
+  compartir con caducidad, descarga de admin, cookie, prefijo, basura) contra validar, validarCompartir (con y sin
+  descarga), validarTestigoRecursos y validarPrefijoRecursos, y contra la puerta como Bearer y como cookie.
+T-2 · CORREGIDO. Las dos puertas deciden sobre la ruta YA NORMALIZADA (sesion-recursos·segmentosDeRuta): un
+  segmento «.» , «..» o vacío (ya decodificado, también %2e y %2F), una «\» o un NUL → 400. Además la puerta compara
+  la ruta REAL del fichero (realpath) con la pedida: un enlace simbólico o, en Windows, otra grafía (mayúsculas,
+  punto final, «::$DATA» — «:» y el punto final se rechazan ahí) → 404. Probados todos tus casos (400).
+T-3 · CORREGIDO. /api/descargar/:id exige una sesión (token, como manda el panel) o un `s` VIGENTE que cubra ese
+  documento y permita descargar. Un enlace «sin adjuntos» solo da el libro (que=archivo|principal|audio): ni la
+  carpeta ni un adjunto. Caducar el enlace, borrar la selección o sacar de ella el documento corta la descarga
+  (la selección se mira en la BD en cada petición). Todo lo que no vale → 404 (como la ficha oculta). Probado:
+  sin nada 404; caducado 404; de otro documento 404; selección borrada 404; enlace con descarga 200; ficha firmada
+  200; ficha firmada como token de sesión 404. El panel ya usaba siempre &token= (su sesión) y la vista compartida
+  &s=, así que no cambia nada para ellos. Lo que queda: un enlace de documento sin caducidad no se puede retirar
+  (es W-1 del encargo 22).
+T-4 · CORREGIDO. Una ruta con barra final se decide como su index.html (lo que serviría el estático): 403 a un
+  invitado en la carpeta de una ficha oculta.
+T-5 · CORREGIDO. html_url lleva la huella de la sesión que lo pidió: cerrarla lo anula (401). Dura 2 h
+  (RECURSOS_FIRMADO_H, antes 12). Para un invitado se mira la marca NSFW en cada petición: marcarla después corta
+  la lectura (404) si su cuenta no tiene permiso.
+T-6 · CORREGIDO a medias, como decías: `Referrer-Policy: no-referrer` en /recursos-firmado. El servidor no
+  registra las URL de /recursos (no hay registro de peticiones). Lo de los scripts del libro no tiene arreglo
+  completo; lo acota T-5.
+T-7 · CORREGIDO. En una carpeta compartida por varias fichas, el fichero o el adjunto de una ficha que el enlace no
+  cubre se niega aunque el enlace cubra a otra de la misma carpeta.
+Menores:
+  · Caché de 2 min: se vacía tras cualquier escritura de la API que sale bien (marcar NSFW, «solo admin», permisos
+    de una cuenta, mover carpetas…). Lo que mueven los procesos de fondo sigue tardando hasta 2 min.
+  · Revocaciones: se guardan en disco (logs/sesiones-revocadas.json, huellas con su caducidad): sobreviven a un
+    reinicio. Una huella anula la sesión, su cookie y sus html_url.
+  · trust proxy: TRUST_PROXY (config.js), por defecto «loopback, linklocal, uniquelocal» (el proxy de DSM y el PC
+    de BiblioLud están en la red de casa). «true» = como antes.
+  · Portadas de «.portadas/<id>.jpg»: a un invitado sin permiso se le niega la de un miembro oculto por NSFW (o de
+    una colección marcada). Con `s`, solo la de un miembro que el enlace cubre (antes cualquier imagen del árbol
+    que no fuera de ninguna ficha).
+  · RECURSOS_CON_SESION=0: queda dicho en config.js y aquí: es TODO público (también sidecars, «solo admin», NSFW,
+    notas y /api/descargar), no «como antes»; solo para salir del paso.
+Sin comprobar por ti:
+  · public/app.js actual: encUrl conserva el «?» y «Leer libro» usa html_url (comprobado, desde el 30-dic).
+  · Libro HTML real por el proxy de DSM: pendiente de probar en el NAS tras desplegar.
+  · Enlaces simbólicos: cubiertos por la comparación con realpath (arriba).
+  · Windows: cubierto (comparación sin mayúsculas, «:» y punto final rechazados, realpath).
+Para BiblioLud (la cookie compartida): el panel antiguo renueva ahora la cookie con su /api/yo al volver a la
+  pestaña y cada 10 minutos, así que un cierre de sesión en BiblioLud no le deja las imágenes rotas más que hasta
+  entonces.
+Qué cambia para un cliente: /api/descargar sin sesión y sin `s` válido → 404 (antes 200); con un `s` «sin adjuntos»,
+  que=todo o adjunto= → 404; html_url dura 2 h y muere al cerrar la sesión; /recursos con «.»/«..»/vacío → 400.
+  Ningún campo quitado ni renombrado.
