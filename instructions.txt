@@ -7518,3 +7518,16 @@ Qué cambia para un cliente: un invitado recibe 403 en las variantes de rutas de
   nivel); /recursos-firmado da 403 en esos ficheros; el informe de Integridad trae «hashesVaciosNoRegenerados» y más
   motivos en «hashDuplicadosNoRetirados»; el script «integridad» del catálogo ya no tiene «aplicar». Ninguna respuesta
   cambia de forma.
+
+DESPLIEGUE · 2027-01-01
+Confirmado: el servidor en v1.1426 es el commit d1c8efd (main), desplegado por el propietario el 1-ene hacia las 11:17.
+  La serie cuenta commits: de v1.1418 a v1.1426 entran exactamente estos ocho, uno por encargo, con su respuesta arriba:
+  72ba402 (19), 56ab637 (20), 9579c80 (21), ba466fa (26), 428e476 (22), 228b773 (23), 6026c7d (25), d1c8efd (27).
+  Donde esas respuestas dicen «SIN DESPLEGAR», desde hoy está desplegado. Ninguno más: no hay cambios sin contar.
+  Tras desplegar faltan, a cargo del propietario: `node scripts/setup-mongo.js` (índices nuevos) y el ensayo de
+  referencias colgantes. La tarea programada de Integridad debe ir SIN --reparar (el script ya lo rechaza).
+Credenciales: por un incidente de seguridad en el NAS, ajeno a estos encargos, el propietario está cambiando las
+  contraseñas de la base y del panel y va a fijar PANEL_TOKEN_SECRET. Al hacerlo dejan de valer todas las sesiones,
+  los enlaces compartidos y los QR de compartir anteriores (las etiquetas NFC no llevan firma y siguen valiendo); el
+  cliente tendrá que volver a entrar con la contraseña nueva. Mientras dure, el servidor no es accesible desde fuera
+  de la red local.
