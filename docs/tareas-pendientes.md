@@ -15,6 +15,24 @@
 
 ---
 
+## 0. Seguridad: tras la intrusión en el NAS (1-2 ene 2027)
+
+Lo que pasó y lo hecho: `docs/contexto-proyecto.md` §«Intrusión de diciembre de 2026». Pruebas en `/volume1/incidente/`.
+Quedan, sin urgencia:
+
+- [ ] **Acceso desde fuera = Tailscale en el mini PC** (decisión del 2-ene). Hasta entonces, la web del 8443, el panel
+      y DSM solo desde casa. **No volver a abrir puertos del router al NAS** (DSM 6.2.4 no sube a DSM 7 en el DS1511+).
+- [ ] **TV Box**: cambiar ES File Explorer (retirado de Play Store, CVE-2019-6447) por CX File Explorer (SMB2/3) +
+      MX Player Pro; después subir el **mínimo SMB del NAS a SMB2** y quitar SMB1 de Windows.
+- [ ] Cambiar las claves sin saldo (TMDB, Groq, OpenRouter, DeepSeek, DashScope, z.ai) cuando venga bien.
+- [ ] Centro de registros: activar el **archivado** de registros y el registro de transferencias (SMB hecho 2-ene;
+      File Station por localizar) — el registro de conexiones del 5-dic se perdió por no archivarse.
+- [ ] Integridad: los programas (`software`) y los libros HTML salen como «docs sin fichero original» aunque su carpeta
+      esté completa (36 de 44 el 1-ene) — falso aviso a corregir en `src/integridad.js`.
+- [ ] A medio plazo: mover los servicios (biblioteca, acuarelas, web) a un **mini PC** y dejar el NAS solo de almacén.
+
+---
+
 ## 1. Scripts por ejecutar
 
 ### 0.484 El ISBN de la página de créditos manda (25-dic) — en el NAS (cambia ISBN, no mueve ficheros)

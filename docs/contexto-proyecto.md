@@ -168,6 +168,26 @@ watcher); PC con `docker-compose.pc.yml` (misma imagen vía Docker Desktop/WSL2,
 —SQLite sobre SMB no—, almacenamiento del NAS por cifs). Comparten Atlas (la verdad) y el árbol CDU. UN solo
 watcher (el del PC). Guía: [`docs/ingesta-en-pc.md`](ingesta-en-pc.md).
 
+### Intrusión de diciembre de 2026 (descubierta el 1-ene-2027)
+
+El NAS (DS1511+, DSM 6.2.4 Update 8) tenía abiertos en el router 5000/5001, 80/443, 8443, 3000/4000/4443, 5050… y
+SSH en 922. El **5-dic** un atacante consiguió ejecutar órdenes como root sin contraseña — casi seguro por
+**CVE-2026-120382** (API de OAuth de DSM, CVSS 9,8, lectura/escritura de ficheros arbitrarios; corregido en
+6.2.4-25556 **Update 9**, publicado el 9-dic): creó la cuenta administradora `Synology_ROOT`, una tarea que cada minuto
+reescribía una puerta trasera en `/usr/syno/synoman/webapi/SYNOFinder.cgi` y borraba sus huellas de los registros, y el
+31-dic la cuenta `admin2`, con la que entró por DSM desde 79.112.175.210. Los registros de DSM atribuyen a «admin» lo
+que se hace como root por consola. El panel de la biblioteca NO fue la entrada (su registro de actividad solo muestra al
+dueño) y el contenedor no es privilegiado. No hubo cifrado ni borrado masivo (Integridad del 1-ene).
+
+Consecuencias que valen para cualquier trabajo futuro:
+- **Ningún puerto del router apunta al NAS**, y así debe seguir: el DS1511+ no recibe DSM 7. El acceso desde fuera
+  será **Tailscale en el futuro mini PC** (que hospedará los servicios; el NAS quedará solo de almacén).
+- Todos los secretos se rotaron (Atlas ×3, panel, DSM, Gemini, Google Books; `PANEL_TOKEN_SECRET` fijado). El `.env`
+  del NAS es `600`; el del PC es copia idéntica.
+- Paquetes de DSM reducidos a Docker, Download Station, exFAT, File Station, Storage Analyzer, Text Editor y Web
+  Station (sin PHP). SMB máximo SMB3; el mínimo sigue en SMB1 por el TV Box hasta cambiar su explorador.
+- IPv6 apagado en DSM (verificado tras reiniciar).
+
 ---
 
 ## 5. Subsistemas añadidos (historia y porqué)
