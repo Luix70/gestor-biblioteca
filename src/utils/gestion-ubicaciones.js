@@ -320,7 +320,8 @@ export async function librosDeEstanteria(db, { ambito, estanteria, condiciones =
         // Uno de más: así se sabe si hubo que recortar sin un recuento aparte.
         { $limit: MAX_LIBROS_ESTANTERIA + 1 },
         { $lookup: { from: 'autores', localField: 'autores', foreignField: '_id', as: '_au' } },
-        { $project: { titulo: 1, portada: 1, 'año_edicion': 1, orden_estanteria: 1, 'fecha_ingreso': 1, autores: '$_au.nombre' } },
+        // volumen_numero/coleccion_numero: para que el emparejado de lomos distinga tomos de títulos iguales (encargo 24, Y-11).
+        { $project: { titulo: 1, portada: 1, 'año_edicion': 1, orden_estanteria: 1, 'fecha_ingreso': 1, volumen_numero: 1, coleccion_numero: 1, autores: '$_au.nombre' } },
     ], { collation: { locale: 'es', strength: 1 } }).toArray();
     const respuesta = { ok: true, ambito: a, estanteria: e, docs: docs.slice(0, MAX_LIBROS_ESTANTERIA).map(d => ({ ...d, _id: String(d._id) })) };
     // Campos NUEVOS solo cuando se recorta (la forma de siempre no cambia): cuántos hay de verdad y que la
@@ -338,7 +339,24 @@ export async function registrarNfcUbicacion(db, { ambito, estanteria, uid } = {}
     const a = norm(ambito); if (!a) return { ok: false, motivo: 'ámbito requerido' };
     const e = claveEst(estanteria);
     const reg = db.collection('ubicaciones');
+    const u = norm(uid).slice(0, 64) || null;
+    // Una etiqueta física está en UN solo sitio (encargo 24, Y-7): si ese número lo tenía un LIBRO u otra
+    // ESTANTERÍA, se le quita y se dice (`reasignado`: libros; `reasignado_ubicacion`: estantería).
+    const reasignado = [];
+    let reasignadoUbicacion = null;
+    if (u) {
+        const libros = await db.collection('biblioteca').find({ 'nfc.uid': u }, { projection: { titulo: 1 } }).toArray();
+        for (const l of libros) {
+            await db.collection('biblioteca').updateOne({ _id: l._id, 'nfc.uid': u }, { $unset: { nfc: '' } });
+            reasignado.push({ id: String(l._id), titulo: l.titulo || '' });
+        }
+        const otra = await reg.findOne({ nfc_uid: u, $or: [{ ambito: { $ne: a } }, { estanteria: { $ne: e } }] }, { projection: { ambito: 1, estanteria: 1 } });
+        if (otra) {
+            await reg.updateOne({ _id: otra._id, nfc_uid: u }, { $set: { nfc_uid: null, nfc_grabada: false } });
+            reasignadoUbicacion = { ambito: otra.ambito, estanteria: otra.estanteria };
+        }
+    }
     await reg.updateOne({ ambito: a, estanteria: e },
-        { $setOnInsert: { ambito: a, estanteria: e, fecha_creacion: new Date() }, $set: { nfc_uid: norm(uid) || null, nfc_grabada: true } }, { upsert: true });
-    return { ok: true };
+        { $setOnInsert: { ambito: a, estanteria: e, fecha_creacion: new Date() }, $set: { nfc_uid: u, nfc_grabada: true } }, { upsert: true });
+    return { ok: true, reasignado, reasignado_ubicacion: reasignadoUbicacion };
 }

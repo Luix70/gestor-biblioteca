@@ -43,7 +43,10 @@ function normBbox(b) {
 export async function leerLomosImagen(imagen) {
     const txt = await conVision({ prompt: PROMPT_LOMOS, imagenes: [imagen] });
     const j = extraerJSON(txt);
-    const lomos = j && Array.isArray(j.lomos) ? j.lomos : [];
+    // Una respuesta que no es JSON es un FALLO de la lectura, no «no hay lomos» (encargo 24, Y-8): se lanza, y la
+    // ruta lo cuenta en `fallidos` con su motivo.
+    if (!j) throw new Error('la visión no devolvió una respuesta legible (no es JSON)');
+    const lomos = Array.isArray(j.lomos) ? j.lomos : [];
     return lomos
         .map((l, i) => ({
             orden: Number.isFinite(+l.orden) ? +l.orden : i + 1,
@@ -68,7 +71,9 @@ Responde EXCLUSIVAMENTE con JSON {"lomos":[{...}]} con EXACTAMENTE una entrada p
  * Lee lomos ya RECORTADOS por el navegador (una imagen = un lomo aislado y enderezado). UNA sola llamada de
  * visión con todas las imágenes en orden → una lectura por imagen (sin bbox: la imagen ya ES el recorte).
  * @param {Array<{base64:string, mimeType?:string}>} imagenes  en orden
- * @returns {Promise<Array<{titulo,autor,numero,texto}>>}  misma longitud/orden que `imagenes` (rellena huecos)
+ * @returns {Promise<Array<{titulo,autor,numero,texto,fallo?}>>}  misma longitud/orden que `imagenes` (rellena
+ *   huecos). `fallo` (texto) marca el lomo que NO se leyó: su lote falló, o la respuesta no traía su entrada
+ *   (encargo 24, Y-8: antes salía vacío, igual que un lomo sin texto, y no se sabía cuál).
  */
 const LOTE_RECORTADOS = 10; // imágenes por llamada: más allá, algunos modelos truncan el array de salida
 export async function leerLomosRecortados(imagenes) {
@@ -86,14 +91,22 @@ export async function leerLomosRecortados(imagenes) {
     for (let off = 0; off < imagenes.length; off += LOTE_RECORTADOS) {
         const lote = imagenes.slice(off, off + LOTE_RECORTADOS);
         let arr = [];
+        let falloLote = null;
         try {
             const txt = await conVision({ prompt: PROMPT_RECORTADOS, imagenes: lote, soloGemini: true });
             const j = extraerJSON(txt);
-            arr = j && Array.isArray(j.lomos) ? j.lomos : [];
+            if (!j) falloLote = 'la visión no devolvió una respuesta legible (no es JSON)';
+            else arr = Array.isArray(j.lomos) ? j.lomos : [];
         } catch (e) {
-            console.warn(`   ↻ lomos (recortados): lote ${off / LOTE_RECORTADOS + 1} falló (${e.message}).`);
+            falloLote = String(e?.message || e).slice(0, 300);
+            console.warn(`   ↻ lomos (recortados): lote ${off / LOTE_RECORTADOS + 1} falló (${falloLote}).`);
         }
-        for (let i = 0; i < lote.length; i++) salida.push(norm(arr[i]));
+        for (let i = 0; i < lote.length; i++) {
+            if (falloLote) salida.push({ ...norm(), fallo: falloLote });
+            // La respuesta llegó pero sin entrada para esta imagen (el modelo acortó la lista): tampoco se leyó.
+            else if (!arr[i] || typeof arr[i] !== 'object') salida.push({ ...norm(), fallo: 'la visión no devolvió lectura para este lomo' });
+            else salida.push(norm(arr[i]));
+        }
     }
     return salida;
 }
@@ -118,38 +131,140 @@ function tokens(s) {
 // otros cuentos» vs el miembro «Cuentos»), pero sí tolera que el lomo lleve algo menos de texto que el
 // título completo. F1(A,B) = 2·|A∩B| / (|A|+|B|).
 function parecido(a, b) {
-    const A = tokens(a), B = tokens(b);
+    return parecidoConjuntos(tokens(a), tokens(b));
+}
+function parecidoConjuntos(A, B) {
     if (!A.size || !B.size) return 0;
     let inter = 0;
     for (const t of A) if (B.has(t)) inter++;
     return (2 * inter) / (A.size + B.size);
 }
 
+// ── El NÚMERO de tomo (encargo 24, Y-11) ──────────────────────────────────────────────────────────────
+// `tokens` quita las palabras de 1-2 letras y «tomo», «vol»…: justo lo que distingue «Historia de España,
+// tomo 1» de «…, tomo 3». Así los tres tomos parecían el MISMO libro (F1 = 1) y el emparejado los repartía
+// al azar con confianza 100. Ahora el número cuenta aparte: el del lomo contra el del libro.
+const ROMANOS = { i: 1, v: 5, x: 10, l: 50, c: 100 };
+// Solo un romano BIEN FORMADO (hasta CCCXCIX): «civil», «vil» o «lic» no son números.
+const RE_ROMANO_VALIDO = /^(?=[ivxlc])c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})$/;
+function romanoANumero(s) {
+    const t = String(s || '').toLowerCase();
+    if (!RE_ROMANO_VALIDO.test(t)) return null;
+    let total = 0;
+    for (let i = 0; i < t.length; i++) {
+        const v = ROMANOS[t[i]], sig = ROMANOS[t[i + 1]] || 0;
+        total += v < sig ? -v : v;
+    }
+    return total > 0 && total < 400 ? total : null;
+}
+// Número de tomo escrito en un título: «tomo 3», «Vol. III», «volumen 2», «libro 4», «parte 1», «nº 12», «#5»,
+// o un número suelto al FINAL («Historia de España 3»). Un año (4 cifras) no es un tomo.
+const RE_TOMO_EN_TITULO = new RegExp(
+    '(?:\\b(?:tomo|t|vol|volumen|volume|libro|book|parte|part|n|no|num|numero|número)\\.?\\s*º?\\s*|#\\s*)' +
+    '(\\d{1,3}|[ivxlc]{1,7})\\b', 'i');
+// Al final, los romanos solo en mayúsculas y sin L/C («Vitamina C» no es el tomo 100).
+const RE_NUMERO_FINAL = /(?:^|[\s,.:;(–-])(\d{1,3}|[IVX]{1,6})\s*\)?\s*$/;
+export function numeroEnTitulo(titulo) {
+    const t = String(titulo || '').trim();
+    if (!t) return null;
+    const m = RE_TOMO_EN_TITULO.exec(t) || RE_NUMERO_FINAL.exec(t);
+    if (!m) return null;
+    const bruto = m[1];
+    const n = /^\d+$/.test(bruto) ? parseInt(bruto, 10) : romanoANumero(bruto);
+    return Number.isFinite(n) && n > 0 ? n : null;
+}
+// Número del LOMO: el impreso que leyó la visión, o el que va en su título.
+function numeroDeLomo(l) {
+    const n = parseInt(l?.numero, 10);
+    if (Number.isFinite(n) && n > 0) return n;
+    return numeroEnTitulo(l?.titulo);
+}
+// Número del LIBRO: su tomo (`volumen_numero`), el de su título y — solo si se pide — el de la colección.
+// La numeración POR lomos de una colección viene a CORREGIR `coleccion_numero`: ahí no sirve de prueba.
+function numeroDeMiembro(m, usarNumeroColeccion) {
+    const v = parseInt(m?.volumen_numero, 10);
+    if (Number.isFinite(v) && v > 0) return v;
+    const t = numeroEnTitulo(m?.titulo);
+    if (t) return t;
+    if (usarNumeroColeccion) {
+        const c = parseInt(m?.coleccion_numero, 10);
+        if (Number.isFinite(c) && c > 0) return c;
+    }
+    return null;
+}
+
+// Ajuste por número sobre el parecido de título: el mismo número sube un poco (desempata tomos de título
+// igual), uno distinto lo hunde a la mitad (un título idéntico con otro número es OTRO tomo). Sin número en
+// uno de los dos lados, no cambia nada. Y SOLO entre libros que tienen un GEMELO (otro con las mismas palabras
+// de título): es ahí donde el número decide; en una colección de títulos distintos el nº del lomo es el de la
+// colección y compararlo con un número que el título lleve por otra razón («Catch-22») solo estorbaría.
+const BONO_MISMO_NUMERO = 0.15;
+const FACTOR_OTRO_NUMERO = 0.5;
+// Si el segundo mejor libro para un lomo queda a menos de esto del elegido, la elección es una moneda al aire.
+const MARGEN_AMBIGUO = 0.05;
+// Confianza máxima de un emparejamiento ambiguo: por debajo de 60, para que el cliente lo trate como dudoso.
+export const CONFIANZA_MAX_AMBIGUO = 59;
+
 /**
  * Empareja greedy: calcula el parecido de cada (lomo, miembro), ordena de mayor a menor y asigna cada par
  * si ambos siguen libres y superan el umbral. Cada miembro y cada lomo se usan UNA vez. Se compara el
  * TÍTULO leído del lomo (limpio) con el del miembro; solo si el título viene vacío se recurre al `texto`
  * suelto (que arrastra ruido del lomo: BORGES · BIBLIOTECA PERSONAL · autor…, y hundiría el F1).
+ * El NÚMERO (del lomo y del libro) ajusta el parecido (Y-11), y cada asignación lleva `ambiguo` cuando otro
+ * libro le quedaba igual de cerca: tomos de título idéntico sin número que los separe.
  * @param {Array} lomos  salida de leerLomos* (con un campo `img` añadido por el llamador)
- * @param {Array<{_id, titulo}>} miembros
+ * @param {Array<{_id, titulo, volumen_numero?, coleccion_numero?}>} miembros
  * @param {number} umbral  parecido mínimo para aceptar el emparejamiento (0..1)
+ * @param {{usarNumeroColeccion?: boolean}} opciones  true en la estantería (ordenar), false en la colección
+ *   (numerar: el número de colección es lo que se está corrigiendo)
+ * @returns {{asignacion: Map<number,{mi:number, s:number, ambiguo:boolean, numero:'igual'|'distinto'|null}>,
+ *   lomoUsado: Set<number>, miembroUsado: Set<number>}}
  */
-export function emparejarLomos(lomos, miembros, umbral = 0.3) {
+export function emparejarLomos(lomos, miembros, umbral = 0.3, { usarNumeroColeccion = false } = {}) {
+    const numMiembro = miembros.map((m) => numeroDeMiembro(m, usarNumeroColeccion));
+    const tokMiembro = miembros.map((m) => tokens(m.titulo));
+    // Gemelos: misma CLAVE de palabras (ordenadas). Barato incluso con los 3.000 libros de una estantería.
+    const claves = tokMiembro.map((t) => [...t].sort().join(' '));
+    const porClave = new Map();
+    for (const k of claves) if (k) porClave.set(k, (porClave.get(k) || 0) + 1);
+    const tieneGemelo = claves.map((k) => !!k && porClave.get(k) > 1);
     const pares = [];
+    const porLomo = new Map(); // li -> [{mi, s}] todos los candidatos, para medir la ambigüedad después
     lomos.forEach((l, li) => {
-        const consulta = l.titulo || l.texto || '';
+        const tl = tokens(l.titulo || l.texto || '');
+        const nl = numeroDeLomo(l);
+        const lista = [];
         miembros.forEach((m, mi) => {
-            const s = parecido(consulta, m.titulo);
-            if (s >= umbral) pares.push({ li, mi, s });
+            let s = parecidoConjuntos(tl, tokMiembro[mi]);
+            let numero = null;
+            const nm = numMiembro[mi];
+            if (s > 0 && nl && nm && tieneGemelo[mi]) {
+                numero = nl === nm ? 'igual' : 'distinto';
+                s = numero === 'igual' ? Math.min(1, s + BONO_MISMO_NUMERO) : s * FACTOR_OTRO_NUMERO;
+            }
+            lista.push({ mi, s });
+            if (s >= umbral) pares.push({ li, mi, s, numero });
         });
+        porLomo.set(li, lista);
     });
     pares.sort((a, b) => b.s - a.s);
     const lomoUsado = new Set(), miembroUsado = new Set();
-    const asignacion = new Map(); // li -> {mi, s}
+    const asignacion = new Map();
     for (const p of pares) {
         if (lomoUsado.has(p.li) || miembroUsado.has(p.mi)) continue;
         lomoUsado.add(p.li); miembroUsado.add(p.mi);
-        asignacion.set(p.li, { mi: p.mi, s: p.s });
+        // Ambiguo: otro libro (asignado o no) empataba casi con el elegido para este lomo. Se mira contra
+        // TODOS, no solo los libres: con tres tomos iguales el tercer lomo «gana» el último libro libre por
+        // eliminación, y esa elección es tan dudosa como las otras dos.
+        const rival = (porLomo.get(p.li) || []).some((c) => c.mi !== p.mi && c.s >= p.s - MARGEN_AMBIGUO);
+        asignacion.set(p.li, { mi: p.mi, s: p.s, ambiguo: rival, numero: p.numero });
     }
     return { asignacion, lomoUsado, miembroUsado };
+}
+
+/** Confianza 0..100 de una asignación de `emparejarLomos` (una ambigua nunca llega a 60). */
+export function confianzaDe(a) {
+    if (!a) return 0;
+    const c = Math.round(a.s * 100);
+    return a.ambiguo ? Math.min(c, CONFIANZA_MAX_AMBIGUO) : c;
 }

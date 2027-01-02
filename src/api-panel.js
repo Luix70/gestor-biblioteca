@@ -54,7 +54,7 @@ import { ficheroDelDoc } from './utils/hash-doc.js';
 import { reordenarImagenes, eliminarImagen, anadirImagen, reemplazarImagen, anadirPortadaLote } from './utils/imagenes-doc.js';
 import { asignarAutorLote, asignarContribuidorLote, asignarEditorialLote, asignarCduLote, asignarSoporteLote, asignarValoracionLote, asignarNsfwLote } from './utils/lote-metadatos.js';
 import { reordenarAudios } from './utils/audios-doc.js';
-import { leerLomosImagen, leerLomosRecortados, emparejarLomos } from './utils/lector-lomos.js';
+import { leerLomosImagen, leerLomosRecortados, emparejarLomos, confianzaDe } from './utils/lector-lomos.js';
 import { editarDocumento } from './utils/editar-doc.js';
 import { editarColeccion, editarObra } from './utils/editar-grupos.js';
 import { buscar as buscarIndice, buscarPalabrasClave, estadoIndice, lanzarReindexado, estadoReindexado, indexarDoc } from './utils/indice-busqueda.js';
@@ -101,6 +101,7 @@ import { fuentesCopia, procesarSaneamiento, estadoSaneamiento, repararDeposito, 
 import { describirCDU, regenerarDescripcionCDU } from './utils/descripcion-cdu.js';
 import { describirClasificacion, descripcionVigente, regenerarDescripcionClasificacion } from './utils/descripcion-clasificacion.js';
 import { altaPorISBN } from './servicio-ingesta.js';
+import { descargarImagenSegura } from './utils/descarga-segura.js';
 import { portadasPorTitulo } from './utils/portadas-isbn.js';
 import { cotejarPortadas, elegirPortadaCandidata } from './utils/portadas-cotejo.js';
 import { buscarUnISBN, iniciarLoteISBN, estadoLoteISBN } from './utils/lote-isbn.js';
@@ -2235,51 +2236,124 @@ export function rutasPanel() {
     r.post('/colecciones/:id/lomos', async (req, res) => {
         try {
             if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ ok: false, motivo: 'id inválido' });
+            const entrada = entradaDeLomos(req, MAX_LOMOS_COLECCION);
+            if (entrada.error) return res.status(400).json({ ok: false, motivo: entrada.error });
             const db = await conectarDB();
             const colId = new ObjectId(req.params.id);
             const col = await db.collection('colecciones').findOne({ _id: colId });
             if (!col) return res.status(404).json({ ok: false, motivo: 'colección no encontrada' });
-            const recortados = !!req.body?.recortados; // true = cada imagen ya es UN lomo aislado (por el navegador)
-            const imagenes = Array.isArray(req.body?.imagenes) ? req.body.imagenes.slice(0, recortados ? 60 : 8) : [];
-            if (!imagenes.length) return res.status(400).json({ ok: false, motivo: 'no se recibieron fotos de los lomos' });
             const miembros = await db.collection('biblioteca')
                 .find({ coleccion: colId })
-                .project({ titulo: 1, isbn: 1, portada: 1, coleccion_numero: 1 })
+                .project({ titulo: 1, isbn: 1, portada: 1, coleccion_numero: 1, volumen_numero: 1 })
                 .toArray();
             if (!miembros.length) return res.status(400).json({ ok: false, motivo: 'la colección no tiene libros que numerar' });
-            // Descompone data-URLs a { base64, mimeType } (conVision espera base64 SIN el prefijo data:).
-            const partirDataURL = (s) => {
-                const m = /^data:([^;]+);base64,([\s\S]+)$/.exec(String(s || ''));
-                if (m) return { mimeType: m[1], base64: m[2] };
-                return { mimeType: 'image/jpeg', base64: String(s || '').replace(/^data:[^,]*,/, '') };
-            };
-            // Reúne los lomos leídos, cada uno etiquetado con el índice de imagen del que salió.
+            // Numerar: se ordena por el nº leído, y el nº de colección NO sirve de prueba (es lo que se corrige).
+            const r2 = await analizarLomos({ ...entrada, candidatos: miembros, ordenarPorNumero: true, usarNumeroColeccion: false });
+            if (r2.todoFallo) return res.status(502).json(respuestaFalloLomos(r2, entrada));
+            res.json({
+                ok: true, propuesta: r2.propuesta, sin_emparejar_miembros: r2.sinEmparejar, imagenes_n: entrada.imagenes.length,
+                ...(r2.vacio ? { aviso: avisoLomosVacio(r2) } : {}),
+                ...extrasDeLomos(r2, entrada),
+            });
+        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+    });
+
+    // ── Lectura de lomos, común a la colección (numerar) y a la estantería (ordenar) ──────────────────────
+    // Límites de lo que se lee de una vez. Lo que pase de ahí NO se lee, y la respuesta lo dice con
+    // `recortado: true`, `recibidas` y `max` (encargo 24, Y-9: antes se recortaba sin decirlo). No se rechaza:
+    // el panel antiguo manda todos los recortes que hace y dejaría de funcionar con una estantería larga.
+    const MAX_LOMOS_COLECCION = 60;
+    const MAX_LOMOS_ESTANTERIA = 80;
+    const MAX_FOTOS_LOMOS = 8;
+
+    // Lee del cuerpo `recortados`, `imagenes` e `ia` ('todas' por defecto, como antes | 'gratis': solo
+    // proveedores gratuitos — Y-10). Devuelve { recortados, imagenes, ia, recibidas, max } o { error }.
+    function entradaDeLomos(req, maxRecortados) {
+        const recortados = !!req.body?.recortados; // true = cada imagen ya es UN lomo aislado (por el navegador)
+        const todas = Array.isArray(req.body?.imagenes) ? req.body.imagenes : [];
+        if (!todas.length) return { error: 'no se recibieron fotos de los lomos' };
+        const ia = req.body?.ia ?? 'todas';
+        if (!['todas', 'gratis'].includes(ia)) return { error: 'ia debe ser todas o gratis (leer lomos necesita visión)' };
+        const max = recortados ? maxRecortados : MAX_FOTOS_LOMOS;
+        return { recortados, imagenes: todas.slice(0, max), ia, recibidas: todas.length, max };
+    }
+
+    // Campos NUEVOS de la respuesta (la forma de siempre no cambia): qué no se pudo leer y por qué, quién
+    // leyó (modo y proveedores) y, si hubo que recortar, cuántas llegaron y cuántas caben.
+    function extrasDeLomos(r2, entrada) {
+        return {
+            fallidos: r2.fallidos,
+            ia: r2.ia,
+            ...(entrada.recibidas > entrada.max ? { recortado: true, recibidas: entrada.recibidas, max: entrada.max } : {}),
+        };
+    }
+    function avisoLomosVacio(r2) {
+        return r2.fallidos.length
+            ? `La visión no detectó lomos legibles en lo que pudo leer; ${r2.fallidos.length} no se leyeron (ver fallidos).`
+            : 'La visión no detectó lomos legibles.';
+    }
+    // Falló TODO (ninguna imagen se pudo leer): es un error, no «no hay lomos» (Y-8).
+    function respuestaFalloLomos(r2, entrada) {
+        return {
+            ok: false,
+            motivo: `la visión no pudo leer ningún lomo: ${r2.fallidos[0]?.motivo || 'sin respuesta'}`,
+            imagenes_n: entrada.imagenes.length,
+            ...extrasDeLomos(r2, entrada),
+        };
+    }
+
+    // Lee los lomos (recortados por el navegador o fotos completas) con VISIÓN y los EMPAREJA con los
+    // `candidatos` ([{_id, titulo, portada?, volumen_numero?, coleccion_numero?}]) por parecido de título y
+    // número de tomo (emparejarLomos). La colección numera (ordenarPorNumero:true, ordena por el nº leído); la
+    // estantería ordena (ordenarPorNumero:false, conserva el ORDEN FÍSICO de los recortes izquierda→derecha).
+    // Toda la visión corre bajo la política `ia` (conPoliticaIA). Devuelve { propuesta, sinEmparejar, vacio,
+    // fallidos: [{img, posicion, motivo}], todoFallo, ia: {modo, proveedores, de_pago, sin_ia_por_politica} }.
+    async function analizarLomos({ recortados, imagenes, ia = 'todas', candidatos, ordenarPorNumero = false, usarNumeroColeccion = false }) {
+        const partir = (s) => {
+            const m = /^data:([^;]+);base64,([\s\S]+)$/.exec(String(s || ''));
+            return m ? { mimeType: m[1], base64: m[2] } : { mimeType: 'image/jpeg', base64: String(s || '').replace(/^data:[^,]*,/, '') };
+        };
+        return conPoliticaIA(ia, async () => {
             const todos = [];
+            const fallidos = [];
             if (recortados) {
-                // El navegador ya aisló y enderezó cada lomo (segmentación por surcos, revisada por el admin):
-                // UNA sola llamada de visión con todas las imágenes en orden → una lectura por imagen (sin bbox).
-                try {
-                    const ls = await leerLomosRecortados(imagenes.map(partirDataURL));
-                    ls.forEach((l, i) => { if (l.titulo || l.numero || l.texto) todos.push({ ...l, orden: i + 1, bbox: null, img: i }); });
-                } catch (e) {
-                    console.warn(`   ↻ lomos (recortados): la visión falló (${e.message}).`);
-                }
+                // El navegador ya aisló y enderezó cada lomo: una lectura por imagen (sin bbox), en lotes.
+                const ls = await leerLomosRecortados(imagenes.map(partir));
+                ls.forEach((l, i) => {
+                    if (l.fallo) fallidos.push({ img: i, posicion: i + 1, motivo: l.fallo });
+                    else if (l.titulo || l.numero || l.texto) todos.push({ ...l, orden: i + 1, bbox: null, img: i });
+                });
             } else {
                 // Fotos completas: la visión localiza y lee cada lomo (con bbox). Secuencial (no dispara 429).
                 for (let i = 0; i < imagenes.length; i++) {
                     try {
-                        const ls = await leerLomosImagen(partirDataURL(imagenes[i]));
+                        const ls = await leerLomosImagen(partir(imagenes[i]));
                         for (const l of ls) todos.push({ ...l, img: i });
                     } catch (e) {
-                        console.warn(`   ↻ lomos: la imagen ${i + 1} falló (${e.message}).`);
+                        const motivo = String(e?.message || e).slice(0, 300);
+                        console.warn(`   ↻ lomos: la imagen ${i + 1} falló (${motivo}).`);
+                        fallidos.push({ img: i, posicion: i + 1, motivo });
                     }
                 }
             }
-            if (!todos.length) return res.json({ ok: true, propuesta: [], sin_emparejar_miembros: miembros.map((m) => ({ _id: String(m._id), titulo: m.titulo })), imagenes_n: imagenes.length, aviso: 'La visión no detectó lomos legibles.' });
-            const { asignacion, miembroUsado } = emparejarLomos(todos, miembros);
+            const pol = politicaIA();
+            const infoIA = {
+                modo: ia,
+                proveedores: [...new Set((pol?.usados || []).map((u) => u.proveedor))],
+                de_pago: (pol?.usados || []).some((u) => u.tier === 'paid'),
+                sin_ia_por_politica: (pol?.bloqueos || 0) > 0,
+            };
+            const todoFallo = imagenes.length > 0 && fallidos.length === imagenes.length;
+            if (!todos.length) {
+                return {
+                    propuesta: [], sinEmparejar: candidatos.map((m) => ({ _id: String(m._id), titulo: m.titulo })),
+                    vacio: true, fallidos, todoFallo, ia: infoIA,
+                };
+            }
+            const { asignacion, miembroUsado } = emparejarLomos(todos, candidatos, 0.3, { usarNumeroColeccion });
             const propuesta = todos.map((l, li) => {
                 const a = asignacion.get(li);
-                const m = a ? miembros[a.mi] : null;
+                const m = a ? candidatos[a.mi] : null;
                 return {
                     img: l.img,
                     bbox: l.bbox,
@@ -2292,42 +2366,21 @@ export function rutasPanel() {
                     doc_titulo: m ? m.titulo : null,
                     doc_portada: m ? m.portada || null : null,
                     doc_numero_actual: m && m.coleccion_numero != null ? String(m.coleccion_numero) : '',
-                    confianza: a ? Math.round(a.s * 100) : 0,
+                    // Y-11: una ambigua (otro libro empataba: tomos de título igual sin número) no pasa de 59.
+                    confianza: confianzaDe(a),
+                    ambiguo: !!a?.ambiguo,
                 };
             });
             // Ordena por el número leído (los que lo traen primero) y luego por confianza, para una revisión cómoda.
-            propuesta.sort((x, y) => {
-                const nx = x.numero ? parseInt(x.numero, 10) : 1e9, ny = y.numero ? parseInt(y.numero, 10) : 1e9;
-                return nx - ny || y.confianza - x.confianza;
-            });
-            const sinEmparejar = miembros.filter((_, mi) => !miembroUsado.has(mi)).map((m) => ({ _id: String(m._id), titulo: m.titulo }));
-            res.json({ ok: true, propuesta, sin_emparejar_miembros: sinEmparejar, imagenes_n: imagenes.length });
-        } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
-    });
-
-    // Lee los lomos (recortados por el navegador o fotos completas) con VISIÓN y los EMPAREJA con los
-    // `candidatos` ([{_id, titulo, portada?}]) por parecido de título (emparejarLomos, genérico). Compartido:
-    // la colección numera (ordenarPorNumero:true, ordena por el nº leído); la estantería ordena
-    // (ordenarPorNumero:false, conserva el ORDEN FÍSICO de los recortes izquierda→derecha). Función declarada
-    // (hoisted) → la usan las dos rutas. Devuelve { propuesta, sinEmparejar, vacio? }.
-    async function analizarLomos({ recortados, imagenes, candidatos, ordenarPorNumero = false }) {
-        const partir = (s) => { const m = /^data:([^;]+);base64,([\s\S]+)$/.exec(String(s || '')); return m ? { mimeType: m[1], base64: m[2] } : { mimeType: 'image/jpeg', base64: String(s || '').replace(/^data:[^,]*,/, '') }; };
-        const todos = [];
-        if (recortados) {
-            try { const ls = await leerLomosRecortados(imagenes.map(partir)); ls.forEach((l, i) => { if (l.titulo || l.numero || l.texto) todos.push({ ...l, orden: i + 1, bbox: null, img: i }); }); }
-            catch (e) { console.warn(`   ↻ lomos (recortados): la visión falló (${e.message}).`); }
-        } else {
-            for (let i = 0; i < imagenes.length; i++) { try { const ls = await leerLomosImagen(partir(imagenes[i])); for (const l of ls) todos.push({ ...l, img: i }); } catch (e) { console.warn(`   ↻ lomos: la imagen ${i + 1} falló (${e.message}).`); } }
-        }
-        if (!todos.length) return { propuesta: [], sinEmparejar: candidatos.map((m) => ({ _id: String(m._id), titulo: m.titulo })), vacio: true };
-        const { asignacion, miembroUsado } = emparejarLomos(todos, candidatos);
-        const propuesta = todos.map((l, li) => {
-            const a = asignacion.get(li); const m = a ? candidatos[a.mi] : null;
-            return { img: l.img, bbox: l.bbox, orden: l.orden, titulo_detectado: l.titulo, autor: l.autor, numero: l.numero, texto: l.texto, doc_id: m ? String(m._id) : null, doc_titulo: m ? m.titulo : null, doc_portada: m ? (m.portada || null) : null, doc_numero_actual: m && m.coleccion_numero != null ? String(m.coleccion_numero) : '', confianza: a ? Math.round(a.s * 100) : 0 };
+            if (ordenarPorNumero) {
+                propuesta.sort((x, y) => {
+                    const nx = x.numero ? parseInt(x.numero, 10) : 1e9, ny = y.numero ? parseInt(y.numero, 10) : 1e9;
+                    return nx - ny || y.confianza - x.confianza;
+                });
+            }
+            const sinEmparejar = candidatos.filter((_, mi) => !miembroUsado.has(mi)).map((m) => ({ _id: String(m._id), titulo: m.titulo }));
+            return { propuesta, sinEmparejar, vacio: false, fallidos, todoFallo: false, ia: infoIA };
         });
-        if (ordenarPorNumero) propuesta.sort((x, y) => { const nx = x.numero ? parseInt(x.numero, 10) : 1e9, ny = y.numero ? parseInt(y.numero, 10) : 1e9; return nx - ny || y.confianza - x.confianza; });
-        const sinEmparejar = candidatos.filter((_, mi) => !miembroUsado.has(mi)).map((m) => ({ _id: String(m._id), titulo: m.titulo }));
-        return { propuesta, sinEmparejar };
     }
 
     // Ordenar una ESTANTERÍA por la foto de sus lomos: empareja cada lomo con un libro de la estantería. El
@@ -2335,15 +2388,23 @@ export function rutasPanel() {
     // corrige antes de guardar (híbrido). No numera ni mueve ficheros.
     r.post('/ubicaciones/lomos', async (req, res) => {
         try {
+            const entrada = entradaDeLomos(req, MAX_LOMOS_ESTANTERIA);
+            if (entrada.error) return res.status(400).json({ ok: false, motivo: entrada.error });
             const db = await conectarDB();
-            const recortados = !!req.body?.recortados;
-            const imagenes = Array.isArray(req.body?.imagenes) ? req.body.imagenes.slice(0, recortados ? 80 : 8) : [];
-            if (!imagenes.length) return res.status(400).json({ ok: false, motivo: 'no se recibieron fotos de los lomos' });
             const { docs } = await librosDeEstanteria(db, { ambito: req.body?.ambito, estanteria: req.body?.estanteria });
-            const candidatos = (docs || []).map((d) => ({ _id: d._id, titulo: d.titulo, portada: d.portada }));
+            const candidatos = (docs || []).map((d) => ({
+                _id: d._id, titulo: d.titulo, portada: d.portada,
+                volumen_numero: d.volumen_numero, coleccion_numero: d.coleccion_numero,
+            }));
             if (!candidatos.length) return res.status(400).json({ ok: false, motivo: 'la estantería no tiene libros' });
-            const r2 = await analizarLomos({ recortados, imagenes, candidatos, ordenarPorNumero: false });
-            res.json({ ok: true, propuesta: r2.propuesta, sin_emparejar: r2.sinEmparejar, imagenes_n: imagenes.length, aviso: r2.vacio ? 'La visión no detectó lomos legibles.' : undefined });
+            // Ordenar: aquí el nº de colección SÍ sirve para separar dos libros de título igual.
+            const r2 = await analizarLomos({ ...entrada, candidatos, ordenarPorNumero: false, usarNumeroColeccion: true });
+            if (r2.todoFallo) return res.status(502).json(respuestaFalloLomos(r2, entrada));
+            res.json({
+                ok: true, propuesta: r2.propuesta, sin_emparejar: r2.sinEmparejar, imagenes_n: entrada.imagenes.length,
+                aviso: r2.vacio ? avisoLomosVacio(r2) : undefined,
+                ...extrasDeLomos(r2, entrada),
+            });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
 
@@ -3302,21 +3363,37 @@ export function rutasPanel() {
                 const r2 = await db.collection('biblioteca').updateOne({ _id }, { $unset: { nfc: '' } });
                 return res.json({ ok: r2.matchedCount > 0, vinculada: false });
             }
+            // Primero, que el documento EXISTA (encargo 24, Y-5): antes se le quitaba la etiqueta al otro libro y
+            // después se descubría que este id ya no estaba → 404 y el otro sin etiqueta.
+            if (!await db.collection('biblioteca').findOne({ _id }, { projection: { _id: 1 } }))
+                return res.status(404).json({ ok: false, motivo: 'documento no encontrado' });
             const set = { 'nfc.fecha_vinculacion': new Date() };
-            if (req.body?.uid) set['nfc.uid'] = String(req.body.uid).slice(0, 64);
+            const unset = {};
+            const uid = req.body?.uid ? String(req.body.uid).trim().slice(0, 64) : '';
+            // Sin número de etiqueta (el móvil no lo da) se BORRA el de la etiqueta anterior (Y-6): si no, el libro
+            // quedaba con la dirección nueva y el número viejo, y ese número lo «reclamaba» otra etiqueta.
+            if (uid) set['nfc.uid'] = uid; else unset['nfc.uid'] = '';
             if (req.body?.url) set['nfc.url_vinculada'] = String(req.body.url).slice(0, 300);
-            // ANTI-DUPLICADO: una etiqueta física (UID) solo puede estar en UN libro. Si este UID ya estaba
-            // en OTRO documento, la etiqueta se ha sobrescrito → desvincúlalo de aquél y avisa (reasignado).
-            let reasignado = null;
-            if (set['nfc.uid']) {
-                const otro = await db.collection('biblioteca').findOne({ 'nfc.uid': set['nfc.uid'], _id: { $ne: _id } }, { projection: { titulo: 1 } });
+            // ANTI-DUPLICADO: una etiqueta física (UID) solo puede estar en UN sitio. Si este UID ya estaba en OTRO
+            // documento, la etiqueta se ha sobrescrito → desvincúlalo de aquél y avisa (reasignado). Y si era la
+            // etiqueta de una ESTANTERÍA (Y-7), la estantería deja de tenerla (`reasignado_ubicacion`).
+            let reasignado = null, reasignadoUbicacion = null;
+            if (uid) {
+                const otro = await db.collection('biblioteca').findOne({ 'nfc.uid': uid, _id: { $ne: _id } }, { projection: { titulo: 1 } });
                 if (otro) {
-                    await db.collection('biblioteca').updateOne({ _id: otro._id }, { $unset: { nfc: '' } });
+                    await db.collection('biblioteca').updateOne({ _id: otro._id, 'nfc.uid': uid }, { $unset: { nfc: '' } });
                     reasignado = { id: String(otro._id), titulo: otro.titulo || '' };
                 }
+                const est = await db.collection('ubicaciones').findOne({ nfc_uid: uid }, { projection: { ambito: 1, estanteria: 1 } });
+                if (est) {
+                    await db.collection('ubicaciones').updateOne({ _id: est._id, nfc_uid: uid }, { $set: { nfc_uid: null, nfc_grabada: false } });
+                    reasignadoUbicacion = { ambito: est.ambito, estanteria: est.estanteria };
+                }
             }
-            const r2 = await db.collection('biblioteca').updateOne({ _id }, { $set: set });
-            res.json({ ok: r2.matchedCount > 0, vinculada: true, uid: set['nfc.uid'] || null, reasignado });
+            const upd = { $set: set };
+            if (Object.keys(unset).length) upd.$unset = unset;
+            const r2 = await db.collection('biblioteca').updateOne({ _id }, upd);
+            res.json({ ok: r2.matchedCount > 0, vinculada: true, uid: uid || null, reasignado, reasignado_ubicacion: reasignadoUbicacion });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
 
@@ -4282,28 +4359,30 @@ export function rutasPanel() {
     });
 
     // PROXY DE IMAGEN (admin): baja una imagen remota y la sirve desde NUESTRO origen, para poder conformarla
-    // en el navegador (canvas) sin CORS. Solo imágenes, con tope de tamaño y bloqueo de destinos internos (SSRF).
+    // en el navegador (canvas) sin CORS. La descarga la hace `descargarImagenSegura` (encargo 24, Y-4): antes se
+    // comparaba solo el TEXTO del nombre (no veía a qué resolvía el DNS, las IPv6, 0.0.0.0 ni adónde redirigía),
+    // ahora se resuelve y se comprueba cada salto, se conecta a la dirección comprobada, hay tope de bytes durante
+    // la descarga y la imagen se reconoce por sus bytes. Mismos códigos de respuesta que antes.
     r.get('/proxy-imagen', async (req, res) => {
         try {
             if (req.usuario?.rol !== 'admin') return res.status(403).send('solo admin');
             const url = String(req.query.url || '');
-            let u; try { u = new URL(url); } catch { return res.status(400).send('url no válida'); }
-            if (!/^https?:$/.test(u.protocol)) return res.status(400).send('esquema no permitido');
-            const host = u.hostname.toLowerCase();
-            if (/^(localhost|127\.|10\.|192\.168\.|169\.254\.|::1|\[::1\])/.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host))
-                return res.status(400).send('destino no permitido');
-            const ctrl = new AbortController();
-            const to = setTimeout(() => ctrl.abort(), 12000);
-            const up = await fetch(url, { signal: ctrl.signal, redirect: 'follow' });
-            clearTimeout(to);
-            if (!up.ok) return res.status(502).send('no disponible');
-            const ct = up.headers.get('content-type') || '';
-            if (!/^image\//i.test(ct)) return res.status(415).send('no es una imagen');
-            const buf = Buffer.from(await up.arrayBuffer());
-            if (buf.length > 12 * 1024 * 1024) return res.status(413).send('imagen demasiado grande');
-            res.setHeader('Content-Type', ct);
+            let d;
+            try {
+                d = await descargarImagenSegura(url, { timeoutMs: 12000 });
+            } catch (e) {
+                const porCodigo = {
+                    ESQUEMA: [400, 'url o esquema no permitido'], DESTINO_PRIVADO: [400, 'destino no permitido'],
+                    DEMASIADO_GRANDE: [413, 'imagen demasiado grande'], NO_ES_IMAGEN: [415, 'no es una imagen'],
+                };
+                const [estado, texto] = porCodigo[e.codigo] || [502, 'no disponible'];
+                return res.status(estado).send(texto);
+            }
+            const TIPOS = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif' };
+            res.setHeader('Content-Type', TIPOS[d.tipo]);
             res.setHeader('Cache-Control', 'no-store');
-            res.send(buf);
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.send(d.buffer);
         } catch (e) { res.status(500).send('error'); }
     });
 

@@ -35,6 +35,11 @@ Quedan, sin urgencia:
       en DSM (ninguna). El hueco del 30-dic 04:19 («admin», solo un correo fallido) no se puede reconstruir.
 - [ ] Integridad: los programas (`software`) y los libros HTML salen como «docs sin fichero original» aunque su carpeta
       esté completa (36 de 44 el 1-ene) — falso aviso a corregir en `src/integridad.js`.
+- [ ] `/api/proxy-imagen` lleva el testigo de sesión en la dirección (`?token=` en un `<img>` del panel antiguo). Ya
+      no se deja engañar (encargo 24, Y-4: misma descarga segura que el alta), pero falta que use la cookie: propuesta
+      en la respuesta al encargo 24 (servirlo también bajo /recursos). Decisión del propietario / BiblioLud.
+- [ ] Panel antiguo: el etiquetado NFC en lote (`public/app.js` ~L17541/L17595) graba sin mirar lo que ya lleva la
+      etiqueta. El servidor ya quita el número al libro/estantería anterior y lo dice; el aviso previo falta en el panel.
 - [ ] A medio plazo: mover los servicios (biblioteca, acuarelas, web) a un **mini PC** y dejar el NAS solo de almacén.
 
 ---

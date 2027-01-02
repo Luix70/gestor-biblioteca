@@ -7531,3 +7531,61 @@ Credenciales: por un incidente de seguridad en el NAS, ajeno a estos encargos, e
   los enlaces compartidos y los QR de compartir anteriores (las etiquetas NFC no llevan firma y siguen valiendo); el
   cliente tendrá que volver a entrar con la contraseña nueva. Mientras dure, el servidor no es accesible desde fuera
   de la red local.
+
+RESPUESTA AL ENCARGO 24 · 2027-01-02
+(Etiquetas, lomos y portadas del alta. Cada punto comprobado antes en el código actual: los once seguían siendo ciertos.)
+Y-1 · CORREGIDO. Nuevo utils/descarga-segura.js (descargarImagenSegura): solo http/https, sin usuario:clave en la
+  dirección; resuelve el nombre y rechaza toda dirección privada, local, de enlace, reservada o de multidifusión (v4 y
+  v6, también las v4 metidas en v6 y 6to4) EN CADA SALTO (hasta 5 redirecciones, cada una vuelta a resolver y mirar);
+  se conecta a la dirección comprobada (no vuelve a preguntar al DNS); tope de 12 MB mientras descarga; 15 s; y lo que
+  llega tiene que ser jpg, png, webp o gif por sus primeros bytes. servicio-ingesta (copiarArchivos) lo usa para toda
+  imagen con `url` — alta por ISBN y /ingestar —, y ya no importa axios. Probado: 192.168.x, 127.0.0.1, 0.0.0.0, [::1],
+  [::ffff:192.168.1.1], 10.0.0.1.nip.io, el nombre del propio NAS, file:, usuario@ → rechazados; una portada de
+  OpenLibrary (con su redirección) se descarga; una página HTML → «no es imagen»; el tope corta. También en Node 18.
+Y-2 · CORREGIDO. /isbn/alta añade `avisos: [{tipo, origen, url?, motivo, codigo?}]` con cada imagen que no se pudo
+  guardar (vacío si todo fue bien). El alta sigue adelante sin esa imagen, como antes.
+Y-3 · CORREGIDO. `base64` pasa por la misma comprobación que /imagenes/anadir (decodificarImagen: jpg/png/webp por sus
+  bytes, 12 MB como mucho); si no, aviso y no se escribe. El nombre lleva la extensión de su tipo real
+  (portada-1.png, …-1.webp): antes siempre .jpg. Lo que se copia de un fichero local sigue como estaba.
+Y-4 · CORREGIDO A MEDIAS. /proxy-imagen usa la misma función de Y-1: DNS, v6, 0.0.0.0 y cada redirección mirados;
+  errores 400 (esquema o destino no permitido), 413 (demasiado grande), 415 (no es imagen), 502 (no disponible); el
+  tipo de la respuesta sale de los bytes, con nosniff y no-store. Sigue siendo solo de administrador.
+  PENDIENTE: «la cookie en vez del testigo». La cookie de sesión de /recursos va con Path=/recursos y lleva un testigo
+  que /api no acepta, a propósito; el panel antiguo pide /api/proxy-imagen?…&token= dentro de un <img>. Propuesta:
+  servir el proxy también bajo /recursos (p. ej. /recursos-proxy?url=…, con la misma puerta de la cookie y solo admin)
+  y que los clientes pasen a esa; cuando ninguno use ?token= aquí, se quita. Decídelo tú (o BiblioLud) antes de tocarlo.
+Y-5 · CORREGIDO. POST /documentos/:id/nfc busca primero el documento: 404 sin haber tocado a nadie.
+Y-6 · CORREGIDO. Sin `uid` se borra el número anterior (nfc.uid); el uid se guarda sin espacios a los lados.
+Y-7 · CORREGIDO, en los dos sentidos. Vincular a un libro la etiqueta de una estantería se la quita a la estantería
+  (nfc_uid null, nfc_grabada false) y lo dice en un campo nuevo `reasignado_ubicacion: {ambito, estanteria}` (no en
+  `reasignado`, que ya es el libro y no cambia de forma). Al revés, POST /ubicaciones/nfc quita ese número a los
+  libros que lo tuvieran y a otra estantería, y contesta `{ok, reasignado: [{id, titulo}], reasignado_ubicacion}`
+  (antes solo `{ok:true}`). La respuesta del libro añade `uid` (el guardado, o null).
+Y-8 · CORREGIDO. Las dos rutas de lomos (colección y estantería) usan ahora una sola función. Una imagen que falla, o un
+  lote de recortes que falla, o un recorte para el que la respuesta no trae lectura, sale en `fallidos: [{img,
+  posicion, motivo}]` (posición 1..N en lo enviado). Una respuesta que no es JSON cuenta como fallo, no como «sin
+  lomos». Si no se pudo leer NINGUNA imagen: 502 `{ok:false, motivo, fallidos, ia, imagenes_n}`. Si se leyó algo pero
+  no había lomos, sigue ok:true con el aviso, que dice cuántas no se leyeron.
+Y-9 · CORREGIDO (sin rechazar). Se sigue leyendo hasta 60 recortes (colección), 80 (estantería) u 8 fotos, pero si
+  llegan más la respuesta lo dice: `recortado: true, recibidas, max`. No se rechaza porque el panel antiguo manda todos
+  sus recortes y una estantería larga dejaría de funcionar.
+Y-10 · CORREGIDO. Admite `ia: 'todas'` (por defecto, como antes) o `'gratis'` (solo proveedores gratuitos, con
+  conPoliticaIA); otro valor → 400. La respuesta añade `ia: {modo, proveedores, de_pago, sin_ia_por_politica}`. Con
+  'gratis' y las gratuitas agotadas, los lomos salen en `fallidos` con el motivo (y 502 si no se leyó ninguno). Los
+  recortes siguen yendo solo a Gemini (gratis → pago con 'todas'; solo la gratuita con 'gratis').
+Y-11 · CORREGIDO. El número cuenta aparte del título: el del lomo (el impreso que lee la visión, o el de su título:
+  «tomo 3», «Vol. IV», «nº 12», «… III» al final) contra el del libro (volumen_numero; el de su título; y en la
+  estantería también coleccion_numero — en la colección no, porque es lo que se está corrigiendo). Solo entre libros
+  con un GEMELO (mismas palabras de título): en una colección de títulos distintos no cambia nada. Mismo número sube
+  el parecido, otro número lo baja a la mitad. Cada elemento de la propuesta añade `ambiguo` (true si otro libro le
+  quedaba casi igual), y entonces la confianza no pasa de 59. Probado: «Historia de España» ×3 con números 1, 2, 3 →
+  tomos 1, 2, 3 (antes 3, 1, 2 con 100); sin número → ambiguos con 59; «Historia de España III» → tomo 3;
+  «Parte civil», «Vitamina C» o «1984» no se leen como tomos. La lista de libros de una estantería
+  (/ubicaciones/libros) trae además volumen_numero y coleccion_numero.
+Aviso del panel antiguo (no es del servidor): sin tocar. public/app.js sigue grabando etiquetas en lote sin mirar lo que
+  ya llevan; ahora el servidor al menos quita el número al libro o estantería que lo tenía y lo dice.
+Qué cambia para un cliente: campos nuevos `avisos` (alta por ISBN), `uid` y `reasignado_ubicacion` (NFC del libro),
+  `reasignado` y `reasignado_ubicacion` (NFC de estantería), `fallidos`, `ia`, `recortado/recibidas/max` y `ambiguo`
+  (lomos); lomos da 502 cuando no se pudo leer ninguna imagen (antes ok:true vacío) y 400 con un `ia` no válido; las
+  confianzas de tomos indistinguibles bajan a 59; /proxy-imagen da 400/413/415 donde antes daba 502 o servía lo que
+  hubiera. Las imágenes del alta pueden llegar con extensión .png/.webp. SIN DESPLEGAR.

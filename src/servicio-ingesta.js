@@ -3,7 +3,6 @@ import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import axios from 'axios';
 import { procesarRecurso, leerOverride } from './orquestador.js';
 import { procesarCatalogo, actualizarDocumento, buscarDocPorHash, buscarDocPorHashAnterior } from './motor-catalogo.js';
 import { reciclar } from './utils/papelera.js';
@@ -39,6 +38,8 @@ import { conOrigenIA } from './utils/uso-ia.js';
 import { imagenesAPdf } from './utils/escaneo-a-pdf.js';
 import { tituloPorObraDelAutor } from './utils/titulo-autor.js';
 import { repararMojibake } from './utils/mojibake.js';
+import { decodificarImagen } from './utils/imagen-base64.js';
+import { descargarImagenSegura } from './utils/descarga-segura.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ = path.resolve(__dirname, '..');
@@ -135,28 +136,43 @@ async function copiarArchivos(carpetaFs, rutaWeb, rutasOriginales, activos) {
     }
 
     // 2. Materializar imágenes (portada/contraportada/…) y construir imagenes[].
+    //    Lo que llega por base64 o por dirección se COMPRUEBA antes de escribirse (encargo 24, Y-1/Y-3): una
+    //    dirección se baja con `descargarImagenSegura` (solo internet pública, en cada redirección; tope de bytes;
+    //    imagen por sus primeros bytes) y un base64 pasa por `decodificarImagen` (jpg/png/webp, con tope), igual
+    //    que `/documentos/:id/imagenes/anadir`. Lo que no pasa no se guarda y se cuenta en `avisos`.
     const imagenes = [];
+    const avisos = [];
     let portada = null;
     let i = 0;
     for (const a of activos) {
         i++;
-        const nombre = `${a.tipo}-${i}.jpg`;
-        const destino = path.join(carpetaFs, nombre);
         try {
+            let datos = null, ext = 'jpg';
+            if (a.base64) {
+                const d = decodificarImagen(String(a.base64));
+                if (!d) throw new Error('la imagen subida no es jpg, png ni webp, o es demasiado grande');
+                datos = d.buf; ext = d.ext;
+            } else if (a.url) {
+                const d = await descargarImagenSegura(a.url);
+                datos = d.buffer; ext = d.tipo;
+            } else if (!a.rutaOrigen) continue;
+            const nombre = `${a.tipo}-${i}.${ext}`;
+            const destino = path.join(carpetaFs, nombre);
             // Una imagen anterior con este nombre (otra ficha que compartía la carpeta, o la de antes de un
             // re-proceso) va a la Papelera en vez de pisarse.
             if (await fs.stat(destino).then((st) => st.isFile(), () => false)) await reciclar([destino], 'imagen-sustituida-al-catalogar');
-            if (a.base64) await fs.writeFile(destino, Buffer.from(a.base64, 'base64'));
-            else if (a.rutaOrigen) await fs.copyFile(a.rutaOrigen, destino);
-            else if (a.url) {
-                const res = await axios.get(a.url, { responseType: 'arraybuffer', timeout: 15000 });
-                await fs.writeFile(destino, Buffer.from(res.data));
-            } else continue;
+            if (datos) await fs.writeFile(destino, datos);
+            else await fs.copyFile(a.rutaOrigen, destino);
             const rutaImg = `${rutaWeb}/${nombre}`;
             imagenes.push({ ruta: rutaImg, tipo: a.tipo, origen: a.origen });
             if (a.tipo === 'portada' && !portada) portada = rutaImg;
         } catch (e) {
             console.warn(`   ⚠️  Imagen (${a.origen}) no materializada: ${e.message}`);
+            avisos.push({
+                tipo: a.tipo, origen: a.origen || null,
+                ...(a.url ? { url: String(a.url).slice(0, 500) } : {}),
+                motivo: e.message, ...(e.codigo ? { codigo: e.codigo } : {}),
+            });
         }
     }
 
@@ -166,7 +182,7 @@ async function copiarArchivos(carpetaFs, rutaWeb, rutasOriginales, activos) {
     //    en silencio. Ver `utils/permisos.js`. Best-effort: no rompe la catalogación si falla.
     await normalizarPermisos(carpetaFs);
 
-    return { imagenes, portada, originalesOk };
+    return { imagenes, portada, originalesOk, avisos };
 }
 
 /**
@@ -985,9 +1001,12 @@ export async function altaPorISBN({ base = {}, activos = [], contexto = {}, comp
         rc = rutaCatalogo({ ...argsRuta, discriminador: String(resultado._id).slice(-6) });
         carpetaFs = path.join(DIR_CDU, rc.relativa);
     }
-    let imagenes = [], portada = null;
-    try { ({ imagenes, portada } = await copiarArchivos(carpetaFs, rc.web, [], activos)); }
-    catch (e) { console.warn(`[AltaISBN] Imágenes no copiadas: ${e.message}`); }
+    let imagenes = [], portada = null, avisos = [];
+    try { ({ imagenes, portada, avisos } = await copiarArchivos(carpetaFs, rc.web, [], activos)); }
+    catch (e) {
+        console.warn(`[AltaISBN] Imágenes no copiadas: ${e.message}`);
+        if (activos.length) avisos = [{ motivo: `imágenes no copiadas: ${e.message}` }];
+    }
 
     const campos = { ruta_base: rc.web };
     if (imagenes.length) campos.imagenes = imagenes;
@@ -1013,6 +1032,9 @@ export async function altaPorISBN({ base = {}, activos = [], contexto = {}, comp
         cdu: resultado.cdu || documento.cdu, ruta_base: rc.web, portada: portada || null,
         ya_existia: resultado.operacion === 'actualizacion',
         fecha_ingreso: resultado.fecha_ingreso || null, ubicacion: resultado.ubicacion || null,
+        // Lo que se pidió guardar y no se pudo (encargo 24, Y-2): antes solo quedaba en la consola y la respuesta
+        // decía ok con portada null. Vacío cuando todo se guardó.
+        avisos,
     };
 }
 
