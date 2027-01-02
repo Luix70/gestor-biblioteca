@@ -94,15 +94,18 @@ export const CATALOGO_SCRIPTS = [
         params: [] }),
     S({ id: 'reunir-numeros-revista', cat: 'Metadatos y clasificación', escribe: true, aplica: '--ejecutar', peligroso: true,
         resumen: 'Reúne en UNA cabecera los números de una revista repartidos en cabeceras de un solo número',
-        proposito: 'Para los números cuyo FICHERO contiene el texto indicado: los cuelga de la cabecera (la crea si no existe) y borra las que se queden vacías; cambia el título que sea solo un resto del nombre del fichero por «Cabecera nº 73 (enero 2012)»; y pasa la CDU genérica (000) a la indicada o, si no se indica, a la de la cabecera. Caso que lo motivó: 2DArtist 2012, cuya guía se recicló tras el primer número. Si cambia la CDU MUEVE carpetas: ejecutar en el NAS.',
+        proposito: 'Para los números cuyo FICHERO contiene el texto indicado (al menos 4 letras): los cuelga de la cabecera (la crea si no existe) y retira (archivadas) las que se queden vacías; cambia el título que sea solo un resto del nombre del fichero por «Cabecera nº 73 (enero 2012)»; y pasa la CDU genérica (000) a la indicada o, si no se indica, a la de la cabecera. Caso que lo motivó: 2DArtist 2012, cuya guía se recicló tras el primer número. Si cambia la CDU MUEVE carpetas: ejecutar en el NAS. El ENSAYO fija qué números se tocan; aplicar exige el nº esperado del ensayo y deja un diario que «deshacer» devuelve.',
         params: [
             { nombre: 'cabecera', flag: '--cabecera', tipo: 'texto', etiqueta: 'Cabecera (nombre de la revista)', ejemplo: '2DArtist' },
             { nombre: 'fichero', flag: '--fichero', tipo: 'texto', etiqueta: 'Texto que llevan sus nombres de fichero', ejemplo: '2DAIssue' },
             { nombre: 'cdu', flag: '--cdu', tipo: 'texto', etiqueta: 'CDU para los números con 000 (opcional)', ejemplo: '741' },
+            { nombre: 'esperados', flag: '--esperados', tipo: 'numero', etiqueta: 'Nº esperado (obligatorio al aplicar)', ejemplo: '7', ayuda: 'Al aplicar es obligatorio y tiene que ser el número que dio el ensayo.' },
+            { nombre: 'forzaralcance', flag: '--forzar-alcance', tipo: 'switch', etiqueta: 'Forzar alcance (más de 200 números)' },
+            { nombre: 'deshacer', flag: '--deshacer', tipo: 'texto', etiqueta: 'Deshacer un diario (en vez de reunir)', ejemplo: 'logs/diarios/reunir-numeros-revista-2027-01-02T10-00-00.jsonl' },
         ] }),
     S({ id: 'sanear-numeros-revista', cat: 'Metadatos y clasificación', escribe: true, aplica: '--ejecutar', peligroso: true,
         resumen: 'Quita a los números de revista los datos de un LIBRO homónimo (autor, sinopsis, editorial, Dewey) y afina su fecha',
-        proposito: 'Hasta el 15-sep-2026 cada número de revista se buscaba por su TÍTULO en OpenLibrary/Google Books: «11.pdf» de L\'Histoire se llevó la ficha de «11/22/63» de Stephen King (sinopsis, autor, editorial, año, Dewey → CDU). Sin cabecera: todos los números afectados — quita autores (una revista no tiene), la sinopsis que NO habla de la revista, la editorial que no es la de la revista, las categorías de libro, Dewey/LCC, y corrige el año por el del nombre del fichero; conserva lo bueno (las sinopsis de la IA que vio el número, la editorial común) y NO toca lo que parece un libro catalogado como revista (lo lista). Con cabecera: además renombra, fija CDU/editorial/idioma/descripción y rehace fecha, nº y títulos con el periodo y la numeración de la carpeta. Con CDU MUEVE carpetas: ejecutar en el NAS. Después, «limpiar-huerfanos».',
+        proposito: 'Hasta el 15-sep-2026 cada número de revista se buscaba por su TÍTULO en OpenLibrary/Google Books: «11.pdf» de L\'Histoire se llevó la ficha de «11/22/63» de Stephen King (sinopsis, autor, editorial, año, Dewey → CDU). Sin cabecera: todos los números afectados — quita autores (una revista no tiene), la sinopsis que NO habla de la revista, la editorial que no es la de la revista, las categorías de libro, Dewey/LCC, y corrige el año por el del nombre del fichero; conserva lo bueno (las sinopsis de la IA que vio el número, la editorial común) y NO toca lo que parece un libro catalogado como revista (lo lista). Con cabecera: además renombra, fija CDU/editorial/idioma/descripción y rehace fecha, nº y títulos con el periodo y la numeración de la carpeta. Con CDU MUEVE carpetas: ejecutar en el NAS. El ENSAYO fija qué números se tocan: aplicar solo toca esos (y cada uno solo si no cambió). Después, «limpiar-huerfanos».',
         params: [
             { nombre: 'contaminadas', flag: '--contaminadas', tipo: 'switch', etiqueta: 'Todos los números afectados (sin cabecera)' },
             { nombre: 'cabecera', flag: '--cabecera', tipo: 'texto', etiqueta: 'O solo esta cabecera', ejemplo: "l'historie" },
@@ -141,8 +144,12 @@ export const CATALOGO_SCRIPTS = [
         proposito: 'Cuando varios documentos comparten una carpeta y se pisan los sidecars/portadas (el catálogo los tiene bien, solo mal alojados), mueve cada uno a su carpeta adyacente y corrige la BD. No reingesta ni usa IA.', params: [] }),
     S({ id: 'relocalizar-documentos', cat: 'Integridad y disco', escribe: true, aplica: '--ejecutar',
         resumen: 'Corrige ruta_base obsoletas buscando el fichero en el árbol',
-        proposito: 'Cuando la carpeta de un documento no está donde dice la base, busca el fichero por su nombre en el árbol y corrige la ruta (y portada/imágenes). No mueve nada. Si el nombre aparece en varios sitios, no elige: lo señala.',
-        params: [{ nombre: 'coleccion', flag: '--coleccion', tipo: 'texto', etiqueta: 'Id de colección (opcional)', ejemplo: '6a53bbb3c0a40089cd18b956' }] }),
+        proposito: 'Cuando la carpeta de un documento no está donde dice la base, busca el fichero por su nombre en el árbol y corrige la ruta (y portada/imágenes/textos/audios). No mueve nada. Si el nombre aparece en varios sitios, no elige: lo señala. El ENSAYO fija qué fichas y a qué carpeta; aplicar solo hace eso, con diario que «deshacer» devuelve; más de 200, «forzar alcance».',
+        params: [
+            { nombre: 'coleccion', flag: '--coleccion', tipo: 'texto', etiqueta: 'Id de colección (opcional)', ejemplo: '6a53bbb3c0a40089cd18b956' },
+            { nombre: 'forzaralcance', flag: '--forzar-alcance', tipo: 'switch', etiqueta: 'Forzar alcance (más de 200 fichas)' },
+            { nombre: 'deshacer', flag: '--deshacer', tipo: 'texto', etiqueta: 'Deshacer un diario (en vez de relocalizar)', ejemplo: 'logs/diarios/relocalizar-documentos-2027-01-02T10-00-00.jsonl' },
+        ] }),
     S({ id: 'restaurar-originales', cat: 'Integridad y disco', escribe: true, aplica: '--ejecutar',
         resumen: 'Recupera el fichero original desaparecido de la carpeta de un doc',
         proposito: 'Busca el .epub/.pdf que falta en Reintentos/Inbox/Cuarentena y lo copia de vuelta (copia NO destructiva; no borra el respaldo). No toca Mongo.', params: [] }),
@@ -174,20 +181,24 @@ export const CATALOGO_SCRIPTS = [
     // ── Obras, series y colecciones ──────────────────────────────────────────
     S({ id: 'agrupar-en-obra', cat: 'Obras, series y colecciones', escribe: true, aplica: '--ejecutar', peligroso: true,
         resumen: 'Agrupa documentos sueltos en UNA obra multivolumen',
-        proposito: 'Reúne varios documentos bajo una sola CDU y una carpeta (<cdu>/obras/<obra>/vol-N). Para colecciones catalogadas tomo a tomo sin ISBN. Mueve ficheros (nunca borra); si el destino existe, salta ese tomo. ⚠ Copia de seguridad antes de aplicar.',
+        proposito: 'Reúne varios documentos bajo una sola CDU y una carpeta (<cdu>/obras/<obra>/vol-N). Para colecciones catalogadas tomo a tomo sin ISBN. Mueve ficheros (nunca borra); si el destino existe, salta ese tomo; las colecciones que queden vacías se RETIRAN (archivadas). El ENSAYO fija a qué fichas alcanza: aplicar solo toca esas (y cada una solo si no cambió), exige el nº esperado del ensayo y, por encima del tope (200), «forzar alcance». Deja un diario en logs/diarios/ que «deshacer» devuelve. ⚠ Copia de seguridad antes de aplicar.',
         params: [
-            { nombre: 'patron', flag: '--patron', tipo: 'texto', requerido: true, etiqueta: 'Patrón (regex sobre nombre_archivo)', ejemplo: 'Encyclopedie.*cbz$' },
-            { nombre: 'titulo', flag: '--titulo', tipo: 'texto', requerido: true, etiqueta: 'Título de la obra', ejemplo: 'Grabados de la Encyclopédie' },
-            { nombre: 'cdu', flag: '--cdu', tipo: 'texto', requerido: true, etiqueta: 'CDU', ejemplo: '76' },
-            { nombre: 'esperados', flag: '--esperados', tipo: 'numero', etiqueta: 'Nº esperado (red de seguridad)', ejemplo: '16', ayuda: 'Si el patrón no casa exactamente este número, no toca nada.' },
+            { nombre: 'patron', flag: '--patron', tipo: 'texto', etiqueta: 'Patrón (regex sobre nombre_archivo)', ejemplo: 'Encyclopedie.*cbz$' },
+            { nombre: 'titulo', flag: '--titulo', tipo: 'texto', etiqueta: 'Título de la obra', ejemplo: 'Grabados de la Encyclopédie' },
+            { nombre: 'cdu', flag: '--cdu', tipo: 'texto', etiqueta: 'CDU', ejemplo: '76' },
+            { nombre: 'esperados', flag: '--esperados', tipo: 'numero', etiqueta: 'Nº esperado (obligatorio al aplicar)', ejemplo: '16', ayuda: 'Al aplicar es obligatorio y tiene que ser el número que dio el ensayo; si no, no toca nada.' },
+            { nombre: 'forzaralcance', flag: '--forzar-alcance', tipo: 'switch', etiqueta: 'Forzar alcance (más de 200 fichas)' },
+            { nombre: 'deshacer', flag: '--deshacer', tipo: 'texto', etiqueta: 'Deshacer un diario (en vez de agrupar)', ejemplo: 'logs/diarios/agrupar-en-obra-2027-01-02T10-00-00.jsonl' },
         ] }),
     S({ id: 'unificar-serie-revista', cat: 'Obras, series y colecciones', escribe: true, aplica: '--ejecutar', peligroso: true,
         resumen: 'Unifica una serie (colección de números) catalogada a trozos',
-        proposito: 'Un tipo, una CDU, una carpeta (<cdu>/revistas/<issn>/<clave>). El título manda sobre el numero_issue guardado. ⚠ Copia de seguridad antes: toca cientos de documentos.',
+        proposito: 'Un tipo, una CDU, una carpeta (<cdu>/revistas/<issn>/<clave>). El título manda sobre el numero_issue guardado. El ENSAYO fija qué números y a qué carpeta; aplicar solo hace eso (y a cada número solo si no cambió), exige el nº esperado del ensayo y, por encima de 200, «forzar alcance». Deja un diario que «deshacer» devuelve. ⚠ Copia de seguridad antes: toca cientos de documentos.',
         params: [
-            { nombre: 'coleccion', flag: '--coleccion', tipo: 'texto', requerido: true, etiqueta: 'Id de colección', ejemplo: '6a53bbb3c0a40089cd18b956' },
-            { nombre: 'cdu', flag: '--cdu', tipo: 'texto', requerido: true, etiqueta: 'CDU', ejemplo: '741.5' },
-            { nombre: 'esperados', flag: '--esperados', tipo: 'numero', etiqueta: 'Nº esperado (red de seguridad)', ejemplo: '692' },
+            { nombre: 'coleccion', flag: '--coleccion', tipo: 'texto', etiqueta: 'Id de colección', ejemplo: '6a53bbb3c0a40089cd18b956' },
+            { nombre: 'cdu', flag: '--cdu', tipo: 'texto', etiqueta: 'CDU', ejemplo: '741.5' },
+            { nombre: 'esperados', flag: '--esperados', tipo: 'numero', etiqueta: 'Nº esperado (obligatorio al aplicar)', ejemplo: '692', ayuda: 'Al aplicar es obligatorio y tiene que ser el número que dio el ensayo.' },
+            { nombre: 'forzaralcance', flag: '--forzar-alcance', tipo: 'switch', etiqueta: 'Forzar alcance (más de 200 números)' },
+            { nombre: 'deshacer', flag: '--deshacer', tipo: 'texto', etiqueta: 'Deshacer un diario (en vez de unificar)', ejemplo: 'logs/diarios/unificar-serie-revista-2027-01-02T10-00-00.jsonl' },
         ] }),
     S({ id: 'agrupar-hermanos', cat: 'Obras, series y colecciones', escribe: true, aplica: '--ejecutar',
         resumen: 'Agrupa en obras los tomos con nº romano/final en el título',
@@ -313,9 +324,9 @@ export const CATALOGO_SCRIPTS = [
     // ── Imágenes y portadas ──────────────────────────────────────────────────
     S({ id: 'reparar-portadas', cat: 'Imágenes y portadas', escribe: true, aplica: '--ejecutar',
         resumen: 'Repara portadas faltantes / imágenes de carrusel rotas',
-        proposito: 'Poda referencias muertas y re-resuelve la portada con el LECTOR de cada formato (PDF/DjVu/cómic 1ª página, EPUB cubierta declarada, MOBI/AZW por EXTH, CHM imagen del paquete). Si el fichero no da cubierta (Word/RAR/ZIP, CHM de solo texto, MOBI con DRM) o no hay fichero (software/ISO), último recurso: portada REMOTA por ISBN (OpenLibrary + Amazon + Google Books). «forzar» re-extrae aunque exista (exige acotar con id o patrón); «invertir» fuerza la vuelta del negativo.',
+        proposito: 'Poda referencias muertas y re-resuelve la portada con el LECTOR de cada formato (PDF/DjVu/cómic 1ª página, EPUB cubierta declarada, MOBI/AZW por EXTH, CHM imagen del paquete). Si el fichero no da cubierta (Word/RAR/ZIP, CHM de solo texto, MOBI con DRM) o no hay fichero (software/ISO), último recurso: portada REMOTA por ISBN (OpenLibrary + Amazon + Google Books). «forzar» re-extrae aunque exista (exige acotar con id o patrón) y, salvo con id, respeta la portada puesta por el usuario; «invertir» fuerza la vuelta del negativo. «Solo sin portada» se suma a id/patrón. El ENSAYO fija a qué documentos alcanza: aplicar (salvo con id) solo toca esos.',
         params: [
-            { nombre: 'sinportada', flag: '--sin-portada', tipo: 'switch', etiqueta: 'Solo los que NO tienen portada (rápido)' },
+            { nombre: 'sinportada', flag: '--sin-portada', tipo: 'switch', etiqueta: 'Solo los que NO tienen portada (rápido; se suma a id/patrón)' },
             { nombre: 'id', flag: '--id', tipo: 'texto', etiqueta: 'Id de un documento', ejemplo: '6a5e2b291d9c072868af9ff2' },
             { nombre: 'patron', flag: '--patron', tipo: 'texto', etiqueta: 'Patrón (regex sobre nombre_archivo)', ejemplo: 'Encyclopedie.*cbz$' },
             { nombre: 'forzar', flag: '--forzar', tipo: 'switch', etiqueta: 'Re-extraer aunque exista (exige id o patrón)' },
@@ -386,9 +397,29 @@ function valorLimpio(v, { multi = false } = {}) {
 
 // QUIÉN GASTA IA (encargo 21, V-14), para que el panel lo diga antes de lanzar. «puede»: llega al clasificador de
 // CDU, a las descripciones o al agente, que usan la IA como último recurso; «opcional»: solo con su interruptor;
-// «minima»: una llamada de prueba por clave. La rotación de visión usa primero los proveedores gratuitos: Gemini de
-// pago solo si está activado y los gratuitos se han agotado. Lo que no está aquí no usa IA.
+// «minima»: una llamada de prueba por clave; «no»: COMPROBADO que no la usa. La rotación de visión usa primero los
+// proveedores gratuitos: Gemini de pago solo si está activado y los gratuitos se han agotado.
+// Lo que NO está aquí sale `ia: null` («Sin clasificar», encargo 29, AD-2): un script nuevo no se anuncia como
+// gratuito sin que nadie lo haya mirado. Cómo se comprobaron los «no» (2-ene-2027): por sus imports no llegan a
+// utils/vision.js ni a utils/gemini.js; los que sí llegan se miró a mano qué camino siguen —dry-run (modo plan: no
+// inspecciona), completar-sinopsis (sinIA explícito), separar-carpetas-compartidas (re-extracción sin IA),
+// reparar-portadas y diagnosticar-irreparables (solo detectarTipo del orquestador), utilidades (operaciones de disco)—.
+const SIN_IA_COMPROBADO = [
+    'dry-run', 'diagnostico-revistas', 'diagnostico-revistas-libro', 'buscar-sin-autor', 'auditoria-integridad',
+    'muestra-fichero', 'listar-modelos-groq', 'integridad', 'limpiar-huerfanos', 'referencias-colgantes',
+    'regenerar-registros', 'reunir-numeros-revista', 'sanear-numeros-revista', 'completar-sinopsis',
+    'normalizar-permisos', 'separar-carpetas-compartidas', 'relocalizar-documentos', 'restaurar-originales',
+    'organizar-cuarentena', 'reprocesar-cuarentena', 'resolver-duplicados', 'purgar-duplicados', 'purgar-ilegibles',
+    'sanear-catalogo', 'agrupar-en-obra', 'unificar-serie-revista', 'agrupar-hermanos', 'consolidar-obras',
+    'backfill-volumen-tomo', 'consolidar-colecciones', 'unificar-colecciones', 'limpiar-colecciones-falsas',
+    'sanear-colecciones-issn', 'sanear-nombres-serie-issn', 'purgar-multipart', 'reclasificar-libros',
+    'reclasificar-revistas-a-libros', 'reclasificar-revistas-por-senal', 'enriquecer-autores',
+    'separar-autores-fusionados', 'unificar-autores-grafia', 'marcar-autores-basura', 'limpiar-titulos',
+    'recuperar-titulo-original', 'reparar-pdf-como-papel', 'reparar-portadas', 'diagnosticar-irreparables',
+    'corregir-polaridad-cbz', 'utilidades', 'reindexar-busqueda', 'setup-mongo', 'retirar-bne-cdus',
+];
 const IA_POR_SCRIPT = {
+    ...Object.fromEntries(SIN_IA_COMPROBADO.map((id) => [id, 'no'])),
     'verificar-gemini': 'minima',
     'inspeccionar-estructura': 'puede',
     'reparar-cdu-contaminada': 'puede',
@@ -403,7 +434,7 @@ const IA_POR_SCRIPT = {
     'reidentificar-sin-isbn': 'opcional',
 };
 const IA_DETALLE = {
-    no: 'No usa IA.',
+    no: 'No usa IA (comprobado).',
     minima: 'Una llamada mínima de prueba por cada clave configurada (también la de pago, si la hay).',
     puede: 'Puede usar IA como último recurso. La rotación usa primero los proveedores gratuitos; Gemini de pago solo si está activado y los gratuitos se han agotado.',
     opcional: 'Solo usa IA si marcas su opción de IA. Entonces, como la rotación: gratuitos primero, Gemini de pago al final.',
@@ -460,8 +491,9 @@ export function catalogoParaPanel() {
         escribe: !!s.escribe, peligroso: !!s.peligroso, aplica: s.aplica || null,
         // Campos nuevos (encargo 21): si pide la contraseña siempre, y si gasta IA.
         pide_clave: !!s.pideClave,
-        ia: IA_POR_SCRIPT[s.id] || 'no',
-        ia_detalle: IA_DETALLE[IA_POR_SCRIPT[s.id] || 'no'],
+        // Sin clasificar = null (no «no»): quien lo lea debe suponer que PUEDE gastar (encargo 29, AD-2).
+        ia: IA_POR_SCRIPT[s.id] ?? null,
+        ia_detalle: IA_POR_SCRIPT[s.id] ? IA_DETALLE[IA_POR_SCRIPT[s.id]] : 'Sin clasificar',
         params: (s.params || []).map((p) => ({
             nombre: p.nombre, tipo: p.tipo, etiqueta: p.etiqueta, ayuda: p.ayuda || '',
             ejemplo: p.ejemplo || '', requerido: !!p.requerido, multi: !!p.multi,

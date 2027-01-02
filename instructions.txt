@@ -7642,3 +7642,52 @@ Qué cambia para un cliente: el informe de Integridad trae motivos nuevos en has
   comparte carpeta, y /archivos y /arbol ya no los listan. Ninguna respuesta cambia de forma. Hay que repetir el ensayo
   de referencias colgantes antes de --ejecutar. SIN DESPLEGAR. «Reparar» sigue sin pulsarse hasta que lo volváis a
   ejecutar vosotros.
+
+RESPUESTA AL ENCARGO 29 · 2027-01-02
+(Dos señales que faltaban y scripts que llegaban demasiado lejos. Cada punto comprobado antes en el código actual.)
+AD-1 · CORREGIDO. GET /api/version lleva `capacidades`: lista de textos fijos (src/utils/capacidades.js), uno por
+  arreglo. Hoy: `descargas_sin_fichas_anidadas` (AB-4), `carpeta_compartida_sin_ocultos` (AC-8),
+  `scripts_alcance_del_ensayo` (AD-3) y `scripts_ia_sin_clasificar_es_null` (AD-2). Regla: el texto se añade en el
+  MISMO commit que el arreglo, así que lo dice exactamente el código que corre; uno desconocido se pasa por alto, uno
+  que falta es «no». Un texto publicado no cambia de nombre ni de sentido. (AC-8 y AD-* aún no están desplegados:
+  mientras tanto el NAS no los anuncia, que es lo correcto.)
+AD-2 · CORREGIDO. En GET /api/scripts, un script que no está en IA_POR_SCRIPT da `ia: null` y `ia_detalle:
+  'Sin clasificar'`. Los 64 del catálogo están clasificados: 52 llevan su 'no' escrito («No usa IA (comprobado).»).
+  Cómo se comprobó: por sus imports no llegan a utils/vision.js ni utils/gemini.js; los que sí llegan se miraron a
+  mano — dry-run (en modo plan no inspecciona), completar-sinopsis (sinIA explícito), separar-carpetas-compartidas
+  (re-extracción sin IA), reparar-portadas y diagnosticar-irreparables (solo detectarTipo), utilidades (disco) → 'no'.
+  El panel antiguo muestra «Sin clasificar: … (puede gastar)» para un null.
+AD-3 · CORREGIDO.
+  · Común (src/utils/alcance-scripts.js): tope SCRIPT_TOPE_ALCANCE (200, config.js) salvo --forzar-alcance; una línea
+    de máquina «@@ALCANCE n» que el ejecutor del panel recoge → /api/scripts/estado da `alcance` (el último recuento;
+    la línea no va al registro); diario logs/diarios/<script>-<fecha>.jsonl (cada campo antes/después — «no existía»
+    marcado aparte, para QUITAR el campo al deshacer y no ponerlo a null —, cada carpeta o fichero movido, cada grupo
+    retirado o creado) y `deshacerDiario` (al revés; un campo solo si sigue con lo que dejó el script, una carpeta solo
+    si sigue donde la dejó y su sitio de antes está libre, un grupo retirado vuelve desde su copia archivada, uno
+    creado se retira —archivado— si se quedó sin miembros). Probado con base simulada: deshacer devuelve campos y
+    carpeta, y una segunda vez no hace nada.
+  · agrupar-en-obra: el ensayo guarda el guion (qué fichas, con qué tomo y cómo estaban); --ejecutar se niega sin
+    ensayo con los mismos parámetros, exige --esperados = el número del ensayo, y por encima de 200 --forzar-alcance;
+    cada ficha solo si sigue igual. Diario + --deshacer. Las colecciones que se vacían se RETIRAN (archivadas en
+    colecciones_retiradas) en vez de deleteOne. Reescribe también textos, audios e imágenes-objeto ({ruta}), y una
+    carpeta compartida con otra ficha (o con otra dentro) no se mueve. Probado en seco contra la base (16 de la
+    Encyclopédie) y las tres negativas: sin --esperados, con 15, y con otros parámetros que el ensayo.
+  · reunir-numeros-revista: --fichero necesita al menos 4 letras o cifras (con «2D.» se niega); mismo guion, tope,
+    --esperados obligatorio y diario (incluye los que se mueven con la carpeta del número, la cabecera creada o
+    retirada y el inventario de la cabecera). agrupar-docs·asignarColeccion devuelve además `retiradas` (ids).
+  · reparar-portadas: --sin-portada SE SUMA a --id/--patron/--seleccion (antes se ignoraba); --forzar sobre un lote
+    no re-extrae la portada del usuario (su entrada del carrusel con un origen de usuario: manual, foto, subida…) —
+    con --id, sí —; y la portada anterior sin origen o del usuario se queda en el carrusel detrás de la nueva (antes
+    salía de él). Guion: --ejecutar solo toca lo que el ensayo iba a tocar; con --id no hace falta ensayo.
+  · sanear-numeros-revista (ya tenía copia y --restaurar), unificar-serie-revista (también --esperados obligatorio,
+    tope, diario, --deshacer) y relocalizar-documentos (tope, diario, --deshacer; al aplicar vuelve a mirar que la
+    carpeta de antes siga sin estar y la nueva sí): guion del ensayo con sigueIgual.
+  · Catálogo del panel: esas entradas llevan los interruptores «Forzar alcance» y el campo «Deshacer un diario»;
+    patrón/título/CDU de agrupar-en-obra y colección/CDU de unificar-serie-revista dejan de ser «requerido» (con
+    «deshacer» no hacen falta; el script los pide si faltan).
+  · El texto del informe de Integridad para «sin portada» dice ahora: ensayo primero, después --ejecutar.
+Qué cambia para un cliente: /api/version añade `capacidades`; /api/scripts da `ia: null` para uno sin clasificar (hoy
+  ninguno); /api/scripts/estado añade `alcance`; los parámetros nuevos `forzaralcance` (switch) y `deshacer` (texto)
+  en cinco scripts; --ejecutar sin ensayo previo con los mismos parámetros (24 h) falla con «No hay un ensayo válido»
+  en agrupar-en-obra, reunir-numeros-revista, sanear-numeros-revista, unificar-serie-revista, relocalizar-documentos
+  y reparar-portadas (salvo --id). Ninguna respuesta cambia de forma. SIN DESPLEGAR.

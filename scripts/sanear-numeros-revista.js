@@ -53,6 +53,10 @@
  *   node scripts/sanear-numeros-revista.js --restaurar logs/copias-bd/<fichero>.json [--ejecutar]
  *   node scripts/sanear-numeros-revista.js --contaminadas --solo-copia      (solo guarda la copia; no cambia nada)
  *
+ * EL ENSAYO FIJA EL ALCANCE (encargo 29 de BiblioLud, AD-3): el dry-run guarda la lista de números que tocaría (guion
+ * de 24 h, logs/guiones/) y --ejecutar, con los mismos parámetros, solo toca ESOS y cada uno solo si no ha cambiado
+ * desde el ensayo; lo que haya entrado entretanto no se toca. Sin ensayo válido, --ejecutar se niega.
+ *
  * Toca Mongo (y el índice de búsqueda); los sidecars de cada carpeta los regenera después la campaña «sidecars»
  * (ve la fecha_actualizacion). Salvo --cdu, se puede ejecutar desde cualquier máquina. Reanudable: lo ya saneado
  * no tiene nada que retirar. Después, «limpiar-huerfanos» poda los autores y editoriales que se queden sin libros.
@@ -70,6 +74,8 @@ import { tituloDeNumero, tituloEsDelFichero, claveNumero, afinarFechaNumero, per
 import { registrarNumeroEnColeccion } from '../src/utils/colecciones.js';
 import { MES_NUM } from '../src/utils/parsear-nombre.js';
 import { reubicarPorCdu, aplicarCambio, carpetaDeDoc, carpetaExiste } from '../src/mantenimiento/util-mantenimiento.js';
+import { abrirGuion, sigueIgual } from '../src/utils/guion-seco.js';
+import { anunciarAlcance } from '../src/utils/alcance-scripts.js';
 
 const args = process.argv.slice(2);
 const valor = (flag) => { const i = args.indexOf(flag); return i >= 0 && args[i + 1] && !args[i + 1].startsWith('--') ? args[i + 1] : null; };
@@ -289,6 +295,23 @@ async function main() {
     }
     if (!docs.length) { console.log('\n   Nada que sanear.\n'); process.exit(0); }
 
+    // El guion del ensayo: al ejecutar, SOLO los números que vio el ensayo y que siguen como los vio.
+    const guion = abrirGuion('sanear-numeros-revista', { parametros: { version: 2, contaminadas: CONTAMINADAS, cabecera: CABECERA || null, opc: OPC } });
+    const vistoDe = (d) => ({ fecha_actualizacion: d.fecha_actualizacion ?? null, titulo: d.titulo ?? null, cdu: d.cdu ?? null,
+        coleccion: d.coleccion ?? null, ruta_base: d.ruta_base ?? null, autores: d.autores ?? null, editorial: d.editorial ?? null });
+    if (EJECUTAR) {
+        const g = await guion.leer();
+        if (!g) {
+            console.error('\n   ❌ No hay un ensayo válido con estos mismos parámetros (o caducó: 24 h). Lanza primero el ensayo (sin --ejecutar).\n');
+            process.exit(1);
+        }
+        const delEnsayo = new Map(g.acciones.map((a) => [a._id, a.antes]));
+        const antes = docs.length;
+        docs = docs.filter((d) => delEnsayo.has(String(d._id)) && sigueIgual(d, delEnsayo.get(String(d._id))));
+        if (docs.length < antes) console.log(`\n   ${antes - docs.length} número(s) que no estaban en el ensayo o cambiaron desde entonces: no se tocan.`);
+        if (!docs.length) { console.log('\n   Nada que sanear de lo que vio el ensayo.\n'); process.exit(0); }
+    }
+
     // Editorial «de la revista» y nº de números por cabecera, sobre TODOS sus números (no solo los seleccionados).
     const comunPorCab = new Map(), numerosPorCab = new Map();
     for (const id of new Set(docs.map((d) => String(d.coleccion || '')).filter(Boolean))) {
@@ -437,7 +460,10 @@ async function main() {
         console.log('\n   💾 Copia guardada (no se ha cambiado nada): ' + c.ruta + ' · ' + c.numeros + ' número(s) y ' + c.colecciones + ' cabecera(s).\n');
         process.exit(0);
     }
+    anunciarAlcance(plan.length);
     if (!EJECUTAR) {
+        await guion.guardar(plan.map((p) => ({ _id: String(p.doc._id), antes: vistoDe(p.doc) })), { n: plan.length });
+        console.log(`\n   El guion fija ESTOS ${plan.length} número(s): --ejecutar con los mismos parámetros solo tocará estos.`);
         console.log('\n   (DRY-RUN: no se ha tocado nada. Con --ejecutar, ANTES de escribir guarda en logs/copias-bd/ el original de todo lo');
         console.log('    que va a tocar, y se puede deshacer con --restaurar.)\n');
         process.exit(0);
@@ -530,6 +556,7 @@ async function main() {
         }
         if (cabs) console.log(`   ✔ Editorial retirada de ${cabs} cabecera(s) (era la de un libro homónimo).`);
     }
+    await guion.archivar();
     console.log(`   ✔ Números saneados: ${hechos}${fallos ? ` · ⚠️ fallos: ${fallos}` : ''}. Los sidecars los pone al día la campaña «sidecars»; «limpiar-huerfanos» poda los autores/editoriales que queden sin libros.\n`);
     process.exit(fallos ? 1 : 0);
 }

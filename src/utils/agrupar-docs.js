@@ -64,10 +64,11 @@ export async function asignarColeccion(db, ids = [], { coleccionId = null, nombr
     // selectores): copia entera en colecciones_retiradas y fuera (utils/retirar-grupo.js, P-3). Mismo criterio que
     // en obras.
     let vaciadas = 0;
+    const retiradas = [];   // sus ids, para quien lleve un diario (reunir-numeros-revista, encargo 29)
     for (const p of previas) {
-        if (await retirarGrupoVacio(db, 'coleccion', oid(p), { origen: 'asignar-coleccion' })) vaciadas++;
+        if (await retirarGrupoVacio(db, 'coleccion', oid(p), { origen: 'asignar-coleccion' })) { vaciadas++; retiradas.push(p); }
     }
-    return { ok: true, n, coleccion: { _id: String(_id), nombre: nom, tipo: t }, vaciadas };
+    return { ok: true, n, coleccion: { _id: String(_id), nombre: nom, tipo: t }, vaciadas, retiradas };
 }
 
 export async function asignarObra(db, ids = [], { obraId = null, titulo = null } = {}) {

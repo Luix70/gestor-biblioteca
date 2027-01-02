@@ -29,6 +29,9 @@ export function estadoEjecutor() {
         // Con qué se lanzó (encargo 21, V-11): para saber si lo que se aplica es lo que se ensayó.
         argv: actual.argv,
         valores: actual.valores,
+        // A cuántas fichas alcanzó (el último «@@ALCANCE n» que escribió el script; null si no lo dice): encargo 29,
+        // AD-3 — antes solo estaba en la frase del registro, y si cambiaba la frase el cliente no lo sabía.
+        alcance: actual.alcance ?? null,
     };
 }
 
@@ -54,7 +57,7 @@ export function lanzarScript({ id, argv = [], aplicar = false, valores = null })
         env: { ...process.env, LOG_VERBOSE: '1' },
     });
 
-    actual = { id, aplicar, desde: Date.now(), lineas: 0, hijo, terminado: false, codigo: null, argv: [...argv], valores, turno };
+    actual = { id, aplicar, desde: Date.now(), lineas: 0, hijo, terminado: false, codigo: null, argv: [...argv], valores, turno, alcance: null };
 
     // stdout/stderr → buffer de logs, respetando los saltos de línea (buffer parcial entre chunks).
     const volcar = (prefijo) => {
@@ -65,6 +68,9 @@ export function lanzarScript({ id, argv = [], aplicar = false, valores = null })
             resto = trozos.pop();   // la última puede estar incompleta
             for (const l of trozos) {
                 if (l.trim() === '') continue;
+                // Línea de máquina del alcance (utils/alcance-scripts·anunciarAlcance; puede llevar delante la hora).
+                const mA = /@@ALCANCE (\d+)\s*$/.exec(l);
+                if (mA) { if (actual) actual.alcance = Number(mA[1]); continue; }
                 anotar(`${prefijo}${l}`);
                 if (actual) actual.lineas++;
             }

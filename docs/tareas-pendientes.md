@@ -185,6 +185,15 @@ instructions.txt «ENCARGOS I/J/K» y «AUTORES CON EL ROL PEGADO».
   con el alternativo sucio) → `--ejecutar`
 - [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt «ENCARGOS I/J/K»)
 
+### 0.48709 Encargos 24, 28 y 29 de BiblioLud (2-ene) — desplegar
+- Sin datos que tocar. Tras desplegar: repetir el ENSAYO de `referencias-colgantes` (guion versión 2, encargo 28)
+  antes de cualquier `--ejecutar`; «Reparar» de Integridad sigue sin pulsarse hasta que BiblioLud lo verifique.
+- Encargo 29: los seis scripts de lote (agrupar-en-obra, reunir-numeros-revista, sanear-numeros-revista,
+  unificar-serie-revista, relocalizar-documentos, reparar-portadas) ya NO aplican sin un ensayo previo con los mismos
+  parámetros (24 h), y los de obras/revistas piden `--esperados` y, por encima de 200, `--forzar-alcance`. Sus
+  diarios quedan en `logs/diarios/` (`--deshacer <diario>`). Un script nuevo del catálogo sale «Sin clasificar» de
+  IA hasta que se añada a `IA_POR_SCRIPT` (catalogo-scripts.js).
+
 ### 0.48708 Encargo 27 de BiblioLud: Integridad, lecturas de admin y descargas anidadas (31-dic) — desplegar
 La reparación de Integridad se llevaba la carpeta entera de la ficha repetida (AB-1) y decidía con una foto vieja
 (AB-2); un invitado leía rutas de admin con mayúsculas o barra final (AB-3, ABIERTO EN PRODUCCIÓN hasta desplegar);

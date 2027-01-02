@@ -82,7 +82,7 @@ const CATEGORIAS = [
         clave: 'docsSinPortada', lista: 'docsSinPortada', auto: false,
         etiqueta: 'Documentos sin portada',
         que: 'Documentos que no tienen imagen de portada. NO es una pérdida —el fichero está y se lee—, es cosmético: la ficha sale en blanco en el catálogo.',
-        hacer: 'Primero `node scripts/reparar-portadas.js --sin-portada --ejecutar`, que la saca del propio fichero (1.ª página del PDF/DjVu/cómic, cubierta del EPUB, carátula ID3 del audiolibro o una imagen suelta de su carpeta). Lo que quede es que esa imagen NO existe en ninguna parte (típico: .chm, y audiolibros cuyos mp3 no traen carátula) → ponla a mano desde la ficha. En el panel, «↗ ver en Catálogo» los abre todos juntos.',
+        hacer: 'Primero `node scripts/reparar-portadas.js --sin-portada` (ensayo: fija a cuáles alcanza) y después lo mismo con `--ejecutar`, que la saca del propio fichero (1.ª página del PDF/DjVu/cómic, cubierta del EPUB, carátula ID3 del audiolibro o una imagen suelta de su carpeta). Lo que quede es que esa imagen NO existe en ninguna parte (típico: .chm, y audiolibros cuyos mp3 no traen carátula) → ponla a mano desde la ficha. En el panel, «↗ ver en Catálogo» los abre todos juntos.',
     },
     {
         clave: 'rutaBaseCompartida', lista: 'rutaBaseCompartida', auto: false,

@@ -32,6 +32,12 @@
  *   node scripts/reparar-portadas.js --forzar --desde 2026-08-30 --ejecutar           (re-extrae los de esa fecha en adelante)
  *   node scripts/reparar-portadas.js --ejecutar        (aplica; combinable con --sin-portada / --id / --seleccion / --desde / --ultimos)
  *
+ * EL ENSAYO FIJA EL ALCANCE (encargo 29 de BiblioLud, AD-3): el dry-run guarda en un guion (24 h) los documentos en
+ * los que haría algo, con su portada y su carrusel de entonces; --ejecutar con los mismos parámetros solo toca ESOS y
+ * cada uno solo si no cambió. Sin ensayo válido, --ejecutar se niega — salvo con --id (un documento que nombras tú).
+ * `--sin-portada` se SUMA a --id/--patron/--seleccion (antes se ignoraba), y `--forzar` sobre un lote NO re-extrae
+ * la portada que puso el usuario (manual, foto del alta, subida: su entrada del carrusel lo dice); con --id, sí.
+ *
  * Progreso: imprime una línea [i/N] por documento. Con `docker exec` AÑADE -t, si no Node bufferiza la salida
  * al no haber TTY y parece congelado: `docker exec -t gestor-biblioteca node scripts/reparar-portadas.js …`
  */
@@ -56,6 +62,9 @@ import { leerPaginaComic } from '../src/utils/comic-paginas.js';
 import { corregirPolaridadBuffer, invertirPngBuffer } from '../src/utils/png-polaridad.js';
 import { reducirPngBuffer } from '../src/utils/reducir-png.js';
 import { leerMetadatosAudio } from '../src/utils/lector-audio.js';
+import { esImagenDeSistema, esImagenDeUsuario } from '../src/utils/origen-imagen.js';
+import { abrirGuion, sigueIgual } from '../src/utils/guion-seco.js';
+import { anunciarAlcance } from '../src/utils/alcance-scripts.js';
 
 const EJECUTAR = process.argv.includes('--ejecutar');
 const idArg = (() => { const i = process.argv.indexOf('--id'); return i >= 0 ? process.argv[i + 1] : null; })();
@@ -211,7 +220,10 @@ async function main() {
         ? { _id: new ObjectId(idArg) }
         : idsSeleccion ? { _id: { $in: idsSeleccion } }
         : patronArg ? { nombre_archivo: { $regex: patronArg, $options: 'i' } }
-        : soloSinPortada ? { $or: [{ portada: null }, { portada: { $exists: false } }, { portada: '' }] } : {};
+        : {};
+    // `--sin-portada` SE SUMA a lo anterior (encargo 29, AD-3): con --patron o --id se ignoraba y el script revisaba
+    // —y con --forzar re-extraía— también los que SÍ tenían portada.
+    if (soloSinPortada) filtro.$or = [{ portada: null }, { portada: { $exists: false } }, { portada: '' }];
     // Acotar por FECHA DE INGRESO (combinable con lo anterior): --desde AAAA-MM-DD.
     if (desdeArg) {
         const d = new Date(desdeArg);
@@ -239,14 +251,37 @@ async function main() {
     let cur = col.find(filtro, { projection: { _id: 1 } });
     if (ultimosN) cur = cur.sort({ fecha_ingreso: -1 }).limit(ultimosN);
     else if (primerosN) cur = cur.sort({ fecha_ingreso: 1 }).limit(primerosN);
-    const ids = (await cur.toArray()).map((d) => d._id);
-    console.log(`${EJECUTAR ? '⚙️  EJECUCIÓN' : '🔍 DRY-RUN'} · ${ids.length} documento(s) a revisar${idArg ? ` (id ${idArg})` : ''}\n`);
+    let ids = (await cur.toArray()).map((d) => d._id);
+
+    // El guion: el ensayo apunta en qué documentos haría algo (y cómo los vio); al ejecutar, solo esos.
+    const guion = abrirGuion('reparar-portadas', { parametros: {
+        version: 2, id: idArg, patron: patronArg, seleccion: selArg, desde: desdeArg, ultimos: ultimosN, primeros: primerosN,
+        sinPortada: soloSinPortada, forzar: FORZAR, invertir: INVERTIR,
+    } });
+    const vistoDe = (d) => ({ portada: d.portada ?? null, imagenes: d.imagenes ?? null, nombre_archivo: d.nombre_archivo ?? null });
+    let delEnsayo = null;
+    if (EJECUTAR && !idArg) {
+        const g = await guion.leer();
+        if (!g) {
+            console.error('⛔ No hay un ensayo válido con estos mismos parámetros (o caducó: 24 h). Lanza primero el ensayo (sin --ejecutar).');
+            process.exit(1);
+        }
+        delEnsayo = new Map(g.acciones.map((a) => [a._id, a.antes]));
+        ids = [...delEnsayo.keys()].map((i) => new ObjectId(i));
+    }
+    const accionesEnsayo = [];
+    console.log(`${EJECUTAR ? '⚙️  EJECUCIÓN' : '🔍 DRY-RUN'} · ${ids.length} documento(s) a revisar${idArg ? ` (id ${idArg})` : ''}${delEnsayo ? ' (los del ensayo)' : ''}\n`);
 
     const st = { revisados: 0, conImagenesRotas: 0, sinPortada: 0, reusadas: 0, extraidas: 0, irreparables: 0, docsTocados: 0 };
     for (const _id of ids) {
         const doc = await col.findOne({ _id }, { projection: proj });
         if (!doc) continue;
         st.revisados++;
+        if (delEnsayo && !sigueIgual(doc, delEnsayo.get(String(_id)))) {
+            process.stdout.write(`${doc._id} · ${(doc.titulo || '(sin título)').slice(0, 60)} → cambió desde el ensayo: se salta\n`);
+            st.cambiados = (st.cambiados || 0) + 1;
+            continue;
+        }
         const carpeta = carpetaDeDoc(doc);
         const imgs = Array.isArray(doc.imagenes) ? doc.imagenes : [];
 
@@ -262,11 +297,25 @@ async function main() {
 
         if (!FORZAR && !rotas.length && portadaOk) continue; // nada que reparar
 
+        // La portada que PUSO EL USUARIO (manual, foto del alta, subida…: su entrada del carrusel lo dice) no se
+        // re-extrae con --forzar sobre un lote (encargo 29, AD-3); con --id, sí: es ese libro y lo has pedido tú.
+        // Sin origen no se salta (fichas antiguas), pero tampoco se pierde: se queda en el carrusel (más abajo).
+        const origenPortada = imgs.find((im) => im && String(im.ruta || '').split('?')[0] === String(doc.portada || '').split('?')[0])?.origen || null;
+        if (FORZAR && portadaOk && !idArg && origenPortada && esImagenDeUsuario(origenPortada) && !rotas.length) {
+            const pos = `[${String(st.revisados).padStart(String(ids.length).length)}/${ids.length}]`;
+            process.stdout.write(`${pos} ${doc._id} · ${(doc.titulo || '(sin título)').slice(0, 60)} → portada del usuario (${origenPortada}): no se re-extrae sin --id\n`);
+            st.delUsuario = (st.delUsuario || 0) + 1;
+            continue;
+        }
+        const portadaDelUsuario = !!origenPortada && esImagenDeUsuario(origenPortada);
+
         const set = {};
         if (rotas.length) { st.conImagenesRotas++; set.imagenes = validas; }
 
         let accion = '', motivo = '';
-        if (FORZAR || !portadaOk) {
+        // Con --forzar sobre un lote, la portada del usuario que sigue en disco no entra aquí (solo se podan las rotas).
+        const forzarEsta = FORZAR && !(portadaDelUsuario && portadaOk && !idArg);
+        if (forzarEsta || !portadaOk) {
             if (!portadaOk) st.sinPortada++;
             // Al FORZAR no se reusa nada del carrusel: esas imágenes son precisamente las que están mal.
             // Se vuelve al fichero original, que es el que se ha corregido.
@@ -284,7 +333,9 @@ async function main() {
                 if (Buffer.isBuffer(buf) && buf.length) {
                     const { web } = await escribirImagen(carpeta, webDeDoc(doc), buf, 'portada');
                     set.portada = web;
-                    const resto = FORZAR ? validas.filter((im) => im.ruta !== doc.portada) : validas;
+                    // La portada anterior solo sale del carrusel si la generó el sistema (se puede volver a sacar);
+                    // la del usuario o la de origen desconocido se queda, detrás de la nueva: nunca se pierde.
+                    const resto = FORZAR ? validas.filter((im) => im.ruta !== doc.portada || !esImagenDeSistema(im.origen)) : validas;
                     set.imagenes = [{ ruta: web, tipo: 'portada', origen: 'reparacion' }, ...resto];
                     accion = 'extraer';
                 } else {
@@ -310,13 +361,13 @@ async function main() {
         const unset = {};
         if (EJECUTAR && accion === 'irreparable' && doc.portada && !portadaOk) unset.portada = '';
 
-        const marca = `${!portadaOk || FORZAR ? '🖼️ ' : ''}${rotas.length ? `🧹${rotas.length} ` : ''}`;
+        const marca = `${!portadaOk || forzarEsta ? '🖼️ ' : ''}${rotas.length ? `🧹${rotas.length} ` : ''}`;
         const cola = set.portada
             ? ` → portada (${accion === 'extraer' ? 'extraída de la 1.ª página' : 'reusada'}): ${path.basename(String(set.portada))}`
             : accion === 'extraer' ? ' → se extraería la portada de su fichero (ejecuta con --ejecutar)'
             // Al FORZAR también hay que decir por qué NO se pudo: si no, un documento con portada válida
             // que falla al re-extraer no imprimiría nada y parecería que ha ido bien.
-            : (!portadaOk || FORZAR ? ` → SIN reparar: ${motivo || 'no tiene imágenes válidas ni fichero original'}${unset.portada === '' ? ' (se retira la referencia rota)' : ''}` : '');
+            : (!portadaOk || forzarEsta ? ` → SIN reparar: ${motivo || 'no tiene imágenes válidas ni fichero original'}${unset.portada === '' ? ' (se retira la referencia rota)' : ''}` : '');
 
         // Contador i/N: rasterizar la 1.ª página de un PDF tarda segundos, así que sin saber cuánto queda el
         // proceso PARECE colgado. Se escribe por stdout directamente (no console.log) por si algún import
@@ -324,6 +375,8 @@ async function main() {
         const pos = `[${String(st.revisados).padStart(String(ids.length).length)}/${ids.length}]`;
         process.stdout.write(`${pos} ${marca}${doc._id} · ${(doc.titulo || '(sin título)').slice(0, 60)}${cola}\n`);
 
+        // Lo que el ensayo haría (algo que sanear o una portada que sacar): al guion, con cómo lo vio.
+        if (!EJECUTAR && (Object.keys(set).length || accion === 'extraer' || (accion === 'irreparable' && doc.portada && !portadaOk))) accionesEnsayo.push({ _id: String(doc._id), antes: vistoDe(doc) });
         if (EJECUTAR && (Object.keys(set).length || Object.keys(unset).length)) {
             await col.updateOne({ _id }, {
                 ...(Object.keys(set).length ? { $set: set } : {}),
@@ -340,8 +393,18 @@ async function main() {
     console.log(`     · reusando imagen : ${st.reusadas}`);
     console.log(`     · extrayendo pág. : ${st.extraidas}`);
     console.log(`     · irreparables    : ${st.irreparables}  (sin imágenes válidas ni fichero original)`);
+    if (st.cambiados) console.log(`  cambiados tras ensayo: ${st.cambiados}  (no se tocan)`);
+    if (st.delUsuario) console.log(`  portada del usuario  : ${st.delUsuario}  (no re-extraída: solo con --id)`);
     console.log(`  documentos tocados   : ${st.docsTocados}`);
-    if (!EJECUTAR) console.log('\n▶ Ejecuta con --ejecutar para aplicar (haz COPIA DE SEGURIDAD de la BD antes).');
+    if (!EJECUTAR) {
+        anunciarAlcance(accionesEnsayo.length);
+        await guion.guardar(accionesEnsayo, { n: accionesEnsayo.length });
+        console.log(`\n▶ El guion fija ESTOS ${accionesEnsayo.length} documento(s). Ejecuta con --ejecutar (mismos parámetros) para aplicar`);
+        console.log('  (haz COPIA DE SEGURIDAD de la BD antes).');
+    } else {
+        anunciarAlcance(ids.length);
+        if (delEnsayo) await guion.archivar();
+    }
     process.exit(0);
 }
 

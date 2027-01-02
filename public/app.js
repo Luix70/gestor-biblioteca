@@ -12357,10 +12357,13 @@ function renderScriptFicha() {
       : '<span style="color:#2d7d46">👁 solo lectura</span>';
   const tieneAplicar = !!x.aplica;
   // Si gasta IA, dicho ANTES de lanzar (encargo 21, V-14).
+  // `ia: null` = nadie lo ha clasificado (encargo 29, AD-2): se avisa como si pudiera gastar.
   const iaHtml =
-    x.ia && x.ia !== 'no'
-      ? `<div style="font-size:12px;margin:2px 0 6px;color:#7d3c98">🤖 ${esc(x.ia_detalle || 'Puede usar IA.')}</div>`
-      : '';
+    x.ia === null
+      ? '<div style="font-size:12px;margin:2px 0 6px;color:#7d3c98">🤖 Sin clasificar: no se ha comprobado si usa IA (puede gastar).</div>'
+      : x.ia && x.ia !== 'no'
+        ? `<div style="font-size:12px;margin:2px 0 6px;color:#7d3c98">🤖 ${esc(x.ia_detalle || 'Puede usar IA.')}</div>`
+        : '';
 
   const paramsHtml = (x.params || [])
     .map((p) => {

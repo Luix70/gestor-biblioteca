@@ -221,6 +221,7 @@ export const AJUSTES = {
     CAMBIAR_TIPO_MAX: 5000,                    // tope de fichas por llamada a «🔀 Cambiar tipo» (413 por encima)
     LOTE_ACCION_MAX: 5000,                     // tope de `ids` en cualquier POST /documentos|autores|editoriales/… (413 por encima)
     PORTADA_LOTE_MAX: 300,                     // tope de fichas en «portada común» (POST /documentos/portada-lote espera a acabar; 413 por encima)
+    SCRIPT_TOPE_ALCANCE: 200,                  // fichas que un script de reparación (agrupar-en-obra, reunir-numeros-revista…) cambia de una vez sin --forzar-alcance (encargo 29, AD-3)
     // Utilidades del Inbox (encargo 23 de BiblioLud, 31-dic). «comprimir» escribe un zip STORE en streaming (poca RAM),
     // pero una carpeta enorme tardaría horas y ocuparía el doble en disco mientras tanto: por encima, se niega.
     COMPRIMIR_MAX_BYTES: 3 * 1024 * 1024 * 1024,

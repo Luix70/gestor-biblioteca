@@ -10,6 +10,7 @@ axios.defaults.timeout = Number(process.env.HTTP_TIMEOUT_MS || 20000);
 import express from 'express';
 import multer from 'multer';
 import { empezarSubida, catalogando, unidadHecha, terminarSubida, pasaASegundoPlano, terminaSegundoPlano } from './utils/subidas-en-curso.js';
+import { CAPACIDADES } from './utils/capacidades.js';
 import fs from 'fs/promises';
 import { readFileSync } from 'node:fs';
 import fsSync from 'node:fs';
@@ -223,7 +224,8 @@ app.post('/api/logout', (req, res) => {
 app.get('/api/usuarios', (req, res) => res.json({ usuarios: listarUsuarios() }));
 // Versión desplegada («v1.<serie>»): PÚBLICA (antes de la puerta) para poder mostrarla en el pie del menú
 // incluso antes del login. Sin datos sensibles (solo etiqueta/commit/rama).
-app.get('/api/version', (req, res) => res.json({ ok: true, ...versionApp(), recursos_con_sesion: recursosConSesion() }));
+// `capacidades` (encargo 29, AD-1): qué arreglos lleva ESTE código, en textos fijos (utils/capacidades.js).
+app.get('/api/version', (req, res) => res.json({ ok: true, ...versionApp(), recursos_con_sesion: recursosConSesion(), capacidades: CAPACIDADES }));
 // ¿ESTÁ OCUPADO? Semáforo para la COPIA DE SEGURIDAD (`scripts/sincronizar-copia.sh`, lanzado por el
 // Programador de tareas de DSM FUERA del contenedor). El script pregunta antes de arrancar el rsync y se
 // vuelve a dormir si la casa está trabajando — no por corrección (la ingesta escribe a `.tmp-…` y solo hace
