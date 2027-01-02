@@ -7757,3 +7757,44 @@ Qué cambia para un cliente: 409 al rehacer una descripción protegida; dessella
   compartir sin `ttlMs` da 400; /ingestar añade `avisos_formulario`; reingestar puede dar VARIOS_DOCUMENTOS;
   /colecciones admite limite/desde y la cabecera X-Total-Count. Las demás respuestas solo añaden campos. Tras
   desplegar hace falta setup-mongo y la primera pasada de recuentos (la campaña la hace sola). SIN DESPLEGAR.
+
+RESPUESTA AL ENCARGO 31 · 2027-01-02
+(Estrellas y adultos de obras, colecciones y revistas. Cada punto comprobado antes en el código actual.)
+AF-1 · CORREGIDO. En GET /catalogo, la tarjeta que representa a una obra colapsada (agrupar, con más de un tomo) o a
+  una revista colapsada (cabeceras) trae `grupo_valoracion` (0 si no tiene) y `grupo_nsfw` (true/false), los de la
+  obra o la colección; las demás tarjetas no los traen. Una lectura de obras y otra de colecciones para toda la página.
+  De paso: las portadas de la cubierta apilada (`obra_portadas`, `cabecera_portadas`) ya solo salen de tomos o números
+  que esa sesión puede ver — en una obra sin marcar con un tomo marcado, un invitado veía su portada ahí.
+AF-2 · CORREGIDO. POST /obras/:id/nsfw y /colecciones/:id/nsfw añaden `miembros` (los que tiene el conjunto);
+  `propagado` sigue siendo los que cambian.
+AF-3 · PASOS 1-2 HECHOS; 3-5 PENDIENTES (el filtro NO ha cambiado: un invitado sigue sin ver nada de un conjunto marcado).
+  Paso 1, la herencia: una sola función (src/utils/nsfw-herencia.js · nsfwAlEntrar / marcarEntrantesEnConjunto) pone
+  `nsfw: true` al documento que ENTRA en una obra o colección marcada — nunca al que ya estaba dentro (un desmarcado a
+  mano sigue desmarcado) y nunca por encima de un `nsfw` que pone quien llama (la edición a mano manda). Está en:
+  agrupar en colección y en obra (agrupar-docs), fundir colecciones y obras (solo los que vienen de fuera; la
+  respuesta añade `marcados_adultos`), TODAS las tareas del Conformador (aplicarCambio: cubre tareas.js L187 y L480),
+  enriquecer a fondo (con su `deshacer`), re-enriquecer, emparejar portadas, completar arXiv (revista), unir
+  versiones (si el principal hereda la colección de una versión), la actualización de una ficha existente en la
+  ingesta (motor-catalogo, los tres caminos; el alta ya lo hacía), referencias colgantes (y su diario lo deshace) y
+  el script agrupar-en-obra (también en su diario). La edición de la ficha no cambia obra ni colección. Los scripts
+  antiguos de una sola vez (consolidar-*, reparar-*, migrar-*…) no se han tocado: ya están ejecutados, y el ensayo del
+  paso 2 es la red que los vigila.
+  Paso 2, el ensayo: scripts/nsfw-miembros-de-conjuntos.js (no escribe nada en la base; informe en logs/informes con
+  cada conjunto, sus miembros sin marcar separados en «sin campo» y «false», con título e _id). Lanzado hoy contra la
+  base: 0 obras marcadas, 7 colecciones marcadas y NINGÚN miembro sin marcar en ellas. Hoy la regla nueva no haría
+  visible nada.
+  Paso 3, la migración, en el mismo script: --excepto <lista> (los que desmarcó el propietario; vale el propio informe
+  recortado), --esperados, --forzar-alcance por encima de 200, copia de la base < 24 h, cada documento vuelto a
+  mirar, diario y --deshacer. Con el ensayo de hoy no hay nada que migrar.
+  Paso 4: el mismo ensayo con el mismo --excepto dice «Quedarían visibles: solo los señalados ✔» o cuántos sobran.
+  Paso 5 (filtro, las dos copias de /recursos y las comprobaciones de los conjuntos): sin hacer. Espera a que esté
+  desplegado el paso 1, a repetir el ensayo en el NAS y a que el propietario conteste la pregunta de «Por confirmar»
+  (¿aparece para un invitado una obra o colección marcada con algún miembro visible?). AC-8 ya está corregido
+  (encargo 28), aún sin desplegar.
+AF-4 · CORREGIDO (con AE-10 del encargo 30). `valoracion` siempre, también 0, en los tomos de GET /obras/:id, los
+  miembros de GET /colecciones/:id, las fichas de autor y de editorial, y GET /ubicaciones/libros (donde `nsfw` va
+  como true/false).
+Capacidades nuevas: catalogo_marcas_del_grupo, nsfw_conjunto_miembros, nsfw_al_entrar_en_conjunto, valoracion_siempre.
+Qué cambia para un cliente: campos añadidos (grupo_valoracion, grupo_nsfw, miembros, marcados_adultos); en
+  /ubicaciones/libros `nsfw` es siempre booleano y `valoracion` numérica; un documento que entra en un conjunto
+  marcado queda marcado. Ninguna respuesta cambia de forma. SIN DESPLEGAR.

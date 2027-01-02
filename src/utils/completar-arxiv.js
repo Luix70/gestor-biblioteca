@@ -39,6 +39,7 @@ import { SEGMENTO_DE_TIPO } from './rutas.js';
 import { extraerMetadatosPdf } from './lector-pdf.js';
 import { carpetaDeDoc, archivoOriginal, reubicarPorCdu, aplicarCambio } from '../mantenimiento/util-mantenimiento.js';
 import { arxivDeTitulo, arxivDeNombre, normalizarArxiv, cduDeArxiv, materiasDeArxiv, tipoArxiv } from './arxiv-id.js';
+import { nsfwAlEntrar } from './nsfw-herencia.js';
 
 const ORIGEN = 'arxiv';
 const vacio = (v) => v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
@@ -238,9 +239,9 @@ export async function completarDesdeArxiv(db, doc, ficha, { aplicar = false, idi
                 if (cr.volumen) cita.volumen = cr.volumen;
                 if (cr.numero) cita.numero = cr.numero;
                 if (cr.paginas) cita.paginas = cr.paginas;
-                await bib.updateOne({ _id: doc._id }, {
-                    $set: { coleccion: _id, ...(cr.revista ? { coleccion_nombre: cr.revista } : {}), ...(Object.keys(cita).length ? { articulo: { ...(actual.articulo || {}), ...cita } } : {}) },
-                });
+                const setRevista = { coleccion: _id, ...(cr.revista ? { coleccion_nombre: cr.revista } : {}), ...(Object.keys(cita).length ? { articulo: { ...(actual.articulo || {}), ...cita } } : {}) };
+                await nsfwAlEntrar(db, doc._id, setRevista);   // a una revista marcada para adultos, marcado (AF-3)
+                await bib.updateOne({ _id: doc._id }, { $set: setRevista });
                 avisos.push(`en la revista «${cr.revista || issn}»`);
             }
         }

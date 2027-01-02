@@ -43,4 +43,14 @@ export const CAPACIDADES = Object.freeze([
     // AE-8 (encargo 30): GET /trafico-atlas?dias=1-90 (con horas donde se guardaron) y GET /registro/por-dia
     // (accesos, fallidos por dirección y acciones de administrador, que ahora se registran).
     'actividad_por_dia',
+    // AF-1 (encargo 31): en GET /catalogo, la tarjeta que representa a una obra o una revista colapsada trae
+    // `grupo_valoracion` y `grupo_nsfw` (los del conjunto).
+    'catalogo_marcas_del_grupo',
+    // AF-2 (encargo 31): POST /obras/:id/nsfw y /colecciones/:id/nsfw devuelven `miembros` además de `propagado`.
+    'nsfw_conjunto_miembros',
+    // AF-3 paso 1 (encargo 31): todo camino que mete un documento en una obra o colección marcada le pone nsfw:true
+    // (solo al entrar). El filtro de invitados AÚN oculta por la marca del conjunto (paso 5, pendiente).
+    'nsfw_al_entrar_en_conjunto',
+    // AF-4 (encargo 31): `valoracion` siempre (0 si no tiene) en tomos, miembros y estanterías.
+    'valoracion_siempre',
 ]);

@@ -13,6 +13,7 @@ import { resolverObra, registrarVolumenEnObra, reconstruirInventarioObra } from 
 import { claveNumero } from './revistas.js';
 import { retirarGrupoVacio } from './retirar-grupo.js';
 import { recontarColeccionesSinFallar } from './recuentos-colecciones.js';
+import { nsfwAlEntrar } from './nsfw-herencia.js';
 
 const oid = (id) => (ObjectId.isValid(id) ? new ObjectId(id) : null);
 
@@ -55,6 +56,7 @@ export async function asignarColeccion(db, ids = [], { coleccionId = null, nombr
             if (Number.isFinite(propio)) { if (propio > maxLibro) maxLibro = propio; } // conserva el suyo
             else set.coleccion_numero = String(++maxLibro);                            // siguiente de la serie
         }
+        await nsfwAlEntrar(db, doc._id, set);   // a una colección marcada, marcado (AF-3)
         await bib.updateOne({ _id: doc._id }, { $set: set });
         if (t === 'revista') await registrarNumeroEnColeccion(db, _id, {
             clave: set.clave_numero || null, 'año': doc.año_edicion ?? null, mes: doc.mes_publicacion ?? null, numero_issue: doc.numero_issue ?? null,
@@ -98,7 +100,8 @@ export async function asignarObra(db, ids = [], { obraId = null, titulo = null }
         // MOVER a otra obra: `obra_titulo` se REEMPLAZA y `volumen_numero` se CONSERVA (el tomo 3 sigue siendo
         // el 3 en su nueva obra; renumerar a ciegas sería peor que dejarlo). tipo_recurso:'libro' porque un
         // tomo de una obra multivolumen lo es por definición.
-        await bib.updateOne({ _id: doc._id }, { $set: { obra: _id, obra_titulo: tit, tipo_recurso: 'libro', fecha_actualizacion: new Date() } });
+        const setObra = await nsfwAlEntrar(db, doc._id, { obra: _id, obra_titulo: tit, tipo_recurso: 'libro', fecha_actualizacion: new Date() });   // AF-3
+        await bib.updateOne({ _id: doc._id }, { $set: setObra });
         await registrarVolumenEnObra(db, _id, doc.volumen_numero ?? null, doc._id);
         n++;
     }

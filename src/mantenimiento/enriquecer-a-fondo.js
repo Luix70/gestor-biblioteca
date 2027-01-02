@@ -26,6 +26,7 @@ import { resolverObra, registrarVolumenEnObra } from '../utils/obras.js';
 import { resolverColeccion } from '../utils/colecciones.js';
 import { resolverEditorial as resolverEditorialComun } from '../utils/resolver-editorial.js';
 import { esNumeroDeRevista } from '../utils/revistas.js';
+import { nsfwAlEntrar } from '../utils/nsfw-herencia.js';
 
 // Lee las primeras imágenes GUARDADAS del documento (páginas clave: portada + créditos + contraportada).
 async function leerImagenesDeDoc(doc, max = 6) {
@@ -344,6 +345,8 @@ export async function aplicarAFondo(db, doc, propuesta = {}, campos = null, { re
     }
     set.fecha_actualizacion = new Date();
     set.alertas_agente = [...(doc.alertas_agente || []), `Enriquecido a fondo (visión): ${aplicados.join(', ')}.`];
+    // A una obra/colección marcada para adultos, marcado (AF-3); «deshacer» guarda la marca de antes.
+    if ((set.obra || set.coleccion) && (await nsfwAlEntrar(db, doc._id, set)).nsfw === true) anotarAntes('nsfw');
     // Con lo que ponía antes (W-15): `deshacer` guarda cada campo escrito tal como estaba (null = no había nada).
     await db.collection('biblioteca').updateOne({ _id: doc._id },
         { $set: set, $push: { deshacer: { fecha: new Date(), origen: 'a-fondo', antes } } });

@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { rutaCatalogo, SEGMENTO_DE_TIPO, SEGMENTOS_TIPO, sanitizarSegmento } from '../utils/rutas.js';
 import { conectarDB } from '../database.js';
+import { nsfwAlEntrar } from '../utils/nsfw-herencia.js';
 import { arbolCDU } from '../utils/cdu-arbol.js';
 import { aMARCXML } from '../marc21.js';
 import { timeoutPoppler } from '../utils/timeout-poppler.js';
@@ -484,6 +485,9 @@ export async function aplicarCambio(coleccion, doc, carpeta, cambio) {
     if (Object.keys(set).length === 0) return;
 
     set.fecha_actualizacion = new Date();
+    // Una tarea que le encuentra la obra o la colección y ésta está marcada para adultos: el doc entra marcado
+    // (encargo 31, AF-3; utils/nsfw-herencia.js — solo si no estaba ya en ella).
+    if (coleccion.collectionName === 'biblioteca') await nsfwAlEntrar(await conectarDB(), doc._id, set);
     await coleccion.updateOne({ _id: doc._id }, { $set: set });
 
     // Sincroniza el registro en disco (si existe), partiendo de su versión con nombres legibles.

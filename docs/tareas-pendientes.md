@@ -185,6 +185,15 @@ instructions.txt «ENCARGOS I/J/K» y «AUTORES CON EL ROL PEGADO».
   con el alternativo sucio) → `--ejecutar`
 - [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt «ENCARGOS I/J/K»)
 
+### 0.4872 Encargo 31 de BiblioLud (2-ene) — AF-3 en cinco pasos
+- [x] Paso 1: herencia de la marca al ENTRAR en un conjunto marcado (utils/nsfw-herencia.js) — falta desplegar.
+- [ ] Paso 2 en el NAS tras desplegar: `sudo docker exec -t gestor-biblioteca node scripts/nsfw-miembros-de-conjuntos.js`
+  (no escribe en la base). En el PC, 2-ene: 0 miembros sin marcar en las 7 colecciones marcadas.
+- [ ] Paso 3 solo si el ensayo da alguno: copia de la base, lista de excepciones del propietario y --ejecutar.
+- [ ] Paso 4: repetir el ensayo con el mismo --excepto.
+- [ ] Paso 5 (cambiar el filtro): DECISIÓN PENDIENTE del propietario — ¿un conjunto marcado con algún miembro visible
+  aparece para un invitado (solo con sus miembros visibles, sin descripción ni notas) o sigue sin aparecer?
+
 ### 0.4871 Encargo 30 de BiblioLud (2-ene) — desplegar y una pasada de recuentos
 - Tras desplegar: `node scripts/setup-mongo.js` (índice `idx_coleccion_fecha` y los campos nuevos de colecciones en
   el validador) y la primera pasada de recuentos de COLECCIONES —la hace sola la campaña «recuentos» (activa por

@@ -33,6 +33,7 @@ import { sigueIgual } from './guion-seco.js';
 import { registrarVolumenEnObra } from './obras.js';
 import { recontarRefsDeDocs } from './recuentos-entidades.js';
 import { reindexarDocs } from './indice-busqueda.js';
+import { nsfwAlEntrar } from './nsfw-herencia.js';
 
 const MAYORIA = 0.6;
 
@@ -779,6 +780,9 @@ export async function aplicarCaso(db, caso, { reindexar = [] } = {}) {
     }
     const upd = {};
     const set = { ...cambio.set };
+    // Un documento reapuntado a una obra/colección marcada para adultos entra marcado (encargo 31, AF-3). `nsfw` no
+    // va en el filtro de comparación (no estaba en `rutas`), pero sí al diario (despues lo trae).
+    if (caso.coleccion === 'biblioteca' && (set.obra || set.coleccion)) await nsfwAlEntrar(db, doc._id, set);
     if (['biblioteca', 'obras', 'colecciones', 'selecciones', 'fichas_lectura'].includes(caso.coleccion)) set.fecha_actualizacion = new Date();
     if (Object.keys(set).length) upd.$set = set;
     if (cambio.unset.length) upd.$unset = Object.fromEntries(cambio.unset.map((k) => [k, '']));
@@ -789,7 +793,9 @@ export async function aplicarCaso(db, caso, { reindexar = [] } = {}) {
     const registro = {
         fecha: new Date(), coleccion: caso.coleccion, _id: doc._id, tipo: caso.tipo, ref: caso.ref, accion: caso.accion,
         destino: caso.destino || null,
-        rutas: rutas.map((ruta) => ({ ruta, antes: valorEn(doc, ruta), despues: valorEn(despues, ruta) })),
+        // + la marca de adultos si la puso al entrar (AF-3): así el diario también la deshace.
+        rutas: [...rutas, ...(set.nsfw === true && !rutas.includes('nsfw') ? ['nsfw'] : [])]
+            .map((ruta) => ({ ruta, antes: valorEn(doc, ruta), despues: valorEn(despues, ruta) })),
     };
     // Lo que va con el cambio (best-effort: el cambio ya está hecho y en el diario). Lo que toque en la entidad de
     // destino (la casilla de la obra) va también al diario, con su valor de antes (AC-6).

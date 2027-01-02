@@ -15,6 +15,7 @@ import { registrarNumeroEnColeccion } from './colecciones.js';
 import { registrarVolumenEnObra, reconstruirInventarioObra } from './obras.js';
 import { retirarGrupoVacio } from './retirar-grupo.js';
 import { recontarColeccionesSinFallar } from './recuentos-colecciones.js';
+import { marcarEntrantesEnConjunto } from './nsfw-herencia.js';
 import { indexarDoc } from './indice-busqueda.js';
 
 const oid = (id) => (ObjectId.isValid(id) ? new ObjectId(id) : null);
@@ -103,10 +104,14 @@ export async function fusionarColecciones(db, ids = [], destinoId) {
         const { issn, ...sinIssn } = set;
         await col.updateOne({ _id: dest._id }, { $set: { ...sinIssn, issns_alt: [...new Set([...(sinIssn.issns_alt || []), issn])].sort() } });
     });
+    // Los que ENTRAN en el destino, si éste está (o ha quedado) marcado para adultos, entran marcados (AF-3); los que
+    // ya eran suyos no se tocan.
+    const marcadosAlEntrar = await marcarEntrantesEnConjunto(db, tocados, { coleccion: dest._id });
     await reindexar(db, tocados);
     await recontarColeccionesSinFallar(db, [dest._id]);   // sus miembros guardados (AE-11)
     return {
         ok: true, movidos, fusionadas, destino: { _id: String(dest._id), nombre: dest.nombre },
+        ...(marcadosAlEntrar ? { marcados_adultos: marcadosAlEntrar } : {}),
         ...(Object.keys(huecos).length ? { rellenados: Object.keys(huecos) } : {}),
         ...(noRetiradas.length ? { avisos: noRetiradas.map((n) => `«${n}» se vació pero no se pudo archivar: se conserva`) } : {}),
     };
@@ -186,9 +191,11 @@ export async function fusionarObras(db, ids = [], destinoId) {
     // Inventario rehecho desde los tomos: si dos obras traían el mismo número, el segundo queda «sin número»
     // (revisión) en vez de pisar al primero en el inventario.
     if (otras.length) await reconstruirInventarioObra(db, dest._id);
+    const marcadosAlEntrar = await marcarEntrantesEnConjunto(db, tocados, { obra: dest._id });   // AF-3, como en colecciones
     await reindexar(db, tocados);
     return {
         ok: true, movidos, fusionadas, avisos, destino: { _id: String(dest._id), titulo: dest.titulo },
+        ...(marcadosAlEntrar ? { marcados_adultos: marcadosAlEntrar } : {}),
         ...(Object.keys(huecos).length ? { rellenados: Object.keys(huecos) } : {}),
     };
 }

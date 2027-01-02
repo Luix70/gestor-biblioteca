@@ -43,6 +43,7 @@ import { abrirGuion, sigueIgual } from '../src/utils/guion-seco.js';
 import { anunciarAlcance, vetoAlcance, abrirDiario, deshacerDiario, topeAlcance } from '../src/utils/alcance-scripts.js';
 import { reindexarDocs } from '../src/utils/indice-busqueda.js';
 import { otroDocEnCarpeta } from '../src/utils/carpeta-en-uso.js';
+import { nsfwAlEntrar } from '../src/utils/nsfw-herencia.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ = path.resolve(__dirname, '..');
@@ -62,7 +63,8 @@ const esperados = valor('--esperados') != null ? Number(valor('--esperados')) : 
 // Lo que el ensayo guarda de cada ficha y --ejecutar vuelve a comparar (sigueIgual).
 const CAMPOS_VISTOS = ['nombre_archivo', 'ruta_base', 'cdu', 'obra', 'volumen_numero', 'coleccion'];
 // Lo que el arreglo cambia (va al diario con su valor de antes).
-const CAMPOS_CAMBIADOS = ['cdu', 'obra', 'volumen_numero', 'ruta_base', 'portada', 'imagenes', 'textos', 'audios', 'coleccion', 'clave_numero'];
+// `nsfw`: si la obra de destino está marcada para adultos, el tomo entra marcado (encargo 31, AF-3) — y el diario lo deshace.
+const CAMPOS_CAMBIADOS = ['cdu', 'obra', 'volumen_numero', 'ruta_base', 'portada', 'imagenes', 'textos', 'audios', 'coleccion', 'clave_numero', 'nsfw'];
 const CAMPOS_OBRA = ['volumenes', 'volumenes_sin_numero', 'volumenes_presentes', 'total_volumenes', 'completa', 'revision_requerida'];
 
 /** Ruta FÍSICA de un `ruta_base` web (`/recursos/a/b/c` → <DIR_CDU>/a/b/c). */
@@ -198,8 +200,10 @@ for (const a of acciones) {
     // audios) cuelgan de ruta_base: se reemplaza el prefijo, que es exactamente lo que cambia.
     const rebase = (p) => (typeof p === 'string' && p.startsWith(d.ruta_base) ? destino.web + p.slice(d.ruta_base.length) : p);
     const rebaseLista = (lista) => lista.map((x) => (x && typeof x === 'object' && typeof x.ruta === 'string' ? { ...x, ruta: rebase(x.ruta) } : rebase(x)));
+    const marcaAdultos = (await nsfwAlEntrar(db, d._id, { obra: obraId })).nsfw === true;
     await db.collection('biblioteca').updateOne({ _id: d._id }, {
         $set: {
+            ...(marcaAdultos ? { nsfw: true } : {}),
             cdu: cduObra,
             obra: obraId,
             volumen_numero: volumen,

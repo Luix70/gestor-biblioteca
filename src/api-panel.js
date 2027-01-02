@@ -1775,7 +1775,9 @@ export function rutasPanel() {
             const portObra = new Map();
             if (idsObra.length) {
                 const po = await db.collection('biblioteca').aggregate([
-                    { $match: { obra: { $in: idsObra }, portada: { $exists: true, $ne: null } } },
+                    // Solo de tomos que esta sesión puede ver (encargo 31): la cubierta apilada enseñaba la portada de un
+                    // tomo oculto de una obra sin marcar.
+                    { $match: conCondiciones({ obra: { $in: idsObra }, portada: { $exists: true, $ne: null } }, nsfwCond) },
                     { $group: { _id: '$obra', portadas: { $push: '$portada' } } },
                 ]).toArray();
                 for (const x of po) portObra.set(String(x._id), (x.portadas || []).slice(0, 3));
@@ -1786,11 +1788,27 @@ export function rutasPanel() {
             const portCabecera = new Map();
             if (nPorCabecera.size) {
                 const pc = await db.collection('biblioteca').aggregate([
-                    { $match: { coleccion: { $in: [...nPorCabecera.keys()].map(x => new ObjectId(x)) }, tipo_recurso: 'revista', portada: { $exists: true, $ne: null } } },
+                    { $match: conCondiciones({ coleccion: { $in: [...nPorCabecera.keys()].map(x => new ObjectId(x)) }, tipo_recurso: 'revista', portada: { $exists: true, $ne: null } }, nsfwCond) },
                     { $sort: { clave_numero: -1, fecha_ingreso: -1 } },
                     { $group: { _id: '$coleccion', portadas: { $push: '$portada' } } },
                 ]).toArray();
                 for (const x of pc) portCabecera.set(String(x._id), (x.portadas || []).slice(0, 3));
+            }
+
+            // Estrellas y marca de adultos DEL CONJUNTO (encargo 31, AF-1) para la tarjeta que representa a una obra o a
+            // una revista colapsada: las de la obra / la colección, no las del tomo o número que la representa. Una
+            // lectura para todas las de la página (obras y colecciones a la vez).
+            const marcasGrupo = new Map();   // 'o:<id>' | 'c:<id>' → { valoracion, nsfw }
+            {
+                const idsObraGrupo = agrupar ? [...nPorObra.entries()].filter(([, n]) => n > 1).map(([k]) => new ObjectId(k)) : [];
+                const idsColGrupo = [...nPorCabecera.entries()].filter(([, n]) => n > 1).map(([k]) => new ObjectId(k));
+                const proy = { projection: { valoracion: 1, nsfw: 1 } };
+                const [obrasG, colsG] = await Promise.all([
+                    idsObraGrupo.length ? db.collection('obras').find({ _id: { $in: idsObraGrupo } }, proy).toArray() : [],
+                    idsColGrupo.length ? db.collection('colecciones').find({ _id: { $in: idsColGrupo } }, proy).toArray() : [],
+                ]);
+                for (const o of obrasG) marcasGrupo.set('o:' + o._id, { valoracion: o.valoracion || 0, nsfw: o.nsfw === true });
+                for (const c of colsG) marcasGrupo.set('c:' + c._id, { valoracion: c.valoracion || 0, nsfw: c.nsfw === true });
             }
 
             res.json({
@@ -1805,6 +1823,9 @@ export function rutasPanel() {
                     const esCab = representaCabecera.has(String(d._id));
                     const nObra = claveObra && !esCab ? nPorObra.get(claveObra) : undefined;
                     const nCab = esCab ? nPorCabecera.get(String(d.coleccion)) : undefined;
+                    // La tarjeta es de un CONJUNTO si colapsa una obra (con agrupar) o una revista: sus marcas, las del conjunto.
+                    const marcaGrupo = nCab > 1 ? marcasGrupo.get('c:' + d.coleccion)
+                        : (agrupar && nObra > 1 ? marcasGrupo.get('o:' + claveObra) : null);
                     return {
                         ...d, _id: String(d._id),
                         coleccion: d.coleccion ? String(d.coleccion) : undefined,
@@ -1818,6 +1839,8 @@ export function rutasPanel() {
                         // `cabecera_n` = números de su revista, solo en la tarjeta que REPRESENTA a la cabecera colapsada.
                         cabecera_n: nCab && nCab > 1 ? nCab : undefined,
                         cabecera_portadas: nCab > 1 ? (portCabecera.get(String(d.coleccion)) || (d.portada ? [d.portada] : [])) : undefined,
+                        grupo_valoracion: marcaGrupo ? marcaGrupo.valoracion : undefined,
+                        grupo_nsfw: marcaGrupo ? marcaGrupo.nsfw : undefined,
                     };
                 }),
             });
@@ -1894,7 +1917,8 @@ export function rutasPanel() {
             const ocultos = todos.length ? await cuantosOcultos(db, filtroTomos, condiciones) : 0;
             // El UID de la etiqueta NFC de cada tomo solo para el admin (ocultarMarcasPersonales).
             const esAdmin = req.usuario?.rol === 'admin';
-            const mapa = new Map(docs.map(d => [String(d._id), esAdmin ? { ...d, _id: String(d._id) } : ocultarMarcasPersonales({ ...d, _id: String(d._id) })]));
+            // `valoracion` siempre, también 0 (AF-4: que falte sería «no se sabe», no «sin valorar»).
+            const mapa = new Map(docs.map(d => [String(d._id), esAdmin ? { ...d, _id: String(d._id), valoracion: d.valoracion || 0 } : ocultarMarcasPersonales({ ...d, _id: String(d._id), valoracion: d.valoracion || 0 })]));
             const visible = (v) => !!v._id && (!condiciones || mapa.has(String(v._id)));
 
             const volumenes = (obra.volumenes || []).map(v => ({
@@ -2219,7 +2243,8 @@ export function rutasPanel() {
                     valoracion: col.valoracion || 0, nsfw: !!col.nsfw,
                 },
                 // Sin el UID de la etiqueta NFC de cada miembro para un invitado (ocultarMarcasPersonales).
-                miembros: miembros.map(d => (req.usuario?.rol === 'admin' ? { ...d, _id: String(d._id) } : ocultarMarcasPersonales({ ...d, _id: String(d._id) }))),
+                // `valoracion` siempre, también 0 (AF-4).
+                miembros: miembros.map(d => (req.usuario?.rol === 'admin' ? { ...d, _id: String(d._id), valoracion: d.valoracion || 0 } : ocultarMarcasPersonales({ ...d, _id: String(d._id), valoracion: d.valoracion || 0 }))),
             });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
@@ -2619,10 +2644,15 @@ export function rutasPanel() {
                 if (!r2.matchedCount) return res.status(404).json({ ok: false, motivo: 'no encontrado' });
                 // PROPAGAR a los miembros ACTUALES (obra/colección). Los FUTUROS heredan en la ingesta
                 // (motor-catalogo) y, para invitados, el filtro nsfw del padre ya los oculta igualmente.
-                let propagado = 0;
-                if (ruta === 'obras') propagado = (await db.collection('biblioteca').updateMany({ obra: _id }, { $set: { nsfw } })).modifiedCount;
-                else if (ruta === 'colecciones') propagado = (await db.collection('biblioteca').updateMany({ coleccion: _id }, { $set: { nsfw } })).modifiedCount;
-                res.json({ ok: true, nsfw, propagado });
+                // `propagado` = los que CAMBIAN; `miembros` = cuántos tiene el conjunto (encargo 31, AF-2: «de cuántos»).
+                let propagado = 0, miembros = 0;
+                const campoMiembro = ruta === 'obras' ? 'obra' : ruta === 'colecciones' ? 'coleccion' : null;
+                if (campoMiembro) {
+                    const rm = await db.collection('biblioteca').updateMany({ [campoMiembro]: _id }, { $set: { nsfw } });
+                    propagado = rm.modifiedCount;
+                    miembros = rm.matchedCount;
+                }
+                res.json({ ok: true, nsfw, propagado, ...(campoMiembro ? { miembros } : {}) });
             } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
         });
     }

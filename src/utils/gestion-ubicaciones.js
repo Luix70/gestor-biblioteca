@@ -323,7 +323,8 @@ export async function librosDeEstanteria(db, { ambito, estanteria, condiciones =
         // volumen_numero/coleccion_numero: para que el emparejado de lomos distinga tomos de títulos iguales (encargo 24, Y-11).
         { $project: { titulo: 1, portada: 1, 'año_edicion': 1, orden_estanteria: 1, 'fecha_ingreso': 1, volumen_numero: 1, coleccion_numero: 1,
             // Las estrellas y la marca de adultos (encargo 30, AE-10): la lista de la estantería no las traía.
-            valoracion: 1, nsfw: 1, autores: '$_au.nombre' } },
+            // `valoracion` siempre, también 0 (AF-4); `nsfw` solo verdadero o falso.
+            valoracion: { $ifNull: ['$valoracion', 0] }, nsfw: { $eq: ['$nsfw', true] }, autores: '$_au.nombre' } },
     ], { collation: { locale: 'es', strength: 1 } }).toArray();
     const respuesta = { ok: true, ambito: a, estanteria: e, docs: docs.slice(0, MAX_LIBROS_ESTANTERIA).map(d => ({ ...d, _id: String(d._id) })) };
     // Campos NUEVOS solo cuando se recorta (la forma de siempre no cambia): cuántos hay de verdad y que la

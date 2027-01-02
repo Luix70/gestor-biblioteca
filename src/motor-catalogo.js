@@ -16,6 +16,7 @@ import { cduReligionModerna } from './utils/cdu-religion.js';
 import { resolverEditorial as resolverEditorialComun } from './utils/resolver-editorial.js';
 import { alertasDepuradas } from './utils/alertas-informativas.js';
 import { limpiarEntidadesDoc } from './utils/entidades-html.js';
+import { nsfwAlEntrar } from './utils/nsfw-herencia.js';
 
 const vacio = (v) => v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
 const union = (a, b) => Array.from(new Set([...(a || []), ...(b || [])]));
@@ -550,6 +551,7 @@ export async function procesarCatalogo(documentoEnriquecido, opciones = {}) {
                     if (hashDoc.nombre_archivo === docFinal.nombre_archivo) {
                         // Mismo fichero reprocesado (vuelta del Inbox, re-ingesta manual, etc.)
                         const cambios = calcularActualizacion(hashDoc, docFinal);
+                        await nsfwAlEntrar(db, hashDoc._id, cambios);   // entra en un conjunto marcado → marcado (AF-3)
                         await coleccionBiblioteca.updateOne({ _id: hashDoc._id }, { $set: cambios });
                         const actualizado = await coleccionBiblioteca.findOne({ _id: hashDoc._id });
                         await registrarTomo(hashDoc._id);
@@ -642,6 +644,7 @@ export async function procesarCatalogo(documentoEnriquecido, opciones = {}) {
         // 4. Actualización inteligente o inserción.
         if (existente) {
             const cambios = calcularActualizacion(existente, docFinal);
+            await nsfwAlEntrar(db, existente._id, cambios);   // entra en un conjunto marcado → marcado (AF-3)
             await coleccionBiblioteca.updateOne({ _id: existente._id }, { $set: cambios });
             const actualizado = await coleccionBiblioteca.findOne({ _id: existente._id });
             await registrarTomo(existente._id);
@@ -691,6 +694,7 @@ export async function procesarCatalogo(documentoEnriquecido, opciones = {}) {
                 || existente.nombre_archivo === docFinal.nombre_archivo);
             if (existente && mismoFichero) {
                 const cambios = calcularActualizacion(existente, docFinal);
+                await nsfwAlEntrar(db, existente._id, cambios);   // AF-3
                 await coleccionBiblioteca.updateOne({ _id: existente._id }, { $set: cambios });
                 const actualizado = await coleccionBiblioteca.findOne({ _id: existente._id });
                 await registrarTomo(existente._id);

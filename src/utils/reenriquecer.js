@@ -32,6 +32,7 @@ import { resolverPersona } from './resolver-persona.js';
 import { depurarAutores } from './autor-normalizar.js';
 import { esAutorArtefacto, autoresSegurosDelNombre } from './parsear-nombre.js';
 import { esNumeroDeRevista } from './revistas.js';
+import { nsfwAlEntrar } from './nsfw-herencia.js';
 
 const norm = (s) => String(s || '').toLowerCase().replace(/\.[^.]+$/, '').replace(/[^a-z0-9]/g, '');
 
@@ -225,6 +226,7 @@ export async function reenriquecerDoc(db, doc, { aplicar = true, sinIA = false }
     const nota = `Re-enriquecido manualmente${anclaISBN ? ' (autoritativo por ISBN)' : ''}` + (resumenCambios ? `: ${resumenCambios}.` : '.');
     set.alertas_agente = [...(doc.alertas_agente || []), nota];
     if (!aplicar) return { ok: true, cambios, reclasificar, anclaISBN, dryRun: true };
+    await nsfwAlEntrar(db, doc._id, set);   // a una colección marcada para adultos, marcado (AF-3)
     await col.updateOne({ _id: doc._id }, { $set: set });
     // CDU de la BNE (catalogada por bibliotecarios): se APLICA si tiene prioridad sobre la actual, moviendo la
     // carpeta (prioridad-cdu.js: nunca sobre una manual ni una impresa en el libro).

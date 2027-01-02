@@ -38,6 +38,7 @@ import { carpetaDeDoc, archivoOriginal } from '../mantenimiento/util-mantenimien
 import { calcularHashArchivo } from './hash-archivo.js';
 import { reciclarCarpeta } from './papelera.js';
 import { indexarDoc, desindexarDoc } from './indice-busqueda.js';
+import { nsfwAlEntrar } from './nsfw-herencia.js';
 import { regenerarSidecarsDoc } from './registro.js';
 import { validarISBN, isbn10a13 } from './identificadores.js';
 import { mejorCdu, fuenteCduDoc, aplicarCduConPrioridad } from './prioridad-cdu.js';
@@ -663,6 +664,7 @@ export async function fusionarDocumentos(db, ids, { aplicar = true, principalId 
         $push: { alertas_agente: { $each: [`Fusionadas ${otros.length} versión(es) del mismo libro (${porEdicion ? 'misma edición con otro ISBN: misma editorial, año y autores' : 'mismo ISBN'}): ${otros.map((o) => o._id).join(', ')}. Sus ficheros se conservan como versiones; sus fichas, en ${COLECCION_FUSIONADOS}.`, ...alertas] } },
     };
     if (imagenesExtra.length) update.$push.imagenes = { $each: imagenesExtra };
+    await nsfwAlEntrar(db, principal._id, set);   // si hereda la colección de una versión y está marcada (AF-3)
     await col.updateOne({ _id: principal._id }, update);
     let act = await col.findOne({ _id: principal._id });
     if (ganadora && ganadora.cdu !== principal.cdu) {

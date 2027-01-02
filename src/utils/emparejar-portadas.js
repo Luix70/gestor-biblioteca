@@ -20,6 +20,7 @@ import { leerOPF, opfEsSignificativo } from './lector-opf.js';
 import { anadirImagen } from './imagenes-doc.js';
 import { editarDocumento } from './editar-doc.js';
 import { resolverColeccion } from './colecciones.js';
+import { nsfwAlEntrar } from './nsfw-herencia.js';
 import { variantesISBN, validarISBN } from './identificadores.js';
 import { iniciarTrabajoLote, motivoOcupado } from './trabajos-lote.js';
 
@@ -172,6 +173,7 @@ async function aplicarItem(db, doc, item, aplicarMeta) {
                 const { _id } = await resolverColeccion(db, m.serie_nombre, edId);
                 const setC = { coleccion: _id, fecha_actualizacion: new Date() };
                 if (m.serie_indice) setC.coleccion_numero = String(m.serie_indice);
+                await nsfwAlEntrar(db, doc._id, setC);   // a una colección marcada, marcado (AF-3)
                 await db.collection('biblioteca').updateOne({ _id: doc._id }, { $set: setC });
                 acciones.push('colección');
             } catch (e) { acciones.push(`colección-ERROR(${e.message})`); }
