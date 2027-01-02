@@ -74,6 +74,17 @@ export function ponerCookieRecursos(req, res, tokenSesion) {
   return true;
 }
 
+/**
+ * La sesión de una petición a /recursos: la cookie (testigo derivado) o, si no, la cabecera Authorization con la
+ * sesión de /api. null = ninguna válida (caducada, revocada, cuenta cambiada…). La usan la puerta y el proxy de
+ * imagen bajo /recursos (encargo 32, AG-1).
+ */
+export function sesionDeRecursos(req) {
+  const auth = String(req.headers?.authorization || '');
+  return validarTestigoRecursos(leerCookie(req, COOKIE_RECURSOS))
+    || (auth.startsWith('Bearer ') ? validar(auth.slice(7)) : null);
+}
+
 /** Quita la cookie (mismos atributos y ruta, Max-Age=0). */
 export function quitarCookieRecursos(req, res) {
   res.cookie(COOKIE_RECURSOS, '', { ...atributos(req), maxAge: 0 });
@@ -329,9 +340,7 @@ export function crearPuertaRecursos({ conectarDB, puedeNsfw, raiz = null }) {
       const enlace = enlaceTxt ? validarCompartir(enlaceTxt) : null;
       if (enlace && segs.length && await permitePorEnlace(await conectarDB(), enlace, segs)) return next();
 
-      const auth = String(req.headers.authorization || '');
-      const sess = validarTestigoRecursos(leerCookie(req, COOKIE_RECURSOS))
-        || (auth.startsWith('Bearer ') ? validar(auth.slice(7)) : null);
+      const sess = sesionDeRecursos(req);
       if (!sess) return res.status(401).json({ ok: false, motivo: 'no autenticado' });
       if (sess.rol === 'admin' || !segs.length) return next();
       const motivo = await motivoInvitado(await conectarDB(), sess, segs);

@@ -14024,12 +14024,7 @@ function isbnRender() {
       <b class="proc-online">■ APIs gratuitas</b> · <b class="proc-ia">■ IA / de pago</b></div>`;
   // Miniaturas: las candidatas «web» (resultados de Google) se muestran VÍA PROXY same-origin (evita bloqueo
   // de hotlink y contenido mixto en HTTPS). Las keyless y las subidas, directas.
-  const dispSrc = (p) =>
-    p.web
-      ? '/api/proxy-imagen?url=' +
-        encodeURIComponent(p.url) +
-        (TOKEN ? '&token=' + encodeURIComponent(TOKEN) : '')
-      : p.url;
+  const dispSrc = (p) => (p.web ? urlProxyImagen(p.url) : p.url);
   _isbnNormalizaPortada();
   const cand = _isbnEstado.portadas
     .map((p, i) =>
@@ -14202,9 +14197,7 @@ function isbnConformar(id) {
   const src =
     !remoto && item.base64
       ? item.previa || item.base64
-      : '/api/proxy-imagen?url=' +
-        encodeURIComponent(item.url) +
-        (TOKEN ? '&token=' + encodeURIComponent(TOKEN) : '');
+      : urlProxyImagen(item.url);
   _editorImagen({
     src,
     onSave: (b64) => {
@@ -14501,11 +14494,14 @@ async function lotePoll() {
 function loteSeleccionados() {
   return _lote ? _lote.items.filter((it) => it.sel && it.estado !== 'ok') : [];
 }
+// Imagen remota por el PROXY same-origin, bajo /recursos y con su cookie (encargo 32, AG-2): antes era
+// /api/proxy-imagen con «&token=» en la dirección del <img>, que quedaba en el historial, los registros y el Referer.
+function urlProxyImagen(url) {
+  return '/recursos/_proxy-imagen?url=' + encodeURIComponent(url);
+}
 // URL mostrable de una candidata de portada (las «web» de Google van por el proxy same-origin; el resto directo).
 function portadaSrc(p) {
-  return p.web
-    ? '/api/proxy-imagen?url=' + encodeURIComponent(p.url) + (TOKEN ? '&token=' + encodeURIComponent(TOKEN) : '')
-    : p.url;
+  return p.web ? urlProxyImagen(p.url) : p.url;
 }
 
 // El lote se revisa en un CARRUSEL: un libro por «diapositiva» con su portada grande (elige entre las

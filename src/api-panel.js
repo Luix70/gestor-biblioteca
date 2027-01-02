@@ -102,7 +102,7 @@ import { describirCDU, regenerarDescripcionCDU } from './utils/descripcion-cdu.j
 import { verificacionDe } from './utils/descripcion-protegida.js';
 import { describirClasificacion, descripcionVigente, regenerarDescripcionClasificacion } from './utils/descripcion-clasificacion.js';
 import { altaPorISBN } from './servicio-ingesta.js';
-import { descargarImagenSegura } from './utils/descarga-segura.js';
+import { servirImagenRemota } from './utils/proxy-imagen.js';
 import { portadasPorTitulo } from './utils/portadas-isbn.js';
 import { cotejarPortadas, elegirPortadaCandidata } from './utils/portadas-cotejo.js';
 import { buscarUnISBN, iniciarLoteISBN, estadoLoteISBN } from './utils/lote-isbn.js';
@@ -4458,27 +4458,11 @@ export function rutasPanel() {
     // comparaba solo el TEXTO del nombre (no veía a qué resolvía el DNS, las IPv6, 0.0.0.0 ni adónde redirigía),
     // ahora se resuelve y se comprueba cada salto, se conecta a la dirección comprobada, hay tope de bytes durante
     // la descarga y la imagen se reconoce por sus bytes. Mismos códigos de respuesta que antes.
+    // La misma función sirve /recursos/_proxy-imagen con la cookie de /recursos (encargo 32, AG-1: utils/proxy-imagen.js),
+    // para no llevar el testigo en la dirección de un <img>.
     r.get('/proxy-imagen', async (req, res) => {
-        try {
-            if (req.usuario?.rol !== 'admin') return res.status(403).send('solo admin');
-            const url = String(req.query.url || '');
-            let d;
-            try {
-                d = await descargarImagenSegura(url, { timeoutMs: 12000 });
-            } catch (e) {
-                const porCodigo = {
-                    ESQUEMA: [400, 'url o esquema no permitido'], DESTINO_PRIVADO: [400, 'destino no permitido'],
-                    DEMASIADO_GRANDE: [413, 'imagen demasiado grande'], NO_ES_IMAGEN: [415, 'no es una imagen'],
-                };
-                const [estado, texto] = porCodigo[e.codigo] || [502, 'no disponible'];
-                return res.status(estado).send(texto);
-            }
-            const TIPOS = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif' };
-            res.setHeader('Content-Type', TIPOS[d.tipo]);
-            res.setHeader('Cache-Control', 'no-store');
-            res.setHeader('X-Content-Type-Options', 'nosniff');
-            res.send(d.buffer);
-        } catch (e) { res.status(500).send('error'); }
+        if (req.usuario?.rol !== 'admin') return res.status(403).send('solo admin');
+        return servirImagenRemota(req, res);
     });
 
     // BUSCAR MÁS PORTADAS por TÍTULO+AUTOR, sin clave ni cuota (Google cerró la Custom Search JSON API a

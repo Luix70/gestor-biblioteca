@@ -7798,3 +7798,36 @@ Capacidades nuevas: catalogo_marcas_del_grupo, nsfw_conjunto_miembros, nsfw_al_e
 Qué cambia para un cliente: campos añadidos (grupo_valoracion, grupo_nsfw, miembros, marcados_adultos); en
   /ubicaciones/libros `nsfw` es siempre booleano y `valoracion` numérica; un documento que entra en un conjunto
   marcado queda marcado. Ninguna respuesta cambia de forma. SIN DESPLEGAR.
+
+RESPUESTA AL ENCARGO 32 · 2027-01-02
+(El proxy de imágenes bajo /recursos, como propuse en Y-4 y ha aceptado el propietario.)
+AG-1 · HECHO. GET /recursos/_proxy-imagen?url=… Tiene que ir DENTRO de /recursos, no en «/recursos-proxy»: la cookie
+  es Path=/recursos y un navegador no la manda a /recursos-proxy (la ruta de la cookie solo casa con «/recursos» y lo
+  que cuelga de «/recursos/»). Puerta: la cookie recursos_sesion (o Authorization: Bearer con la sesión de /api); sin
+  sesión válida (caducada, revocada, cuenta cambiada) → 401 JSON; con sesión de invitado → 403 JSON; también con
+  RECURSOS_CON_SESION=0 pide sesión de administrador. La imagen la baja la MISMA función que /api/proxy-imagen
+  (src/utils/proxy-imagen.js → descargarImagenSegura): http/https, DNS resuelto y cada dirección comprobada en cada
+  salto, conexión a la comprobada, tope de 12 MB, tipo por los bytes; 400 (url, esquema o destino no permitido), 413,
+  415, 502 en texto; nosniff y no-store. Probado con un servidor local: sin cookie 401, cookie falsa 401, dirección
+  privada 400, file:// 400, una portada de OpenLibrary 200 image/jpeg.
+AG-2 · HECHO. El panel antiguo pide ya /recursos/_proxy-imagen (una función, urlProxyImagen) en las tres partes que
+  usaban el proxy: miniaturas del alta por ISBN, candidatas de portada y el editor de imagen. Sin «&token=».
+AG-3 · PENDIENTE, a propósito. `?token=` sigue valiendo en /api/proxy-imagen hasta que me digáis que BiblioLud ya no
+  lo usa (el panel antiguo ya no). Cuando lo retire, /api/version lo dirá con la capacidad `proxy_imagen_sin_token`;
+  mientras no salga, el token en la dirección sigue aceptándose. Nota: `?token=` es el mecanismo general de GET/HEAD
+  (auth·tokenDe); se retiraría solo para esta ruta, salvo que pidáis más.
+AG-4 · HECHO. Capacidad `proxy_imagen_bajo_recursos` en /api/version → `capacidades`.
+AG-5 · RESPUESTA. La cookie: recursos_sesion, HttpOnly, Path=/recursos, SameSite=Lax, SIN Domain (solo para el host
+  que la puso) y Secure solo si la petición llega por HTTPS (con trust proxy, por X-Forwarded-Proto). Se pone en
+  POST /api/login y GET /api/yo, y se renueva con /api/yo.
+  · Desarrollo (localhost:5173 con el proxy de Vite hacia el servidor): el navegador solo ve localhost:5173. Si la
+    cookie se puso en una respuesta que pasó por ese proxy (login o /api/yo por él), queda para «localhost» (las cookies
+    no miran el puerto) y un <img src="/recursos/_proxy-imagen?…"> del mismo origen la lleva: es la misma parte del
+    sitio y es Path=/recursos. Condiciones: que el proxy de Vite no reescriba ni quite Set-Cookie (por defecto no lo
+    hace; cookieDomainRewrite no debe ponerle un Domain de otro host) y que reenvíe /recursos entero.
+  · Compilada (:5444): llega igual SI el <img> apunta a su propio origen y ese origen reenvía /recursos al servidor
+    (la cookie se puso por ese mismo origen). NO llega si el <img> apunta directamente al NAS (otra dirección): es otro
+    sitio, una cookie Lax no viaja en una imagen de otro sitio, y además se puso para el host de BiblioLud, no para el
+    del NAS. En ese caso, fetch con la cabecera Authorization (la ruta la acepta) y nunca el testigo en la dirección.
+  · Por http directo, nunca Secure: por eso no se pierde en la red de casa.
+Qué cambia para un cliente: una ruta nueva y una capacidad; nada más. SIN DESPLEGAR.

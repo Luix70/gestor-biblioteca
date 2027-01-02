@@ -53,4 +53,7 @@ export const CAPACIDADES = Object.freeze([
     'nsfw_al_entrar_en_conjunto',
     // AF-4 (encargo 31): `valoracion` siempre (0 si no tiene) en tomos, miembros y estanterías.
     'valoracion_siempre',
+    // AG-1/AG-4 (encargo 32): GET /recursos/_proxy-imagen?url=… — el proxy de imagen con la cookie de /recursos, solo
+    // administradores (401 sin sesión, 403 si no es admin; 400/413/415/502 como /api/proxy-imagen).
+    'proxy_imagen_bajo_recursos',
 ]);

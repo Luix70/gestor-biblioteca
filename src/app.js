@@ -39,7 +39,8 @@ import { conectarDB } from './database.js';
 import { cargarAjustesIngesta } from './utils/ajustes-ingesta.js';
 import { login, logout, validar, autenticar, tokenDe, listarUsuarios, loginBasic, verificarPasswordAdmin } from './auth.js';
 import { cabecerasRecursos } from './utils/cabeceras-recursos.js';
-import { crearPuertaRecursos, crearPuertaRecursosFirmado, ponerCookieRecursos, quitarCookieRecursos, recursosConSesion, olvidarPermisosRecursos } from './utils/sesion-recursos.js';
+import { crearPuertaRecursos, crearPuertaRecursosFirmado, ponerCookieRecursos, quitarCookieRecursos, recursosConSesion, olvidarPermisosRecursos, sesionDeRecursos } from './utils/sesion-recursos.js';
+import { servirImagenRemota } from './utils/proxy-imagen.js';
 import { registrar, ipDe } from './utils/registro-actividad.js';
 import { ObjectId } from 'mongodb';
 
@@ -170,6 +171,15 @@ const estaticoRecursos = express.static(DIR_CDU, {
     // Inline para PDF/imágenes y, salvo en el PDF, `CSP: sandbox` en TODO (origen opaco: un HTML/XHTML/SVG/XML del
     // árbol no puede leer el token del panel). Ver utils/cabeceras-recursos.js.
     setHeaders: cabecerasRecursos,
+});
+// PROXY DE IMAGEN bajo /recursos (encargo 32 de BiblioLud, AG-1): con la cookie de /recursos (Path=/recursos; en
+// «/recursos-proxy» no viajaría) y SOLO administradores — también con RECURSOS_CON_SESION=0 —, para que un <img> no
+// lleve el testigo de sesión en la dirección. Antes de la puerta y del estático: ningún árbol CDU empieza por «_».
+app.get('/recursos/_proxy-imagen', (req, res) => {
+    const sess = sesionDeRecursos(req);
+    if (!sess) return res.status(401).json({ ok: false, motivo: 'no autenticado' });
+    if (sess.rol !== 'admin') return res.status(403).json({ ok: false, motivo: 'solo administradores' });
+    return servirImagenRemota(req, res);
 });
 app.use('/recursos', crearPuertaRecursos({ conectarDB, puedeNsfw: usuarioPuedeNsfw, raiz: DIR_CDU }), estaticoRecursos);
 // Libros HTML: el testigo va en la ruta (origen opaco → la cookie Lax no viaja en sus imágenes y estilos).
