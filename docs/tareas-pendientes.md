@@ -25,8 +25,14 @@ Quedan, sin urgencia:
 - [ ] **TV Box**: cambiar ES File Explorer (retirado de Play Store, CVE-2019-6447) por CX File Explorer (SMB2/3) +
       MX Player Pro; después subir el **mínimo SMB del NAS a SMB2** y quitar SMB1 de Windows.
 - [ ] Cambiar las claves sin saldo (TMDB, Groq, OpenRouter, DeepSeek, DashScope, z.ai) cuando venga bien.
-- [ ] Centro de registros: activar el **archivado** de registros y el registro de transferencias (SMB hecho 2-ene;
-      File Station por localizar) — el registro de conexiones del 5-dic se perdió por no archivarse.
+- [x] Archivado de registros: paquete **Log Center** instalado (2-ene), archiva en `docker/registros-dsm` lo de más de
+      1 mes, también en texto; registro de transferencias SMB activado. (El de conexiones del 5-dic se perdió por no
+      archivarse.) Recepción/envío de registros: desactivados.
+- [x] Correo de notificaciones: el proveedor «Gmail» con inicio de sesión daba **401** a diario (la renovación del
+      permiso falla en DSM 6.2); ahora SMTP `smtp.gmail.com:587` + contraseña de aplicación «NAS J56» (2-ene).
+      Comprobar que no vuelven los «Failed to send email».
+- [x] Revisados: rsync (ficheros intactos desde 2021, servicio apagado), UPnP del router (apagado) y reglas de router
+      en DSM (ninguna). El hueco del 30-dic 04:19 («admin», solo un correo fallido) no se puede reconstruir.
 - [ ] Integridad: los programas (`software`) y los libros HTML salen como «docs sin fichero original» aunque su carpeta
       esté completa (36 de 44 el 1-ene) — falso aviso a corregir en `src/integridad.js`.
 - [ ] A medio plazo: mover los servicios (biblioteca, acuarelas, web) a un **mini PC** y dejar el NAS solo de almacén.
