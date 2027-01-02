@@ -15,8 +15,12 @@
  *     por otro lado). Vuelve a mirar cada caso antes de tocarlo y se salta lo que haya cambiado. Diario para deshacer:
  *     logs/referencias-colgantes/deshacer-<fecha>.jsonl.
  *
- *   --solo-destino-registrado  reapunta solo con una fusión, una redirección o un nombre registrado; sin eso, una obra
- *     o colección no toma la serie / editorial que dicen sus miembros (se suelta). Va igual en el ensayo y en --ejecutar.
+ *   --solo-destino-registrado  reapunta SOLO con una fusión archivada o una redirección (en cadena): nada por nombre
+ *     (ni alternativo, ni «fundida en «X»», ni misma grafía) ni por la serie / editorial que dicen sus miembros; lo demás
+ *     se suelta o va a revisar. Va igual en el ensayo y en --ejecutar (encargo 28, AC-5).
+ *     Sin la opción: un nombre solo vale EXACTO (tras NFC), ÚNICO entre nombres y alternativos de las vivas y, si es
+ *     un alternativo, corroborado por un identificador (ISBN de obra, ISSN, editorial o un autor); la mayoría de sus
+ *     miembros es sobre TODOS (≥60 % y al menos 2). Un tomo cuya casilla en la obra de destino es de otro va a revisar.
  *
  *   --deshacer <diario.jsonl> [--ejecutar]  vuelve atrás lo de ese diario (en seco: cuántos se podrían deshacer).
  *
@@ -65,7 +69,7 @@ if (SELECCIONES && EJECUTAR) {
 
 const db = await conectarDB();
 // El guion vale 48 h para el --ejecutar que vaya con las mismas opciones de decisión.
-const guion = abrirGuion('referencias-colgantes', { parametros: { version: 1, soloRegistrado: SOLO_REGISTRADO }, maxEdadHoras: 48 });
+const guion = abrirGuion('referencias-colgantes', { parametros: { version: 2, soloRegistrado: SOLO_REGISTRADO }, maxEdadHoras: 48 });
 
 if (DESHACER) await deshacer();
 else if (EJECUTAR) await ejecutar();

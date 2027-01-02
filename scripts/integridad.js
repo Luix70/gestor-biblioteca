@@ -33,6 +33,18 @@ if (REPARAR && !process.argv.includes('--app-parada')) {
     console.error('   Integridad → Reparar). Solo con la app PARADA: --reparar --app-parada. El diagnóstico (sin --reparar) es seguro.');
     process.exit(1);
 }
+// --app-parada era solo una bandera (encargo 28, AC-4): ahora se COMPRUEBA. Si la app contesta en su puerto (en el NAS,
+// `docker exec` corre dentro del mismo contenedor que la app), no está parada y no se repara desde aquí.
+if (REPARAR) {
+    const puerto = Number(process.env.PORT || 3000);
+    const responde = await fetch(`http://127.0.0.1:${puerto}/api/version`, { signal: AbortSignal.timeout(3000) })
+        .then(() => true, () => false);
+    if (responde) {
+        console.error(`❌ --app-parada, pero la app contesta en el puerto ${puerto}: no está parada. Repara desde el panel`);
+        console.error('   (Mantenimiento → Integridad → Reparar), o para la app antes.');
+        process.exit(1);
+    }
+}
 const iFlag = process.argv.indexOf('--informe');
 const RUTA_INFORME = iFlag >= 0 ? process.argv[iFlag + 1] : null;
 if (iFlag >= 0 && !RUTA_INFORME) {

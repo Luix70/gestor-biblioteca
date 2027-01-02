@@ -33,6 +33,8 @@ import { rutasImagenesFueraDeCarpeta } from './utils/rutas-imagenes.js';
 import { otroDocEnCarpeta } from './utils/carpeta-en-uso.js';
 import { iniciarTrabajoLote, motivoOcupado } from './utils/trabajos-lote.js';
 import { tomarTurno } from './utils/turno-pesado.js';
+import { ficherosDeArbol, loQueSoloTiene } from './utils/comparar-carpetas.js';
+import { mismoTituloLibro } from './utils/titulo-libro.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ = path.resolve(__dirname, '..');
@@ -650,51 +652,10 @@ export async function verificarIntegridad({ reparar = false, onProgress = null }
             return motivos;
         };
 
-        /** Todos los ficheros de un árbol (sin la basura del sistema): [{rel, abs, size}], o null si no se puede leer. */
-        const ficherosDe = async (raiz) => {
-            const out = [];
-            const andar = async (dirAbs, rel) => {
-                const ents = await fs.readdir(dirAbs, { withFileTypes: true });
-                for (const e of ents) {
-                    if (ignorar(e.name)) continue;
-                    const abs = path.join(dirAbs, e.name), r = rel ? `${rel}/${e.name}` : e.name;
-                    if (e.isDirectory()) await andar(abs, r);
-                    else out.push({ rel: r, abs, size: (await fs.stat(abs)).size });
-                }
-            };
-            try { await andar(raiz, ''); return out; } catch { return null; }
-        };
-        /**
-         * AB-1: lo que la carpeta de `p` tiene y la de `queda` NO (comparado por contenido, a cualquier profundidad).
-         * No cuentan los sidecars de su raíz (registro.json, registro.marc.xml, *.meta.json) ni las imágenes que la
-         * propia ficha declara (portada y carrusel: se regeneran). @returns {Promise<string[]|null>} rutas relativas.
-         */
-        const ficherosQueSoloTiene = async (p, queda) => {
-            const dirP = absDe(rutaBaseReal(p)), dirQ = absDe(rutaBaseReal(queda));
-            if (!dirP || !dirQ) return null;
-            const [deP, deQ] = await Promise.all([ficherosDe(dirP), ficherosDe(dirQ)]);
-            if (!deP || !deQ) return null;
-            const declaradas = new Set();
-            for (const img of [p.portada, ...(p.imagenes || [])]) {
-                const web = String(img || '').split('?')[0];
-                if (p.ruta_base && web.startsWith(`${p.ruta_base}/`)) declaradas.add(decodeURIComponent(web.slice(p.ruta_base.length + 1)));
-            }
-            const exento = (f) => declaradas.has(f.rel) || (!f.rel.includes('/') && (ES_SIDECAR.test(f.rel) || /\.meta\.json$/i.test(f.rel)));
-            const huellas = new Map();   // abs → sha256 (cada fichero se lee una vez)
-            const huella = async (abs) => {
-                if (!huellas.has(abs)) huellas.set(abs, await calcularHashArchivo(abs).catch(() => null));
-                return huellas.get(abs);
-            };
-            const faltan = [];
-            for (const f of deP) {
-                if (exento(f)) continue;
-                const h = await huella(f.abs);
-                let esta = false;
-                for (const q of deQ) if (q.size === f.size && h && (await huella(q.abs)) === h) { esta = true; break; }
-                if (!esta) faltan.push(f.rel);
-            }
-            return faltan;
-        };
+        // Ficheros de un árbol y «lo que la repetida tiene y la que se queda no»: utils/comparar-carpetas.js (AB-1,
+        // encargo 28 AC-1/AC-2/AC-4), fuera de aquí para poder probarlo con carpetas de verdad y sin base de datos.
+        const ficherosDe = (raiz) => ficherosDeArbol(raiz, { ignorar });
+        const ficherosQueSoloTiene = (p, queda) => loQueSoloTiene(p, absDe(rutaBaseReal(p)), absDe(rutaBaseReal(queda)), { ignorar, esSidecar: (n) => ES_SIDECAR.test(n) });
         /** AB-8: la ficha entera de la repetida a biblioteca_fusionados (como al fundir versiones). */
         const archivarRepetida = async (p, queda) => {
             const ficha = { ...p };
@@ -752,10 +713,21 @@ export async function verificarIntegridad({ reparar = false, onProgress = null }
                 // AB-2: se decide con la ficha y el disco de AHORA, no con la foto del principio del diagnóstico (entre
                 // medias, la ficha pudo ganar una versión, un adjunto o cambiar de carpeta).
                 const p = await col.findOne({ _id: pDiag._id });
-                const quedaAhora = await col.findOne({ _id: queda._id }, { projection: { ruta_base: 1, hash_contenido: 1, formatos: 1, nombre_archivo: 1, titulo: 1, ...Object.fromEntries(CAMPOS_PERSONALES.map((k) => [k, 1])), ubicacion: 1, nsfw: 1 } });
+                const quedaAhora = await col.findOne({ _id: queda._id }, { projection: { ruta_base: 1, hash_contenido: 1, formatos: 1, nombre_archivo: 1, titulo: 1, ...Object.fromEntries(CAMPOS_PERSONALES.map((k) => [k, 1])), ubicacion: 1, nsfw: 1, obra: 1, ruta_fija: 1, hashes_anteriores: 1 } });
                 if (!p || p.hash_contenido !== g._id || p.ruta_base !== pDiag.ruta_base) { noRetirado('la ficha cambió desde el diagnóstico'); continue; }
                 if (!quedaAhora || quedaAhora.hash_contenido !== g._id) { noRetirado('la ficha que se iba a quedar cambió desde el diagnóstico'); continue; }
                 if (p.locked) { noRetirado('protegida (locked)'); continue; }
+                // Encargo 28, AC-3: los frenos del grupo (tomo de obra, árbol preservado) se vuelven a mirar en la ficha
+                // de AHORA: la repetida pudo ganar una obra o una ruta fija mientras esperaba el turno.
+                if (p.obra || p.ruta_fija || quedaAhora.obra || quedaAhora.ruta_fija) { noRetirado('ahora es tomo de una obra o tiene árbol preservado'); continue; }
+                // AC-4 (residuo de AB-6): dos libros DISTINTOS cuyo fichero se sustituyó por el mismo contenido tienen
+                // la misma huella nueva, y no por eso son el mismo libro. Si el contenido de alguna cambió después de
+                // catalogarse (hashes_anteriores), solo se retira con el mismo título.
+                const cambioDespues = (d) => Array.isArray(d.hashes_anteriores) && d.hashes_anteriores.length > 0;
+                if ((cambioDespues(p) || cambioDespues(quedaAhora)) && !mismoTituloLibro(p.titulo || '', quedaAhora.titulo || '')) {
+                    noRetirado('su fichero cambió después de catalogarse y los títulos no coinciden: pueden ser dos libros pisados con el mismo contenido');
+                    continue;
+                }
                 const propio = materialPropio(p);
                 if (propio.length) { noRetirado(`tiene ${propio.join(', ')} propios`); continue; }
                 if (!(await tieneSuHuella(p, g._id, { fresco: true })) || !(await tieneSuHuella(quedaAhora, g._id, { fresco: true }))) {
@@ -770,17 +742,31 @@ export async function verificarIntegridad({ reparar = false, onProgress = null }
                 // iría con ella. Entonces se retira solo la ficha duplicada y la carpeta se queda.
                 const vecino = p.ruta_base ? await otroDocEnCarpeta(db, p.ruta_base, [p._id]) : null;
                 let enPapelera = null;
+                let soloFicha = vecino ? `duplicado por hash con otro documento dentro («${vecino.titulo}»)` : null;
+                let revisados = null;
                 if (!vecino && p.ruta_base) {
-                    const soloAqui = await ficherosQueSoloTiene(p, quedaAhora);
-                    if (soloAqui === null) { noRetirado('no se pudo leer su carpeta o la de la que se queda'); continue; }
-                    if (soloAqui.length) {
-                        noRetirado(`su carpeta tiene ${soloAqui.length} fichero(s) que no están en la de la que se queda: ${soloAqui.slice(0, 5).join(', ')}${soloAqui.length > 5 ? '…' : ''}`);
+                    const cmp = await ficherosQueSoloTiene(p, quedaAhora);
+                    if (cmp === null) { noRetirado('no se pudo leer su carpeta o la de la que se queda'); continue; }
+                    // AC-1: su carpeta cuelga de la de la que se queda → lo que tenga dentro es SUYO y no se puede comparar.
+                    if (cmp.relacion === 'dentro') { noRetirado('su carpeta está dentro de la de la que se queda: míralas a mano'); continue; }
+                    // La misma carpeta escrita de otra forma, o la que se queda cuelga de ella: se retira solo la ficha.
+                    if (cmp.relacion) soloFicha = cmp.relacion === 'misma'
+                        ? 'duplicado por hash en la MISMA carpeta (escrita de otra forma)'
+                        : 'duplicado por hash con la que se queda dentro de su carpeta';
+                    else if (cmp.faltan.length) {
+                        noRetirado(`su carpeta tiene ${cmp.faltan.length} fichero(s) que no están en la de la que se queda: ${cmp.faltan.slice(0, 5).join(', ')}${cmp.faltan.length > 5 ? '…' : ''}`);
                         continue;
-                    }
+                    } else revisados = cmp.revisados;
                 }
                 // AB-8: la ficha ENTERA se archiva antes de nada (como al fundir versiones); si no se puede, no se retira.
                 if (!(await archivarRepetida(p, quedaAhora))) { noRetirado('no se pudo archivar su ficha'); continue; }
-                if (vecino) conservadas.push({ carpeta: p.ruta_base, motivo: `duplicado por hash con otro documento dentro («${vecino.titulo}»)` });
+                // Deshacer lo hecho: la carpeta vuelve de la Papelera y se quita la ficha archivada.
+                const deshacer = async (motivo) => {
+                    if (enPapelera) await restaurarDePapelera(path.relative(dirPapelera(), enPapelera).split(path.sep)[0]).catch(() => null);
+                    await db.collection('biblioteca_fusionados').deleteOne({ _id: p._id, principal: quedaAhora._id }).catch(() => {});
+                    noRetirado(motivo);
+                };
+                if (soloFicha) conservadas.push({ carpeta: p.ruta_base, motivo: soloFicha });
                 else if (p.ruta_base) {
                     enPapelera = await reciclarArbolAPapelera(absDe(p.ruta_base), `hashdup-${p.isbn || p._id}`).catch(() => null);
                     if (!enPapelera) {   // la Papelera no la aceptó: la ficha tampoco se borra (si no, la carpeta quedaría huérfana)
@@ -788,13 +774,29 @@ export async function verificarIntegridad({ reparar = false, onProgress = null }
                         noRetirado('la Papelera no aceptó su carpeta');
                         continue;
                     }
+                    // AC-3: lo que se ha llevado la Papelera tiene que ser EXACTAMENTE lo que se comparó (mismos nombres y
+                    // tamaños). Si entre la comparación y la copia entró un fichero (una versión nueva, un adjunto) o
+                    // cambió uno, se devuelve todo y no se retira.
+                    const copia = await ficherosDe(enPapelera);
+                    const igual = copia && revisados && copia.length === revisados.size
+                        && copia.every((f) => revisados.get(f.rel) === f.size);
+                    if (!igual) { await deshacer('su carpeta cambió entre la comparación y el reciclado: se devolvió de la Papelera'); continue; }
                 }
-                // Borrado con comparación: si en el último instante la ficha cambió, se deshace lo hecho.
-                const rB = await col.deleteOne({ _id: p._id, hash_contenido: g._id, ruta_base: p.ruta_base });
+                // Borrado con comparación: si en el último instante la ficha cambió (huella, carpeta, fecha de cambio,
+                // una versión, una obra, protegida), se deshace lo hecho. Y si Mongo falla, también (AC-3).
+                let rB;
+                try {
+                    rB = await col.deleteOne({
+                        _id: p._id, hash_contenido: g._id, ruta_base: p.ruta_base,
+                        fecha_actualizacion: p.fecha_actualizacion ?? null,
+                        'versiones.0': { $exists: false }, obra: null, ruta_fija: null, locked: { $ne: true },
+                    });
+                } catch (e) {
+                    await deshacer(`no se pudo borrar su ficha (${e.message}): su carpeta se devolvió de la Papelera`);
+                    continue;
+                }
                 if (!rB.deletedCount) {
-                    if (enPapelera) await restaurarDePapelera(path.relative(dirPapelera(), enPapelera).split(path.sep)[0]).catch(() => null);
-                    await db.collection('biblioteca_fusionados').deleteOne({ _id: p._id, principal: quedaAhora._id }).catch(() => {});
-                    noRetirado('la ficha cambió en el último momento: su carpeta se devolvió de la Papelera');
+                    await deshacer('la ficha cambió en el último momento: su carpeta se devolvió de la Papelera');
                     continue;
                 }
                 await pasarCamposPersonales(p, quedaAhora);

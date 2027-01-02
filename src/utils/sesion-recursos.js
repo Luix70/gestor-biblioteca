@@ -26,6 +26,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import parseurl from 'parseurl';
 import { testigoRecursos, validarTestigoRecursos, validarPrefijoRecursos, validarCompartir, validar } from '../auth.js';
+import { esNombreDeFicha } from './descarga-carpeta.js';
 
 export const COOKIE_RECURSOS = 'recursos_sesion';
 const RUTA_COOKIE = '/recursos';
@@ -158,7 +159,9 @@ export function olvidarPermisosRecursos() {
   for (const c of [docsPorCarpeta, duenoFicha, marcasNsfw, permisoNsfw, docPorId]) c.clear();
 }
 
-const PROY_PUERTA = { ruta_base: 1, nsfw: 1, obra: 1, coleccion: 1, nombre_archivo: 1, 'versiones.nombre_archivo': 1, adjuntos: 1 };
+// Lo necesario para saber qué nombres de su carpeta son de cada ficha (descarga-carpeta·nombresDeFicha): fichero,
+// versiones, adjuntos, pistas, textos e imágenes (encargo 28, AC-8).
+const PROY_PUERTA = { ruta_base: 1, nsfw: 1, obra: 1, coleccion: 1, nombre_archivo: 1, 'versiones.nombre_archivo': 1, adjuntos: 1, 'audios.ruta': 1, 'textos.ruta': 1, portada: 1, imagenes: 1 };
 
 export function crearPuertaRecursos({ conectarDB, puedeNsfw, raiz = null }) {
 
@@ -263,8 +266,9 @@ export function crearPuertaRecursos({ conectarDB, puedeNsfw, raiz = null }) {
     if (!cubiertos.length) return false;
     if (nivel) {
       // Carpeta compartida por varias fichas (T-7): el fichero o el adjunto de una ficha que el enlace NO cubre no se da.
-      const deCubierto = cubiertos.some((d) => esSuFichero(d, nivel) || esAdjunto(d, nivel));
-      if (!deCubierto && otros.some((d) => esSuFichero(d, nivel) || esAdjunto(d, nivel))) return false;
+      // «De una ficha» = su fichero, versiones, adjuntos, pistas, textos o imágenes: la misma regla que /descargar.
+      const deCubierto = cubiertos.some((d) => esNombreDeFicha(d, nivel));
+      if (!deCubierto && otros.some((d) => esNombreDeFicha(d, nivel))) return false;
       if (cubiertos.some((d) => esSoloAdmin(d, nivel))) return false;
       if (!enlace.adjuntos && cubiertos.some((d) => esAdjunto(d, nivel))) return false;
       // Un documento suelto compartido sin descarga enseña su ficha y su portada, no su fichero.
@@ -301,7 +305,11 @@ export function crearPuertaRecursos({ conectarDB, puedeNsfw, raiz = null }) {
       for (const d of docs) if (await ocultoPorNsfw(db, d)) ocultos.push(d);
       // Carpeta compartida por varias fichas: se cierra entera solo si lo están todas; si no, los ficheros de las ocultas.
       if (ocultos.length && ocultos.length === docs.length) return 'solo administradores';
-      if (nivel && ocultos.some((d) => esSuFichero(d, nivel))) return 'solo administradores';
+      // Encargo 28, AC-8: de una oculta es TODO lo suyo de primer nivel (fichero, versiones, adjuntos, pistas,
+      // textos, imágenes), como en /descargar; antes solo el fichero y las versiones, y un invitado bajaba los textos,
+      // adjuntos y audios de la hermana para adultos. Si una ficha visible usa el mismo nombre, se da.
+      if (nivel && ocultos.some((d) => esNombreDeFicha(d, nivel))
+        && !docs.some((d) => !ocultos.includes(d) && esNombreDeFicha(d, nivel))) return 'solo administradores';
     }
     return null;
   }

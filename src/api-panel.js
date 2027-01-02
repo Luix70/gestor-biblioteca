@@ -20,7 +20,7 @@ import { normalizarArxiv } from './utils/arxiv-id.js';
 import { variantesISBN, validarISSN } from './utils/identificadores.js';
 import { verificarPasswordAdmin, firmarCompartir, firmarDescarga, validarCompartir, validar, tokenDe, hayAdminBootstrap, listarUsuarios as listarUsuariosArranque, firmarPrefijoRecursos } from './auth.js';
 import { urlFirmadaRecurso, conTestigoRecurso, recursosConSesion } from './utils/sesion-recursos.js';
-import { vetoDeCarpeta, esAdjuntoDeFicha, argBsdtar, entradasDescargables, EXCLUIR_SIDECARS_BSDTAR } from './utils/descarga-carpeta.js';
+import { vetoDeCarpeta, esAdjuntoDeFicha, argBsdtar, entradasDescargables, EXCLUIR_SIDECARS_BSDTAR, nombresCrudosDeFicha } from './utils/descarga-carpeta.js';
 import { registrarEnlace, listarEnlaces, revocarEnlace, refrescarRetirados, antiguosValen as antiguosValenEnlaces } from './utils/enlaces-compartidos.js';
 
 // La lista de enlaces retirados se lee al arrancar (validarCompartir la consulta en memoria).
@@ -147,18 +147,23 @@ async function rutasOcultasBajo(db, raiz, condiciones) {
     const prefijo = new RegExp('^' + web.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(/|$)');
     const docs = await db.collection('biblioteca').find(
         { $and: [{ ruta_base: prefijo }, { $nor: [{ $and: condiciones }] }] },
-        { projection: { ruta_base: 1, nombre_archivo: 1, 'versiones.nombre_archivo': 1 } }).limit(5000).toArray();
+        { projection: { ruta_base: 1, nombre_archivo: 1, 'versiones.nombre_archivo': 1, adjuntos: 1, 'audios.ruta': 1, 'textos.ruta': 1, portada: 1, imagenes: 1 } }).limit(5000).toArray();
     const abs = (rutaWeb) => path.resolve(DIR_CDU, ...String(rutaWeb).replace(/^\/recursos\/?/, '').split('/'));
-    const carpetas = new Set(), ficheros = new Set();
+    // `carpetas`: la carpeta entera de una oculta (y todo lo de dentro). `entradas`: lo de PRIMER nivel de una oculta
+    // dentro de su carpeta — fichero, versiones, adjuntos, pistas, textos, imágenes (descarga-carpeta·nombresCrudosDeFicha,
+    // la misma regla que /descargar y /recursos: encargo 28, AC-8; antes solo el fichero y las versiones, y la carpeta
+    // del adjunto de la hermana para adultos salía en la lista). Lo que cuelga de una entrada también se oculta.
+    const carpetas = new Set(), entradas = new Set();
     const raizAbs = path.resolve(raiz);
     for (const d of docs) {
         const c = abs(d.ruta_base);
         if (c !== raizAbs) carpetas.add(c);
-        for (const n of [d.nombre_archivo, ...(d.versiones || []).map((v) => v?.nombre_archivo)].filter(Boolean)) ficheros.add(path.join(c, n));
+        for (const n of nombresCrudosDeFicha(d)) entradas.add(path.join(c, n));
     }
+    const bajo = (r, c) => r === c || r.startsWith(c + path.sep);
     return {
-        oculta: (a) => carpetas.has(path.resolve(a)) || ficheros.has(path.resolve(a)),
-        dentroDeOculta: (a) => { const r = path.resolve(a); return [...carpetas].some((c) => r === c || r.startsWith(c + path.sep)); },
+        oculta: (a) => { const r = path.resolve(a); return carpetas.has(r) || entradas.has(r); },
+        dentroDeOculta: (a) => { const r = path.resolve(a); return [...carpetas].some((c) => bajo(r, c)) || [...entradas].some((e) => bajo(r, e)); },
     };
 }
 

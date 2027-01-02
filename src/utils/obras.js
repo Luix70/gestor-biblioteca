@@ -111,6 +111,9 @@ export async function reconstruirInventarioObra(db, obraId, { total = null } = {
 
 export async function registrarVolumenEnObra(db, obraId, numero, docId, total = null) {
     if (!obraId || !docId) return;
+    // El número puede llegar como texto («1»): sin convertirlo, la casilla 1 (número) no se reconocía como ocupada y
+    // el tomo nuevo desplazaba al que estaba (encargo 28, AC-6).
+    if (typeof numero === 'string' && /^\d+$/.test(numero.trim())) numero = Number(numero.trim());
     try {
         const col = db.collection('obras');
         const obra = await col.findOne({ _id: obraId });
@@ -121,7 +124,7 @@ export async function registrarVolumenEnObra(db, obraId, numero, docId, total = 
         // El hueco de ese número ya lo ocupa OTRO documento que sigue existiendo (un segundo ejemplar en papel, otra
         // copia del tomo): se queda el que estaba y el nuevo va con los «sin número», como hace
         // reconstruirInventarioObra con una colisión (encargo 14 de BiblioLud, N-4). Nunca se pisa ni se descarta.
-        const ocupante = numero != null ? (obra.volumenes || []).find((v) => v && v.numero === numero && v._id)?._id : null;
+        const ocupante = numero != null ? (obra.volumenes || []).find((v) => v && Number(v.numero) === numero && v._id)?._id : null;
         if (ocupante && String(ocupante) !== String(docId)
             && await db.collection('biblioteca').countDocuments({ _id: ocupante }, { limit: 1 })) {
             numero = null;

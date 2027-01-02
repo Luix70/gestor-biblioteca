@@ -42,9 +42,17 @@ function primerSegmentoBajo(base, url) {
  * primera carpeta (o fichero) de sus pistas, textos e imágenes.
  */
 export function nombresDeFicha(d) {
+  return new Set(nombresCrudosDeFicha(d).map(clave));
+}
+
+/**
+ * Los mismos nombres de primer nivel, tal como están escritos (sin pasar a minúsculas en Windows): para construir
+ * rutas con ellos (api-panel·rutasOcultasBajo). Sin repetidos.
+ */
+export function nombresCrudosDeFicha(d) {
   const base = String(d?.ruta_base || '').replace(/\/+$/, '');
   const s = new Set();
-  const poner = (n) => { if (n && !/[\\/]/.test(n)) s.add(clave(n)); };
+  const poner = (n) => { if (n && !/[\\/]/.test(n)) s.add(n); };
   poner(d?.nombre_archivo);
   for (const v of d?.versiones || []) poner(v?.nombre_archivo);
   for (const a of d?.adjuntos || []) poner(a?.nombre);
@@ -52,7 +60,12 @@ export function nombresDeFicha(d) {
     for (const lista of [d?.audios, d?.textos]) for (const x of lista || []) poner(primerSegmentoBajo(base, x?.ruta));
     for (const img of [d?.portada, ...(d?.imagenes || [])]) poner(primerSegmentoBajo(base, typeof img === 'string' ? img : img?.ruta || img?.url));
   }
-  return s;
+  return [...s];
+}
+
+/** ¿Es `nombre` (primer nivel de su carpeta) de esta ficha? La misma regla que las descargas (encargo 28, AC-8). */
+export function esNombreDeFicha(d, nombre) {
+  return !!nombre && nombresDeFicha(d).has(clave(nombre));
 }
 
 /** Los adjuntos «solo admin» de la ficha (claves de nombre). */

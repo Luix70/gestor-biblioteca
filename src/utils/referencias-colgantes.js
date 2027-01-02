@@ -34,7 +34,6 @@ import { registrarVolumenEnObra } from './obras.js';
 import { recontarRefsDeDocs } from './recuentos-entidades.js';
 import { reindexarDocs } from './indice-busqueda.js';
 
-const COLACION = { locale: 'es', strength: 1 };
 const MAYORIA = 0.6;
 
 // Colección de la base de cada clase de entidad, y el campo de su nombre.
@@ -168,55 +167,128 @@ function seguirCadena(ctx, clase, id) {
     return actual === String(id) ? null : actual;
 }
 
-/** Una única entidad viva cuyo nombre alternativo (o, si `tambienNombre`, su nombre) es `nombre`; si no, null. */
+const CAMPO_ALT = { obra: 'titulos_alt', coleccion: 'nombres_alt', autor: 'nombres_alternativos', editorial: 'nombres_alternativos' };
+const nfc = (t) => String(t ?? '').normalize('NFC');
+
+/**
+ * La ÚNICA entidad viva que se llama EXACTAMENTE `nombre` (byte a byte tras NFC: «Crítica» ≠ «Critica», «José Pérez» ≠
+ * «Jose Perez») en su nombre alternativo — o, con `tambienNombre`, también en su nombre. La unicidad se mide contra
+ * nombres Y alternativos de todas las vivas: si otra se llama igual (o lo tiene de alternativo), no hay destino.
+ * Encargo 28, AC-5: antes se buscaba con la colación (sin acentos ni mayúsculas) y solo entre los alternativos, así que
+ * un tomo de Borges de «Obras completas» acababa en «Sigmund Freud. Obras» aunque otra obra viva se llamara así.
+ * @returns {Promise<string|null>} id
+ */
 async function unicaPorNombre(db, clase, nombre, { tambienNombre = false } = {}) {
-    if (!nombre) return null;
-    const campoAlt = { obra: 'titulos_alt', coleccion: 'nombres_alt', autor: 'nombres_alternativos', editorial: 'nombres_alternativos' }[clase];
-    if (!campoAlt) return null;
-    const or = [{ [campoAlt]: nombre }];
-    if (tambienNombre) or.push({ [CAMPO_NOMBRE[clase]]: nombre });
-    const filas = await db.collection(COL_ENTIDAD[clase]).find({ $or: or }, { projection: { _id: 1 }, collation: COLACION, limit: 2 }).toArray().catch(() => []);
-    return filas.length === 1 ? String(filas[0]._id) : null;
+    const campoAlt = CAMPO_ALT[clase];
+    if (!nombre || !campoAlt) return null;
+    const campoNombre = CAMPO_NOMBRE[clase];
+    const exacto = nfc(nombre);
+    // Las dos formas de escribir lo mismo en Unicode (compuesta y descompuesta), y nada más.
+    const formas = [...new Set([exacto, exacto.normalize('NFD'), String(nombre)])];
+    const filas = await db.collection(COL_ENTIDAD[clase]).find(
+        { $or: [{ [campoAlt]: { $in: formas } }, { [campoNombre]: { $in: formas } }] },
+        { projection: { _id: 1, [campoNombre]: 1, [campoAlt]: 1 }, limit: 20 },
+    ).toArray().catch(() => []);
+    const porNombre = [], porAlt = [];
+    for (const f of filas) {
+        if (nfc(f[campoNombre]) === exacto) porNombre.push(f);
+        else if ((Array.isArray(f[campoAlt]) ? f[campoAlt] : [f[campoAlt]]).some((a) => nfc(a) === exacto)) porAlt.push(f);
+    }
+    const todas = [...porNombre, ...porAlt];
+    if (todas.length !== 1) return null;   // ninguna, o dos que se llaman igual: no se elige
+    if (!tambienNombre && !porAlt.length) return null;
+    return String(todas[0]._id);
 }
 
 /**
- * Adónde fue a parar una entidad que ya no existe, si consta: {id, via} o null.
+ * ¿Lo corrobora algún identificador? El referenciador (la ficha, obra o colección que apuntaba a la muerta) y el
+ * destino propuesto tienen que compartir algo más que el nombre: el ISBN de la obra, el ISSN, la editorial o un autor
+ * de sus libros (encargo 28, AC-5). Solo para obras y colecciones; autores y editoriales no tienen con qué.
+ */
+async function corroboraDestino(db, clase, destId, caso) {
+    if (clase !== 'obra' && clase !== 'coleccion') return false;
+    const dest = await db.collection(COL_ENTIDAD[clase]).findOne({ _id: oid(destId) }, { projection: { editorial: 1, isbn_obra: 1, issn: 1 } }).catch(() => null);
+    const ref = await db.collection(caso.coleccion).findOne({ _id: oid(caso._id) }, { projection: { autores: 1, editorial: 1, isbn_obra: 1, issn: 1, coleccion_issn: 1 } }).catch(() => null);
+    if (!dest || !ref) return false;
+    if (dest.isbn_obra && ref.isbn_obra && String(dest.isbn_obra) === String(ref.isbn_obra)) return true;
+    if (dest.issn && [ref.issn, ref.coleccion_issn].some((x) => x && String(x) === String(dest.issn))) return true;
+    if (dest.editorial && ref.editorial && mismo(dest.editorial, ref.editorial)) return true;
+    // Un autor en común: el de la ficha, o los de los libros de la obra/colección que apuntaba.
+    let autores = Array.isArray(ref.autores) ? ref.autores.filter(esId) : [];
+    if (!autores.length && (caso.coleccion === 'obras' || caso.coleccion === 'colecciones')) {
+        const campo = caso.coleccion === 'obras' ? 'obra' : 'coleccion';
+        const miembros = await db.collection('biblioteca').find({ [campo]: oid(caso._id) }, { projection: { autores: 1 }, limit: 200 }).toArray().catch(() => []);
+        autores = miembros.flatMap((m) => (Array.isArray(m.autores) ? m.autores.filter(esId) : []));
+    }
+    if (!autores.length) return false;
+    const campoDest = clase === 'obra' ? 'obra' : 'coleccion';
+    return !!(await db.collection('biblioteca').findOne({ [campoDest]: oid(destId), autores: { $in: autores } }, { projection: { _id: 1 } }).catch(() => null));
+}
+
+/**
+ * Adónde fue a parar una entidad que ya no existe, si consta: {id, via, base} o null. `base` dice de qué salió la
+ * decisión, para volver a mirarla antes de aplicar (AC-9).
  *   documentos: redirección (en cadena);
  *   obras/colecciones/autores/editoriales: fusión archivada (en cadena) → «fundida en «X»» del motivo de la copia
- *   (colecciones de scripts antiguos que no guardaban el id) → su nombre registrado como alternativo de una viva →
- *   (personas) la misma grafía exacta, si solo hay una.
+ *   (colecciones de scripts antiguos que no guardaban el id) → su nombre registrado como alternativo de una viva, con
+ *   un identificador que lo corrobore → (personas) la misma grafía exacta, si solo hay una.
+ * `soloRegistrado` (--solo-destino-registrado): solo la cadena de fusiones/redirecciones; nada por nombre (AC-5).
  */
-async function destinoDe(db, ctx, clase, id, nombre) {
+async function destinoDe(db, ctx, clase, id, nombre, { soloRegistrado = false, caso = null } = {}) {
     const porCadena = seguirCadena(ctx, clase, id);
-    if (porCadena) return { id: porCadena, via: clase === 'documento' ? 'redirección' : 'fusión archivada' };
-    if (clase === 'documento' || clase === 'seleccion') return null;
+    if (porCadena) return { id: porCadena, via: clase === 'documento' ? 'redirección' : 'fusión archivada', base: { tipo: 'cadena' } };
+    if (soloRegistrado || clase === 'documento' || clase === 'seleccion') return null;
     const motivo = ctx.archivo[clase]?.get(String(id))?.motivo || '';
     const m = /fundid[ao] en «(.+?)»/.exec(motivo);
     if (m) {
         const porMotivo = await unicaPorNombre(db, clase, m[1], { tambienNombre: true });
-        if (porMotivo) return { id: porMotivo, via: `fundida en «${m[1]}» (copia archivada)` };
+        if (porMotivo) return { id: porMotivo, via: `fundida en «${m[1]}» (copia archivada)`, base: { tipo: 'nombre', nombre: m[1], tambienNombre: true } };
     }
     const porAlt = await unicaPorNombre(db, clase, nombre);
-    if (porAlt) return { id: porAlt, via: 'su nombre consta como alternativo de esta' };
+    if (porAlt && caso && await corroboraDestino(db, clase, porAlt, caso)) {
+        return { id: porAlt, via: 'su nombre consta como alternativo de esta (y lo corrobora un identificador)', base: { tipo: 'nombre', nombre, tambienNombre: false, corroborar: true } };
+    }
     if (clase === 'autor') {
         const porNombre = await unicaPorNombre(db, clase, nombre, { tambienNombre: true });
-        if (porNombre) return { id: porNombre, via: 'misma grafía (única)' };
+        if (porNombre) return { id: porNombre, via: 'misma grafía exacta (única)', base: { tipo: 'nombre', nombre, tambienNombre: true } };
     }
     return null;
 }
 
-/** La entidad viva (serie o editorial) de la MAYORÍA (≥60 %) de los miembros de una obra/colección, o null. */
-async function deLaMayoria(db, ctx, { campoMiembro, idGrupo, clase }) {
+/**
+ * La entidad viva (serie o editorial) de la MAYORÍA (≥60 %) de TODOS los miembros de una obra/colección — no solo de
+ * los que tienen una — y al menos de 2 (o del único, si tiene uno solo). Encargo 28, AC-7: una obra de 10 tomos con
+ * uno solo en una serie ajena se reapuntaba a ella como «1 de 1 de sus tomos». `esVivo(id)` dice si el candidato
+ * existe (del contexto al buscar; de la base al volver a mirar). @returns {{id, via, base}|null}
+ */
+async function deLaMayoria(db, { campoMiembro, idGrupo, clase, esVivo }) {
     const campo = clase === 'coleccion' ? 'coleccion' : 'editorial';
-    const filas = await db.collection('biblioteca').aggregate([
-        { $match: { [campoMiembro]: oid(idGrupo), [campo]: { $type: 'objectId' } } },
-        { $group: { _id: `$${campo}`, n: { $sum: 1 } } },
-        { $sort: { n: -1 } },
-    ]).toArray().catch(() => []);
-    const total = filas.reduce((s, f) => s + f.n, 0);
-    const vivas = filas.filter((f) => vivo(ctx, clase, f._id));
-    if (!vivas.length || vivas[0].n / total < MAYORIA) return null;
-    return { id: String(vivas[0]._id), via: `la de ${vivas[0].n} de ${total} de sus ${campoMiembro === 'obra' ? 'tomos' : 'miembros'}` };
+    const [filas, total] = await Promise.all([
+        db.collection('biblioteca').aggregate([
+            { $match: { [campoMiembro]: oid(idGrupo), [campo]: { $type: 'objectId' } } },
+            { $group: { _id: `$${campo}`, n: { $sum: 1 } } },
+            { $sort: { n: -1 } },
+        ]).toArray().catch(() => []),
+        db.collection('biblioteca').countDocuments({ [campoMiembro]: oid(idGrupo) }).catch(() => 0),
+    ]);
+    const vivas = [];
+    for (const f of filas) if (await esVivo(f._id)) vivas.push(f);
+    if (!vivas.length || !total) return null;
+    const { n } = vivas[0];
+    if (n / total < MAYORIA) return null;
+    if (n < 2 && total > 1) return null;
+    const que = campoMiembro === 'obra' ? 'tomos' : 'miembros';
+    return { id: String(vivas[0]._id), via: `la de ${n} de ${total} de sus ${que}`, base: { tipo: 'mayoria', n, total } };
+}
+
+/** ¿La casilla del tomo `d` en la obra `destId` la ocupa OTRO documento que existe? (AC-6) → su id, o null. */
+async function casillaOcupada(db, d, destId) {
+    const numero = Number(d.volumen_numero);
+    if (!Number.isInteger(numero) || numero < 1) return null;
+    const obra = await db.collection('obras').findOne({ _id: oid(destId) }, { projection: { volumenes: 1 } }).catch(() => null);
+    const v = (obra?.volumenes || []).find((x) => x && Number(x.numero) === numero && x._id && !mismo(x._id, d._id));
+    if (!v) return null;
+    return (await db.collection('biblioteca').countDocuments({ _id: v._id }, { limit: 1 })) ? String(v._id) : null;
 }
 
 // ─── Tipos de caso ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -293,7 +365,14 @@ export const TIPOS = [
         cambiar: (d, ref, dest, destNombre) => (dest
             ? { set: { obra: oid(dest), ...(destNombre ? { obra_titulo: destNombre } : {}) }, unset: [] }
             : { set: {}, unset: PERTENENCIA_OBRA.filter((k) => d[k] !== undefined) }),
+        // AC-6: si en la obra de destino su casilla ya es de OTRO tomo que existe, se mira a mano (no se desplaza a nadie).
+        frenoDestino: async (db, d, dest) => {
+            const otro = await casillaOcupada(db, d, dest);
+            return otro ? ['revisar', `en la obra de destino la casilla ${d.volumen_numero} ya es del documento ${otro}: decide tú cuál es`] : null;
+        },
         despues: async (db, d, ref, dest) => { if (dest) await registrarVolumenEnObra(db, oid(dest), d.volumen_numero ?? null, d._id); },
+        // Lo que `despues` toca en la entidad de destino: va al diario con su valor anterior, para poder deshacerlo (AC-6).
+        tocaEnDestino: { coleccion: 'obras', rutas: ['volumenes', 'volumenes_sin_numero', 'volumenes_presentes', 'total_volumenes', 'completa', 'revision_requerida', 'fecha_actualizacion'] },
         seleccion: (d) => [d._id],
     },
     {
@@ -564,7 +643,7 @@ function tituloDe(col, d) {
  * Caso: { tipo, coleccion, _id, titulo, ref, ref_clase, ref_nombre, ref_nombre_fuente, accion, destino,
  *         destino_nombre, via, motivo, antes }.
  */
-export async function buscarCasos(db, ctx, { onFase = () => {}, onPaso = () => {}, onCaso = () => {}, conMayoria = true } = {}) {
+export async function buscarCasos(db, ctx, { onFase = () => {}, onPaso = () => {}, onCaso = () => {}, conMayoria = true, soloRegistrado = !conMayoria } = {}) {
     const casos = [];
     const porColeccion = new Map();
     for (const t of TIPOS) {
@@ -588,7 +667,7 @@ export async function buscarCasos(db, ctx, { onFase = () => {}, onPaso = () => {
                 for (const r of t.refs(d)) {
                     if (vivo(ctx, r.clase, r.ref) || vistas.has(r.ref)) continue;
                     vistas.add(r.ref);
-                    const caso = await decidirCaso(db, ctx, t, d, r, { conMayoria });
+                    const caso = await decidirCaso(db, ctx, t, d, r, { conMayoria, soloRegistrado });
                     casos.push(caso);
                     onCaso(caso);
                 }
@@ -599,7 +678,7 @@ export async function buscarCasos(db, ctx, { onFase = () => {}, onPaso = () => {
 }
 
 /** Decide qué hacer con una referencia a nada. */
-async function decidirCaso(db, ctx, t, d, r, { conMayoria = true } = {}) {
+async function decidirCaso(db, ctx, t, d, r, { conMayoria = true, soloRegistrado = !conMayoria } = {}) {
     const nombre = await nombreConocido(db, ctx, r.clase, r.ref, r.copia || null);
     const caso = {
         tipo: t.tipo, coleccion: t.col, _id: String(d._id), titulo: tituloDe(t.col, d),
@@ -608,7 +687,7 @@ async function decidirCaso(db, ctx, t, d, r, { conMayoria = true } = {}) {
         // Lo que se vuelve a mirar antes de aplicar (guion-seco·sigueIgual): que la ficha siga apuntando ahí.
         antes: { apunta: true },
     };
-    let dest = await destinoDe(db, ctx, r.clase, r.ref, nombre.nombre);
+    let dest = await destinoDe(db, ctx, r.clase, r.ref, nombre.nombre, { soloRegistrado, caso });
     if (dest && t.destinoValido) {
         const fila = await db.collection(COL_ENTIDAD[r.clase]).findOne({ _id: oid(dest.id) }, { projection: { obra: 1, coleccion: 1 } }).catch(() => null);
         if (!fila || !t.destinoValido(fila, d)) {
@@ -617,12 +696,16 @@ async function decidirCaso(db, ctx, t, d, r, { conMayoria = true } = {}) {
         }
     }
     // Sin destino registrado, la serie / editorial que dicen sus miembros (se puede apagar: --solo-destino-registrado).
-    if (!dest && t.mayoria && conMayoria) dest = await deLaMayoria(db, ctx, { ...t.mayoria, idGrupo: d._id });
+    if (!dest && t.mayoria && conMayoria && !soloRegistrado) {
+        dest = await deLaMayoria(db, { ...t.mayoria, idGrupo: d._id, esVivo: (id) => vivo(ctx, t.mayoria.clase, id) });
+    }
     if (dest) {
         caso.destino = dest.id;
         caso.via = dest.via;
+        // De qué salió la decisión (AC-9): --ejecutar lo vuelve a calcular y, si ya no da lo mismo, salta el caso.
+        caso.base = dest.base || null;
         caso.destino_nombre = await nombreVivo(db, ctx, r.clase, dest.id);
-        const freno = t.conDestino ? t.conDestino(d) : null;
+        const freno = (t.conDestino ? t.conDestino(d) : null) || (t.frenoDestino ? await t.frenoDestino(db, d, dest.id) : null);
         if (freno) [caso.accion, caso.motivo] = freno;
         else caso.accion = 'reapuntar';
     } else {
@@ -675,6 +758,13 @@ export async function aplicarCaso(db, caso, { reindexar = [] } = {}) {
         if (!dest) return { estado: 'saltado', motivo: 'el destino ya no existe' };
         if (t.destinoValido && !t.destinoValido(dest, doc)) return { estado: 'saltado', motivo: 'el destino ya no es de este grupo' };
         destNombre = dest[campo] || caso.destino_nombre || null;
+        // AC-9: la decisión se vuelve a tomar con lo de AHORA; si ya no sale el mismo destino, no se aplica.
+        const motivoCambio = await decisionCambiada(db, t, doc, caso);
+        if (motivoCambio) return { estado: 'saltado', motivo: motivoCambio };
+        if (t.frenoDestino) {
+            const freno = await t.frenoDestino(db, doc, caso.destino);
+            if (freno) return { estado: 'revisar', motivo: freno[1] };
+        }
     }
     const cambio = t.cambiar(doc, caso.ref, caso.accion === 'reapuntar' ? caso.destino : null, destNombre, caso);
     if (!cambio) return { estado: 'revisar', motivo: caso.motivo || 'a mano' };
@@ -701,8 +791,21 @@ export async function aplicarCaso(db, caso, { reindexar = [] } = {}) {
         destino: caso.destino || null,
         rutas: rutas.map((ruta) => ({ ruta, antes: valorEn(doc, ruta), despues: valorEn(despues, ruta) })),
     };
-    // Lo que va con el cambio (best-effort: el cambio ya está hecho y en el diario).
+    // Lo que va con el cambio (best-effort: el cambio ya está hecho y en el diario). Lo que toque en la entidad de
+    // destino (la casilla de la obra) va también al diario, con su valor de antes (AC-6).
+    const destinoTocado = caso.accion === 'reapuntar' && t.tocaEnDestino ? t.tocaEnDestino : null;
+    const antesDestino = destinoTocado ? await db.collection(destinoTocado.coleccion).findOne({ _id: oid(caso.destino) }) : null;
     try { if (t.despues) await t.despues(db, doc, caso.ref, caso.accion === 'reapuntar' ? caso.destino : null); } catch (e) { console.warn(`⚠️  ${caso.tipo} ${caso._id}: ${e.message}`); }
+    if (destinoTocado && antesDestino) {
+        const trasDestino = await db.collection(destinoTocado.coleccion).findOne({ _id: antesDestino._id });
+        const rutasD = destinoTocado.rutas.filter((ruta) => JSON.stringify(valorEn(antesDestino, ruta)) !== JSON.stringify(valorEn(trasDestino, ruta)));
+        if (rutasD.length) {
+            registro.extra = [{
+                coleccion: destinoTocado.coleccion, _id: antesDestino._id,
+                rutas: rutasD.map((ruta) => ({ ruta, antes: valorEn(antesDestino, ruta), despues: valorEn(trasDestino, ruta) })),
+            }];
+        }
+    }
     if (t.recontar) await recontarRefsDeDocs(db, doc, despues);
     if (caso.coleccion === 'biblioteca') reindexar.push(doc._id);
     return { estado: 'aplicado', cambio: registro };
@@ -723,23 +826,69 @@ export const lineaDiario = (cambio) => BSON.EJSON.stringify(cambio, { relaxed: f
  */
 export async function deshacerLinea(db, linea, { ejecutar = false } = {}) {
     const c = typeof linea === 'string' ? BSON.EJSON.parse(linea, { relaxed: false }) : linea;
-    const col = db.collection(c.coleccion);
-    const filtro = { _id: c._id };
+    // Primero se comprueba TODO (la ficha y lo que se tocó en el destino): o se deshace entero, o nada.
+    const partes = [c, ...(c.extra || [])];
+    for (const parte of partes) {
+        const { filtro } = paraDeshacer(parte);
+        if (!(await db.collection(parte.coleccion).countDocuments(filtro, { limit: 1 }))) {
+            return { estado: 'no', motivo: parte === c
+                ? 'la ficha cambió después del arreglo (o ya se deshizo)'
+                : `la ${parte.coleccion === 'obras' ? 'obra' : 'entidad'} de destino cambió después del arreglo` };
+        }
+    }
+    if (!ejecutar) return { estado: 'se puede' };
+    // Lo del destino antes que la ficha: si algo falla a medias, la ficha sigue como la dejó el arreglo y se puede
+    // reintentar (lo ya deshecho no vuelve a casar y se dice).
+    for (const parte of [...(c.extra || []), c]) {
+        const { filtro, upd } = paraDeshacer(parte);
+        const r = await db.collection(parte.coleccion).updateOne(filtro, upd);
+        if (!r.matchedCount) return { estado: 'no', motivo: 'cambió mientras se deshacía' };
+    }
+    return { estado: 'deshecho' };
+}
+
+/** Filtro (cada campo con el valor que dejó el arreglo) y actualización (el valor de antes) de una parte del diario. */
+function paraDeshacer(parte) {
+    const filtro = { _id: parte._id };
     const set = {}, unset = {};
-    for (const { ruta, antes, despues } of c.rutas || []) {
-        filtro[ruta] = despues === undefined ? { $exists: false } : despues;
+    for (const { ruta, antes, despues } of parte.rutas || []) {
+        // fecha_actualizacion no se compara: la pone cualquiera; se restaura si la tocó el arreglo.
+        if (ruta !== 'fecha_actualizacion') filtro[ruta] = despues === undefined ? { $exists: false } : despues;
         if (antes === undefined) unset[ruta] = ''; else set[ruta] = antes;
     }
-    if (!ejecutar) {
-        const n = await col.countDocuments(filtro, { limit: 1 });
-        return n ? { estado: 'se puede' } : { estado: 'no', motivo: 'la ficha cambió después del arreglo (o ya se deshizo)' };
+    if (!('fecha_actualizacion' in set) && ['biblioteca', 'obras', 'colecciones', 'selecciones', 'fichas_lectura'].includes(parte.coleccion)) {
+        set.fecha_actualizacion = new Date();
     }
-    if (['biblioteca', 'obras', 'colecciones', 'selecciones', 'fichas_lectura'].includes(c.coleccion)) set.fecha_actualizacion = new Date();
     const upd = {};
     if (Object.keys(set).length) upd.$set = set;
     if (Object.keys(unset).length) upd.$unset = unset;
-    const r = await col.updateOne(filtro, upd);
-    return r.matchedCount ? { estado: 'deshecho' } : { estado: 'no', motivo: 'la ficha cambió después del arreglo (o ya se deshizo)' };
+    return { filtro, upd };
+}
+
+/**
+ * AC-9: ¿sigue saliendo el mismo destino con lo de ahora? Vuelve a calcular lo que dio el destino en el ensayo (`base`):
+ * la mayoría de sus miembros, o el nombre (exacto, único y —si hizo falta— corroborado). Una cadena de fusiones o
+ * redirecciones es un registro y no cambia. @returns {Promise<string|null>} el motivo para no aplicar, o null.
+ */
+async function decisionCambiada(db, t, doc, caso) {
+    const base = caso.base;
+    if (!base || base.tipo === 'cadena') return null;
+    if (base.tipo === 'mayoria') {
+        if (!t.mayoria) return 'el ensayo decidió por mayoría en un caso que ya no la admite';
+        const colVivo = COL_ENTIDAD[t.mayoria.clase];
+        const ahora = await deLaMayoria(db, { ...t.mayoria, idGrupo: doc._id,
+            esVivo: async (id) => !!(await db.collection(colVivo).countDocuments({ _id: oid(id) }, { limit: 1 })) });
+        if (!ahora) return 'sus miembros ya no dan una mayoría (cambiaron desde el ensayo)';
+        if (ahora.id !== String(caso.destino)) return `la mayoría de sus miembros es ahora otra (${ahora.id})`;
+        return null;
+    }
+    if (base.tipo === 'nombre') {
+        const id = await unicaPorNombre(db, caso.ref_clase, base.nombre, { tambienNombre: !!base.tambienNombre });
+        if (id !== String(caso.destino)) return 'el nombre ya no lleva a esa entidad (o ya no es la única)';
+        if (base.corroborar && !(await corroboraDestino(db, caso.ref_clase, caso.destino, caso))) return 'ya no lo corrobora ningún identificador';
+        return null;
+    }
+    return null;
 }
 
 // ─── Informe ────────────────────────────────────────────────────────────────────────────────────────────────────

@@ -7589,3 +7589,56 @@ Qué cambia para un cliente: campos nuevos `avisos` (alta por ISBN), `uid` y `re
   (lomos); lomos da 502 cuando no se pudo leer ninguna imagen (antes ok:true vacío) y 400 con un `ia` no válido; las
   confianzas de tomos indistinguibles bajan a 59; /proxy-imagen da 400/413/415 donde antes daba 502 o servía lo que
   hubiera. Las imágenes del alta pueden llegar con extensión .png/.webp. SIN DESPLEGAR.
+
+RESPUESTA AL ENCARGO 28 · 2027-01-02
+(Segunda verificación de «Reparar» y de referencias colgantes. Cada punto comprobado antes en el código actual.)
+AC-0 · COMPROBADO. `node scripts/verificar-imports.js` pasa (3.191 nombres; las 14 de vuestra copia existen:
+  marcarFichasDeDocumentoEliminado, conEstadoDocumento… — era la copia). Lo desplegado el 1-ene (v1.1426) arrancó en
+  el NAS. CLAUDE.md ya decía «SIN --reparar» para la tarea de DSM (vuestra copia era anterior).
+AC-1 · CORREGIDO. La comparación de carpetas sale a utils/comparar-carpetas.js (loQueSoloTiene) y mira primero las
+  rutas REALES (realpath): si la carpeta de la repetida cuelga de la de la que se queda, NO se compara ni se retira
+  («su carpeta está dentro de la de la que se queda: míralas a mano», en hashDuplicadosNoRetirados). Si es al revés
+  (la que se queda cuelga de la repetida) o es la misma carpeta escrita de otra forma («/recursos//a», «/./a»), se
+  retira solo la ficha y la carpeta se queda (carpetasConservadas). Probado con vuestro caso (x + x/dentro con
+  UNICO.pdf y CD/datos.iso): «dentro», nada se mueve.
+AC-2 · CORREGIDO. Solo se eximen las imágenes que la ficha declara y que generó el SISTEMA (origen-imagen·
+  esImagenDeSistema: pdf-, epub-, openlibrary, reextraccion…). La portada toma el origen de su entrada del carrusel;
+  manual, del usuario o sin origen → cuenta como material propio y, si no está idéntica en la que se queda, no se
+  retira. Probado: portada manual → «solo.jpg» en faltan; la misma con origen pdf-1 → exenta; sin origen → faltan.
+AC-3 · CORREGIDO. (a) Con la ficha de AHORA se vuelven a mirar obra y ruta_fija (de las dos) y «protegida». (b) Lo que
+  se llevó la Papelera tiene que ser exactamente lo comparado (mismos nombres y bytes): si entró o cambió algo entre la
+  comparación y la copia, se devuelve la carpeta y no se retira. El borrado compara además fecha_actualizacion, que no
+  haya versiones, ni obra ni ruta_fija, ni locked. (c) Si deleteOne LANZA, la carpeta vuelve de la Papelera y se quita
+  la ficha archivada. Sin probar contra la base (no tengo una de prueba): revisado y --check; la comparación, probada.
+AC-4 · CORREGIDOS: enlace simbólico (un fichero de la que se queda que vive dentro de la repetida no cuenta como copia:
+  probado), misma carpeta con «//» o «/./» (AC-1), «mis.meta.json» (solo se exime el .meta.json del propio fichero de
+  la ficha: probado), «100%.jpg» (ya no lanza: probado), --app-parada (ahora se comprueba: si la app contesta en su
+  puerto, el script no repara), y el residuo de AB-6 (si el contenido de una de las dos cambió después de catalogarse
+  — hashes_anteriores — solo se retira con el mismo título: dos libros pisados con el mismo fichero no se funden).
+AC-8 · CORREGIDO. Una sola regla de «qué nombres de primer nivel son de una ficha» (descarga-carpeta·nombresDeFicha:
+  fichero, versiones, adjuntos, pistas, textos e imágenes), que ya usaba /descargar, ahora también en /recursos y
+  /recursos-firmado (motivoInvitado y el enlace compartido) y en /documentos/:id/archivos y /arbol (rutasOcultasBajo:
+  oculta la entrada y lo que cuelga de ella). Probado con vuestro caso: el invitado recibe 403 en herm.epub,
+  HermAdj/h.txt y HermAudio/1.mp3 y 200 en el libro visible y su portada. /archivos y /arbol: revisado y --check.
+AC-5 · CORREGIDO. Nombres: solo EXACTOS tras NFC («Crítica» ≠ «Critica») y ÚNICOS entre nombres Y alternativos de
+  las vivas; un nombre alternativo, además, solo con un identificador que lo corrobore (ISBN de obra, ISSN, editorial
+  o un autor de sus libros); sin eso, autores y editoriales no se reapuntan por alternativo. --solo-destino-registrado
+  deja SOLO fusión archivada y redirección (nada por nombre ni por mayoría). Probado: el tomo de Borges → «soltar» sin
+  corroborar; con la misma editorial → reapunta; con otra viva llamada «Obras completas» → «soltar».
+AC-6 · CORREGIDO. Un tomo cuya casilla en la obra de destino es de OTRO documento que existe → «revisar» (al decidir y
+  otra vez al aplicar). Lo que el registro del tomo toca en la obra de destino va al diario con su valor anterior
+  (`extra`), y --deshacer lo devuelve (o no deshace nada si la obra cambió después). Además registrarVolumenEnObra
+  convierte un número en texto («2») antes de comparar casillas. Probado: el tomo 1 duplicado → revisar; el tomo 2
+  → reapunta, y deshacer deja la obra y el tomo como estaban.
+AC-7 · CORREGIDO. La mayoría es sobre TODOS los tomos/miembros (≥60 %) y de al menos 2, o del único si el grupo tiene
+  uno solo; el informe dice «la de N de M». Probado: 1 de 10 → soltar; 7 de 10 → reapunta. Queda tu decisión sobre
+  las obras de UN solo tomo (los 108 del ensayo siguen reapuntándose: es lo que propone el revisor; si prefieres que
+  no, --solo-destino-registrado).
+AC-9 · CORREGIDO. Cada caso guarda `base` (de qué salió: cadena, nombre o mayoría con N y M); --ejecutar lo vuelve a
+  calcular con lo de ahora y salta el caso si ya no da el mismo destino. Probado: tras quitar la serie a 6 de los 7
+  tomos, «sus miembros ya no dan una mayoría». El guion pasa a versión 2: un ensayo anterior no vale para --ejecutar.
+Qué cambia para un cliente: el informe de Integridad trae motivos nuevos en hashDuplicadosNoRetirados y carpetas en
+  carpetasConservadas; un invitado recibe 403 en los textos, adjuntos, audios e imágenes de una ficha oculta que
+  comparte carpeta, y /archivos y /arbol ya no los listan. Ninguna respuesta cambia de forma. Hay que repetir el ensayo
+  de referencias colgantes antes de --ejecutar. SIN DESPLEGAR. «Reparar» sigue sin pulsarse hasta que lo volváis a
+  ejecutar vosotros.
