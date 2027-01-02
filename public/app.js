@@ -130,7 +130,13 @@ const api = async (ruta, opciones = {}) => {
   } catch {
     json = { raw: texto };
   }
-  if (!resp.ok) throw new Error(json.motivo || json.message || resp.status);
+  if (!resp.ok) {
+    // El cuerpo y el estado viajan con el error: quien llama puede mirar un `codigo` (p. ej. un 409 que pide confirmar).
+    const err = new Error(json.motivo || json.message || resp.status);
+    err.cuerpo = json;
+    err.status = resp.status;
+    throw err;
+  }
   return json;
 };
 
@@ -3617,11 +3623,19 @@ function regenerarDescripcionClas(cod, sist = 'cdu') {
   $('#cmpModal').style.display = 'grid';
   $('#regCerrar').onclick = cerrarCmp;
   $('#cmpScrim').onclick = cerrarCmp;
-  const lanzar = async (conIA) => {
+  const lanzar = async (conIA, aunqueEsteVerificada = false) => {
     $('#regSinIA').disabled = $('#regConIA').disabled = true;
     $('#regEstado').textContent = conIA ? 'Pidiendo la descripción a la IA…' : 'Buscando en el UDC Summary…';
     try {
-      const r = await api('/clasificacion/regenerar', { method: 'POST', body: JSON.stringify({ codigo: cod, sistema: sist, conIA }) });
+      // La oficial o la verificada a mano no se rehace sin confirmarlo (encargo 30, AE-1): el servidor da 409.
+      const r = await api('/clasificacion/regenerar', { method: 'POST', body: JSON.stringify({ codigo: cod, sistema: sist, conIA, aunqueEsteVerificada }) })
+        .catch((e) => (e.cuerpo?.codigo === 'DESCRIPCION_PROTEGIDA' ? e.cuerpo : Promise.reject(e)));
+      if (!r.ok && r.codigo === 'DESCRIPCION_PROTEGIDA' && !aunqueEsteVerificada) {
+        $('#regSinIA').disabled = $('#regConIA').disabled = false;
+        if (confirm(`Esta descripción ${r.protegida || 'está protegida'}. ¿Rehacerla igualmente? (la de ahora se guarda)`)) return lanzar(conIA, true);
+        $('#regEstado').textContent = 'No se ha cambiado: ' + (r.protegida || 'descripción protegida') + '.';
+        return;
+      }
       if (!r.ok) throw new Error(r.motivo || 'no se pudo');
       // La fila de la ficha se actualiza a la vista (si no, seguía enseñando el título viejo hasta reabrirla).
       $$('.regclas').forEach((b) => {
@@ -5058,7 +5072,7 @@ async function reidentificarDesdeContenido(d) {
     </div>
     ${lineas.length ? `<div class="muted" style="font-size:12px;margin-bottom:4px">Lo que dice el fichero (pulsa una línea para usarla como título):</div>
       <div id="rcLineas" style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:10px">${lineas.map((l) => `<button class="btn" style="font-size:12px;padding:3px 8px" data-linea="${esc(l)}">${esc(l)}</button>`).join('')}</div>`
-      : '<div class="muted" style="font-size:12px;margin-bottom:10px">El fichero no tiene texto legible (¿escaneo sin OCR?): escribe tú los datos.</div>'}
+      : `<div class="muted" style="font-size:12px;margin-bottom:10px">El fichero no tiene texto legible${/\.(pdf|djvu?)$/i.test(c.fichero || '') ? ' (¿escaneo sin OCR?)' : ''}: escribe tú los datos.</div>`}
     <label>Título</label><input id="rcTitulo" value="${esc(s.titulo || '')}" placeholder="título tal como lo trae el fichero">
     <label style="margin-top:8px">Autores <span class="muted" style="font-size:12px">(separados por «;»)</span></label><input id="rcAutores" value="${esc(s.autor || '')}">
     <label style="margin-top:8px">Es parte del libro <span class="muted" style="font-size:12px">(si es un capítulo o un artículo)</span></label><input id="rcLibro" value="${esc(s.libro || '')}">
@@ -11864,6 +11878,39 @@ function barraCampana(c) {
   return `<div class="muted" style="font-size:11px;margin-top:6px">Última tanda: ${p.procesados} procesados · ${p.cambios} con datos</div>`;
 }
 let campTimer = null; // auto-refresco mientras alguna campaña esté en curso
+
+// ORDEN de la lista de campañas (encargo 30, AE-7 — petición del propietario; BiblioLud lo hace igual):
+//   · por IA: lo que tiene PUESTO ahora (no el coste que declara): sin IA (no la usa, `ia` ausente o «ninguna») →
+//     solo gratis → también de pago; o al revés. Un valor desconocido va al final en los dos sentidos;
+//   · por pendientes: de más a menos o al revés; las que no lo dicen, al final en los dos sentidos;
+//   · a igualdad, el orden de siempre; activas y en pausa por separado (primero las activas). Se recuerda.
+const CAMP_ORDEN_CLAVE = 'campOrden';
+const NIVEL_IA_CAMPANA = { ninguna: 0, gratis: 1, todas: 2 };
+function nivelIACampana(c) {
+  if (!c.usaIA || c.ia == null || c.ia === '') return 0;
+  return Object.prototype.hasOwnProperty.call(NIVEL_IA_CAMPANA, c.ia) ? NIVEL_IA_CAMPANA[c.ia] : null;
+}
+function pendientesCampana(c) {
+  const n = Number(c.pendientes);
+  return c.pendientes == null || c.pendientes === '' || !Number.isFinite(n) ? null : n;
+}
+function ordenarCampanas(lista, orden) {
+  if (!orden) return lista;
+  const [campo, sentido] = orden.split('_');
+  const valor = campo === 'ia' ? nivelIACampana : pendientesCampana;
+  const signo = sentido === 'desc' ? -1 : 1;
+  const conPosicion = lista.map((c, i) => ({ c, i }));
+  const comparar = (a, b) => {
+    const va = valor(a.c), vb = valor(b.c);
+    if (va == null && vb == null) return a.i - b.i;
+    if (va == null) return 1;   // sin valor: al final, en los dos sentidos
+    if (vb == null) return -1;
+    return (va - vb) * signo || a.i - b.i;
+  };
+  const activas = conPosicion.filter((x) => x.c.activa).sort(comparar);
+  const enPausa = conPosicion.filter((x) => !x.c.activa).sort(comparar);
+  return [...activas, ...enPausa].map((x) => x.c);
+}
 async function loadCampanas(silencioso) {
   const cont = $('#campanasBody');
   if (!cont) return;
@@ -11892,7 +11939,18 @@ async function loadCampanas(silencioso) {
     };
   }
   cont.style.opacity = r.encendidas === false ? '0.5' : '';
-  cont.innerHTML = (r.campanas || [])
+  const selOrden = $('#campOrden');
+  let orden = '';
+  try { orden = localStorage.getItem(CAMP_ORDEN_CLAVE) || ''; } catch {}
+  if (selOrden) {
+    if (![...selOrden.options].some((o) => o.value === orden)) orden = '';
+    selOrden.value = orden;
+    selOrden.onchange = () => {
+      try { localStorage.setItem(CAMP_ORDEN_CLAVE, selOrden.value); } catch {}
+      loadCampanas(true);
+    };
+  }
+  cont.innerHTML = ordenarCampanas(r.campanas || [], orden)
     .map((c) => {
       const drenando = drenaje.id === c.id;
       // Botón «Completar» (vaciar la campaña) o «Detener» si esta campaña se está drenando.
@@ -16840,9 +16898,11 @@ function _modalCompartir(url, titulo, descHtml, regenerar = null) {
 }
 
 // Lista de los enlaces compartidos (W-1): vigentes, caducados y retirados, con «Retirar». Solo administrador.
-async function abrirEnlacesCompartidos(estado = 'vigente') {
+// Paginada (encargo 30, AE-12: «total» de verdad y «Más antiguos»); «Anulados» = firmados con una clave de firma que
+// ya no es la de ahora (AE-3): no abren aunque no se hayan retirado.
+async function abrirEnlacesCompartidos(estado = 'vigente', desde = 0) {
   let r;
-  try { r = await api('/compartidos?estado=' + encodeURIComponent(estado) + '&limite=300'); }
+  try { r = await api('/compartidos?estado=' + encodeURIComponent(estado) + '&limite=300&desde=' + desde); }
   catch (e) { toast(e.message, 'bad'); return; }
   const tipoTxt = { doc: 'Ficha', obra: 'Obra', coleccion: 'Colección', seleccion: 'Selección' };
   const filas = (r.enlaces || []).map((x) => `<div style="display:flex;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--line);text-align:left">
@@ -16851,16 +16911,25 @@ async function abrirEnlacesCompartidos(estado = 'vigente') {
         · ${x.estado === 'vigente' ? (x.caduca ? 'caduca ' + esc(new Date(x.caduca).toLocaleString()) : '<b>no caduca</b>') : esc(x.estado)}
         ${x.para_adultos ? ' · ' + (x.sin_adultos ? 'sin' : '<b>con</b>') + ' ' + x.para_adultos + ' para adultos' : ''}${x.adjuntos ? ' · con material' : ''}</div></div>
       ${x.estado === 'vigente' ? `<button class="btn" data-retirar="${esc(x.id)}" style="padding:3px 8px;font-size:12px">🚫 Retirar</button>` : ''}</div>`).join('');
-  const pest = ['vigente', 'caducado', 'retirado'].map((e) => `<button class="btn${e === estado ? ' pri' : ''}" data-est="${e}" style="padding:3px 8px;font-size:12px">${e === 'vigente' ? 'Vigentes' : e === 'caducado' ? 'Caducados' : 'Retirados'}</button>`).join('');
+  const nombrePest = { vigente: 'Vigentes', caducado: 'Caducados', retirado: 'Retirados', anulado: 'Anulados' };
+  const pest = ['vigente', 'caducado', 'retirado', 'anulado'].map((e) => `<button class="btn${e === estado ? ' pri' : ''}" data-est="${e}" style="padding:3px 8px;font-size:12px">${nombrePest[e]}</button>`).join('');
+  const total = Number.isFinite(r.total) ? r.total : (r.enlaces || []).length;
+  const pagina = `<div class="muted" style="font-size:12px;margin:0 0 6px">${total} en total${(r.enlaces || []).length < total ? ` · del ${(r.desde || 0) + 1} al ${(r.desde || 0) + (r.enlaces || []).length}` : ''}${r.vigentes_sin_caducidad ? ` · <b>${r.vigentes_sin_caducidad} vigente(s) sin caducidad</b>` : ''}</div>`;
+  const mas = r.siguiente != null ? `<button class="btn" id="cmpListaMas" style="padding:3px 8px;font-size:12px">Más antiguos…</button>` : '';
+  const notaAntiguos = r.antiguos_valen === null
+    ? 'La clave de firma ha cambiado desde que se empezaron a apuntar: los enlaces creados antes del registro (31-dic) ya no abren.'
+    : r.antiguos_valen ? 'Los enlaces creados antes del registro (31-dic) no salen aquí y siguen valiendo.' : 'Los enlaces creados antes del registro (31-dic) ya no valen.';
   $('#cmpModal').innerHTML = `<div class="box card" style="max-width:520px"><h3 style="margin-top:0">🗂️ Enlaces compartidos</h3>
     <div class="row" style="gap:6px;margin-bottom:8px">${pest}</div>
+    ${pagina}
     <div style="max-height:60vh;overflow:auto">${filas || '<div class="muted" style="padding:8px 0">No hay ninguno.</div>'}</div>
-    <p class="muted" style="font-size:11px;margin:8px 0 0">${r.antiguos_valen ? 'Los enlaces creados antes del registro (31-dic) no salen aquí y siguen valiendo.' : 'Los enlaces creados antes del registro (31-dic) ya no valen.'}</p>
-    <div class="row" style="justify-content:flex-end;margin-top:8px"><button class="btn" id="cmpListaX">Cerrar</button></div></div>`;
+    <p class="muted" style="font-size:11px;margin:8px 0 0">${notaAntiguos}</p>
+    <div class="row" style="justify-content:flex-end;gap:6px;margin-top:8px">${mas}<button class="btn" id="cmpListaX">Cerrar</button></div></div>`;
   $('#cmpScrim').style.display = 'block';
   $('#cmpModal').style.display = 'grid';
   $('#cmpListaX').onclick = cerrarCmp;
   $('#cmpModal').querySelectorAll('[data-est]').forEach((b) => { b.onclick = () => abrirEnlacesCompartidos(b.dataset.est); });
+  if ($('#cmpListaMas')) $('#cmpListaMas').onclick = () => abrirEnlacesCompartidos(estado, r.siguiente);
   $('#cmpModal').querySelectorAll('[data-retirar]').forEach((b) => {
     b.onclick = async () => {
       if (!confirm('¿Retirar este enlace? Quien lo tenga ya no podrá abrirlo ni descargar.')) return;

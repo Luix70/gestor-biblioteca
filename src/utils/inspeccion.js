@@ -328,6 +328,9 @@ function carpetaOriginalEnInbox(estado, nombre) {
  * `aSuSitio`: a la carpeta del Inbox de la que salió (si consta en su `estado.json`); si no, a la raíz.
  * Nunca pisa un fichero que ya esté en el destino (toma un nombre libre «x (2).ext»).
  */
+// Lo que en un depósito son fotos o escaneos del mismo libro (no un documento aparte), para AE-5.
+const RE_IMAGEN_DEPOSITO = /\.(jpe?g|png|gif|webp|bmp|tiff?|heic|heif|avif)$/i;
+
 export async function reingestarCuarentena(idRel, { aSuSitio = false, pistas = null } = {}) {
     // PISTAS del usuario (ISBN, título, autor): viajan como «<fichero>.meta.json» junto al fichero devuelto,
     // el override que la ingesta ya obedece (orquestador·leerOverride). Con un ISBN válido la ingesta pivota
@@ -360,6 +363,23 @@ export async function reingestarCuarentena(idRel, { aSuSitio = false, pistas = n
         try { if ((await fs.stat(path.join(depDir, a.name))).size > 0) archivos.push(a); } catch { /* ignora */ }
     }
     if (!archivos.length) return { ok: false, motivo: 'el depósito solo tiene ficheros vacíos (0 bytes): usa «Reemplazar» con una copia sana' };
+    // Las pistas son de UN libro (encargo 30, AE-5): se escribían junto a TODOS los ficheros del depósito, y dos
+    // libros distintos entraban con el mismo ISBN y el mismo título. Con más de un documento (las imágenes no
+    // cuentan: son las fotos del mismo libro) hay que decir a cuál van (`pistas.fichero`); si no, se niega.
+    let ficheroPistas = null;
+    if (conPistas) {
+        const documentos = archivos.filter((a) => !RE_IMAGEN_DEPOSITO.test(a.name));
+        const pedido = String(pistas?.fichero || '').trim();
+        if (pedido) {
+            ficheroPistas = archivos.find((a) => a.name === path.basename(pedido))?.name || null;
+            if (!ficheroPistas) return { ok: false, motivo: `el fichero «${pedido}» no está en el depósito`, documentos: documentos.map((a) => a.name) };
+        } else if (documentos.length > 1) {
+            return {
+                ok: false, codigo: 'VARIOS_DOCUMENTOS', documentos: documentos.map((a) => a.name),
+                motivo: `el depósito tiene ${documentos.length} documentos: di a cuál van las pistas (pistas.fichero), o reingrésalo sin pistas`,
+            };
+        }
+    }
     let estado = null;
     if (aSuSitio) {
         try { estado = JSON.parse(await fs.readFile(path.join(depDir, 'estado.json'), 'utf8')); } catch { /* sin estado → raíz */ }
@@ -374,8 +394,10 @@ export async function reingestarCuarentena(idRel, { aSuSitio = false, pistas = n
             // El override va ANTES que el documento: el vigilante no debe ver el fichero sin sus pistas.
             let previo = null;
             try { previo = JSON.parse(await fs.readFile(origen + '.meta.json', 'utf8')); } catch { /* no hay */ }
-            if (conPistas || previo) {
-                await fs.writeFile(destino + '.meta.json', JSON.stringify({ ...(previo || {}), ...override }, null, 2));
+            // Las pistas, solo al fichero al que van (o a todos si el depósito es un solo documento con sus fotos).
+            const lasPistas = conPistas && (!ficheroPistas || a.name === ficheroPistas);
+            if (lasPistas || previo) {
+                await fs.writeFile(destino + '.meta.json', JSON.stringify({ ...(previo || {}), ...(lasPistas ? override : {}) }, null, 2));
             }
             await fs.copyFile(origen, destino);
             // Solo cuando la copia del Inbox está entera se retira el original del depósito

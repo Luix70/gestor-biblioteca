@@ -21,11 +21,11 @@ import { variantesISBN, validarISSN } from './utils/identificadores.js';
 import { verificarPasswordAdmin, firmarCompartir, firmarDescarga, validarCompartir, validar, tokenDe, hayAdminBootstrap, listarUsuarios as listarUsuariosArranque, firmarPrefijoRecursos } from './auth.js';
 import { urlFirmadaRecurso, conTestigoRecurso, recursosConSesion } from './utils/sesion-recursos.js';
 import { vetoDeCarpeta, esAdjuntoDeFicha, argBsdtar, entradasDescargables, EXCLUIR_SIDECARS_BSDTAR, nombresCrudosDeFicha } from './utils/descarga-carpeta.js';
-import { registrarEnlace, listarEnlaces, revocarEnlace, refrescarRetirados, antiguosValen as antiguosValenEnlaces } from './utils/enlaces-compartidos.js';
+import { registrarEnlace, listarEnlaces, revocarEnlace, refrescarRetirados, antiguosValenInforme, caducidadPedida } from './utils/enlaces-compartidos.js';
 
 // La lista de enlaces retirados se lee al arrancar (validarCompartir la consulta en memoria).
 refrescarRetirados();
-import { registrar, ipDe, registrarVista, registrarDescarga, debeRegistrar, listarActividad, resumenActividad, usuariosDelRegistro, ultimoAccesoPorUsuario } from './utils/registro-actividad.js';
+import { registrar, ipDe, registrarVista, registrarDescarga, debeRegistrar, listarActividad, resumenActividad, actividadPorDia, usuariosDelRegistro, ultimoAccesoPorUsuario } from './utils/registro-actividad.js';
 import { listarUsuariosBD, crearUsuario, editarUsuario, borrarUsuario, contarAdminsActivosBD, buscarUsuario } from './utils/usuarios-db.js';
 import { compararDuplicado, resolverDuplicado } from './utils/duplicados.js';
 import { lanzarIntegridad, estadoIntegridad, ultimoInformeIntegridad } from './integridad.js';
@@ -99,6 +99,7 @@ import { resolverNombres } from './utils/registro.js';
 import { sanitizarCDU } from './utils/cdu-arbol.js';
 import { fuentesCopia, procesarSaneamiento, estadoSaneamiento, repararDeposito, rutaReemplazo, descartarReemplazo } from './utils/saneamiento.js';
 import { describirCDU, regenerarDescripcionCDU } from './utils/descripcion-cdu.js';
+import { verificacionDe } from './utils/descripcion-protegida.js';
 import { describirClasificacion, descripcionVigente, regenerarDescripcionClasificacion } from './utils/descripcion-clasificacion.js';
 import { altaPorISBN } from './servicio-ingesta.js';
 import { descargarImagenSegura } from './utils/descarga-segura.js';
@@ -109,11 +110,13 @@ import { confirmarEditorial } from './utils/confirmar-editorial.js';
 import { serieCompletaDeColeccion } from './utils/serie-completa.js';
 import { condicionesNsfw, conCondiciones, cuantosOcultos, docOcultoPorNsfw } from './utils/filtro-nsfw.js';
 import { ocultosPorEntidad } from './utils/recuentos-ocultos.js';
+import { coleccionesListas, etapasRecuento } from './utils/recuentos-colecciones.js';
 import { iniciarTrabajoLote, motivoOcupado, trabajoLoteEnCurso, estadoConHistorial } from './utils/trabajos-lote.js';
 import { motivoElementoProtegido } from './utils/completar-doc.js'; // qué de la carpeta no es un adjunto (M-16)
 
 // Proyección mínima de un documento para mostrarlo como "tomo" en la vista de obra.
-const PROY_VOL = { titulo: 1, volumen_titulo: 1, volumen_numero: 1, formatos: 1, isbn: 1, portada: 1, paginas: 1, tipo_recurso: 1, nsfw: 1, locked: 1, nfc: 1 };
+// `valoracion` (las estrellas, encargo 30 AE-10): las listas de tomos y números no las traían.
+const PROY_VOL = { titulo: 1, volumen_titulo: 1, volumen_numero: 1, formatos: 1, isbn: 1, portada: 1, paginas: 1, tipo_recurso: 1, nsfw: 1, locked: 1, nfc: 1, valoracion: 1 };
 
 // Estado del BORRADO MASIVO en curso (trabajo de fondo con progreso + cancelación). Vive lo que dure el
 // proceso, como el de reindexado: borrar N documentos mueve N carpetas a la Papelera y eso tarda minutos.
@@ -562,8 +565,10 @@ export function rutasPanel() {
     // Estado consolidado (vigilante + conformador + ajustes «CDU sin IA» e «Inspección con IA») para la cabecera y
     // la página Entrada.
     // Tráfico con Atlas de los últimos 7 días (su tope del plan gratuito: 10 GB en ventana móvil). utils/trafico-atlas.js
+    // ?dias=1-90 (AE-8): el detalle por día abarca ese periodo (con horas donde se guardaron); los totales y el % siguen
+    // siendo los de la ventana de 7 días de Atlas.
     r.get('/trafico-atlas', async (req, res) => {
-        try { res.json({ ok: true, ...(await resumenTrafico(await conectarDB())) }); }
+        try { res.json({ ok: true, ...(await resumenTrafico(await conectarDB(), { dias: req.query.dias })) }); }
         catch (e) { res.status(500).json({ ok: false, error: e.message }); }
     });
     // Uso de IA por día y por origen (campañas, Conformador, ingesta, scripts): llamadas, tokens y coste de la de pago.
@@ -1983,22 +1988,42 @@ export function rutasPanel() {
             // TODAS: con un tope de 1000 y >1000 colecciones, las alfabéticamente tardías quedaban fuera y no
             // aparecían ni en la búsqueda (bug: «Series on knots…» invisible con 1510 colecciones). El tope
             // alto es sólo una salvaguarda; si algún día se superara, pasar a búsqueda server-side (?q=).
+            // Recuento GUARDADO en cada colección (utils/recuentos-colecciones.js, encargo 30 AE-11): la agregación de
+            // toda la biblioteca en cada petición tardaba más de un minuto. Hasta la primera pasada de la campaña
+            // «recuentos», el cálculo de antes.
+            const guardados = await coleccionesListas(db);
+            const proyCol = { nombre: 1, tipo: 1, issn: 1, numeros_presentes: 1, revision_requerida: 1, nsfw: 1, valoracion: 1, fecha_creacion: 1 };
+            if (guardados) Object.assign(proyCol, { n_miembros: 1, portadas_muestra: 1, fecha_ultima_insercion: 1 });
             const cols = await db.collection('colecciones')
-                .find(filtro, { projection: { nombre: 1, tipo: 1, issn: 1, numeros_presentes: 1, revision_requerida: 1, nsfw: 1, valoracion: 1, fecha_creacion: 1 } })
+                .find(filtro, { projection: proyCol })
                 .sort({ revision_requerida: -1, nombre: 1 }).limit(20000).toArray();
             // Nº de miembros + hasta 3 portadas (para la cubierta apilada) + fecha del miembro MÁS RECIENTE («última
             // inserción»), de un tirón, por agregación. OJO: `$push` de TODAS las portadas revienta el límite de
             // 100 MB del $group en colecciones enormes (p. ej. Oxford Bookworms, 868 miembros) → error en el Atlas
             // gratuito (sin allowDiskUse). Se usa `$firstN` (n=6, luego se filtran nulos y se cortan a 3): memoria
             // ACOTADA, sin necesitar disco.
-            const agg = cols.length ? await db.collection('biblioteca').aggregate([
-                { $match: conCondiciones({ coleccion: { $in: cols.map(c => c._id) } }, condiciones) },
-                { $group: { _id: '$coleccion', n: { $sum: 1 }, portadas: { $firstN: { input: '$portada', n: 6 } }, ultimaInsercion: { $max: '$fecha_ingreso' } } },
-            ]).toArray() : [];
-            const mapa = new Map(agg.map(x => [String(x._id), x]));
+            let mapa;
+            if (guardados) {
+                mapa = new Map(cols.filter((c) => c.n_miembros > 0).map((c) => [String(c._id), {
+                    n: c.n_miembros, portadas: c.portadas_muestra || [], ultimaInsercion: c.fecha_ultima_insercion || null,
+                }]));
+                // Un invitado sin permiso: las colecciones con miembros OCULTOS se recalculan en vivo (solo esas, pocas):
+                // lo guardado cuenta a todos y una portada guardada podría ser la de un miembro oculto.
+                const conOcultos = condiciones ? cols.filter((c) => ocultosCol.get(String(c._id))).map((c) => c._id) : [];
+                if (conOcultos.length) {
+                    for (const id of conOcultos) mapa.delete(String(id));
+                    const vivas = await db.collection('biblioteca')
+                        .aggregate(etapasRecuento(conCondiciones({ coleccion: { $in: conOcultos } }, condiciones))).toArray();
+                    for (const x of vivas) mapa.set(String(x._id), x);
+                }
+            } else {
+                const agg = cols.length ? await db.collection('biblioteca')
+                    .aggregate(etapasRecuento(conCondiciones({ coleccion: { $in: cols.map(c => c._id) } }, condiciones))).toArray() : [];
+                mapa = new Map(agg.map(x => [String(x._id), x]));
+            }
             // …y fuera las que solo tienen miembros ocultos (una colección vacía de verdad sí se enseña).
             const visibles = condiciones ? cols.filter((c) => !(ocultosCol.get(String(c._id)) && !mapa.has(String(c._id)))) : cols;
-            const items = visibles.map(c => {
+            const items = visibles.map(({ n_miembros: _n, portadas_muestra: _p, fecha_ultima_insercion: _f, ...c }) => {
                 const a = mapa.get(String(c._id));
                 const ps = (a?.portadas || []).filter(Boolean).slice(0, 3);
                 // `fecha_creacion` no existía en las colecciones más antiguas: el _id de Mongo lleva su propio
@@ -2031,7 +2056,15 @@ export function rutasPanel() {
             };
             const cmp = COMPARADORES[String(req.query.orden || '')];
             if (cmp) items.sort(cmp);
-            res.json(items);
+            // Por páginas, si se pide (AE-11): ?limite=N&desde=M. La respuesta sigue siendo la lista (otra forma
+            // rompería a los clientes); el total va en la cabecera X-Total-Count. Sin ellos, todas como siempre.
+            const entero = (v) => (/^\d+$/.test(String(v ?? '').trim()) ? parseInt(String(v).trim(), 10) : null);
+            const limite = entero(req.query.limite), desde = entero(req.query.desde) || 0;
+            if ((req.query.limite != null && !(limite > 0)) || (req.query.desde != null && entero(req.query.desde) == null)) {
+                return res.status(400).json({ ok: false, motivo: 'limite tiene que ser un entero mayor que 0 y desde un entero desde 0' });
+            }
+            res.set('X-Total-Count', String(items.length));
+            res.json(limite ? items.slice(desde, desde + limite) : (desde ? items.slice(desde) : items));
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
 
@@ -2962,8 +2995,13 @@ export function rutasPanel() {
     r.post('/documentos/:id/salud/dessellar', async (req, res) => {
         try {
             if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ ok: false, motivo: 'id inválido' });
+            // `tareas: [...]` (ids del Conformador) o `todas: true` (encargo 30, AE-2): lista vacía o con una tarea que
+            // no existe → 400; ficha protegida → 409; documento que no existe → 404.
             const ids = Array.isArray(req.body?.tareas) ? req.body.tareas : [];
-            res.json(await dessellarTareas(await conectarDB(), new ObjectId(req.params.id), ids));
+            const r2 = await dessellarTareas(await conectarDB(), new ObjectId(req.params.id), ids, { todas: req.body?.todas === true });
+            if (r2.ok) return res.json(r2);
+            const estado = r2.motivo === 'sin-doc' ? 404 : r2.motivo === 'locked' ? 409 : 400;
+            res.status(estado).json({ ...r2, motivo: r2.error || r2.motivo, codigo: r2.motivo });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
 
@@ -4240,13 +4278,35 @@ export function rutasPanel() {
             const db = await conectarDB();
             // Dewey y LCC también (13-oct): sin IA = LC Outline / equivalencia en la CDU; con IA = con referencias.
             const sistema = String(req.body?.sistema || 'cdu').toLowerCase();
-            const d = sistema === 'cdu'
-                ? await regenerarDescripcionCDU(db, codigo, { conIA: !!req.body?.conIA })
-                : await regenerarDescripcionClasificacion(db, sistema, codigo, { conIA: !!req.body?.conIA });
-            res.json({ ok: true, titulo: d.titulo_es, descripcion: d.descripcion_es, fuente: d.fuente });
-        } catch (e) { res.status(422).json({ ok: false, motivo: e.message }); }
+            // La oficial y la verificada a mano no se rehacen salvo `aunqueEsteVerificada: true` (409 con motivo). `ia`
+            // dice QUÉ IA puede usar con conIA (encargo 30, AE-1 b): 'gratis' o 'todas' (por defecto, como antes); la
+            // respuesta añade `ia` (modo y qué proveedor contestó) y `verificado`/`verificacion` de la nueva.
+            const conIA = !!req.body?.conIA;
+            const modo = req.body?.ia ?? 'todas';
+            if (!['todas', 'gratis'].includes(modo)) return res.status(400).json({ ok: false, motivo: 'ia debe ser todas o gratis' });
+            const aunqueEsteVerificada = req.body?.aunqueEsteVerificada === true;
+            const { d, ia } = await conPoliticaIA(conIA ? modo : 'ninguna', async () => {
+                const d = sistema === 'cdu'
+                    ? await regenerarDescripcionCDU(db, codigo, { conIA, aunqueEsteVerificada })
+                    : await regenerarDescripcionClasificacion(db, sistema, codigo, { conIA, soloGratis: conIA && modo === 'gratis', aunqueEsteVerificada });
+                const pol = politicaIA();
+                return { d, ia: { modo: conIA ? modo : 'ninguna', proveedores: [...new Set((pol?.usados || []).map((u) => u.proveedor))],
+                    de_pago: (pol?.usados || []).some((u) => u.tier === 'paid') } };
+            });
+            res.json({ ok: true, titulo: d.titulo_es, descripcion: d.descripcion_es, fuente: d.fuente,
+                verificado: verificacionDe(d) === 'oficial' || verificacionDe(d) === 'manual', verificacion: verificacionDe(d), ia });
+        } catch (e) {
+            if (e.codigo === 'DESCRIPCION_PROTEGIDA') return res.status(409).json({ ok: false, motivo: e.message, codigo: e.codigo, protegida: e.motivoCorto });
+            res.status(422).json({ ok: false, motivo: e.message });
+        }
     });
 
+    // `verificado` (encargo 30, AE-1): true = oficial o corregida a mano (rehacerla pide aunqueEsteVerificada);
+    // `verificacion`: 'oficial' | 'manual' | 'compuesta' (deducida por el programa sin IA, se puede rehacer) | null.
+    const verificacionPublica = (d) => {
+        const v = verificacionDe(d);
+        return { verificado: v === 'oficial' || v === 'manual', verificacion: v };
+    };
     r.get('/clasificacion', async (req, res) => {
         try {
             const sistema = String(req.query.sistema || '').toLowerCase();
@@ -4262,12 +4322,12 @@ export function rutasPanel() {
                 let d = await db.collection('cdu_descripciones').findOne({ codigo: cod });
                 if (!d && esAdmin) d = await describirCDU(db, codigo);
                 // `fuente:'udcs'` = el texto oficial del UDC Summary (hay que citar al Consorcio UDC, licencia CC BY-SA).
-                return res.json({ ok: true, sistema, codigo, titulo: d?.titulo_es || null, descripcion: d?.descripcion_es || null, fuente: d?.fuente || null });
+                return res.json({ ok: true, sistema, codigo, titulo: d?.titulo_es || null, descripcion: d?.descripcion_es || null, fuente: d?.fuente || null, ...verificacionPublica(d) });
             }
             if (sistema === 'dewey' || sistema === 'lcc') {
                 let d = await descripcionVigente(db, sistema, codigo);
                 if (!d && esAdmin) d = await describirClasificacion(db, sistema, codigo);
-                return res.json({ ok: true, sistema, codigo, titulo: d?.titulo_es || null, descripcion: d?.descripcion_es || null, fuente: d?.fuente || null });
+                return res.json({ ok: true, sistema, codigo, titulo: d?.titulo_es || null, descripcion: d?.descripcion_es || null, fuente: d?.fuente || null, ...verificacionPublica(d) });
             }
             return res.status(400).json({ ok: false, motivo: 'sistema inválido (cdu|dewey|lcc)' });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
@@ -4406,9 +4466,8 @@ export function rutasPanel() {
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
 
-    // Caducidad OPCIONAL de un enlace compartido: `body.ttlMs` = ms de vigencia → `exp` absoluto (ms). 0/ausente
-    // = permanente (como antes). El front manda uno de los presets (1 día / 7 días / 30 días) o nada («No caduca»).
-    const expDeBody = (body) => { const t = Number(body?.ttlMs); return Number.isFinite(t) && t > 0 ? Date.now() + t : 0; };
+    // Caducidad de un enlace compartido: `body.ttlMs` OBLIGATORIO (encargo 30, AE-12 b) — ms de vigencia, 0 = sin
+    // caducidad a propósito; ausente o fuera de plazo → 400 (utils/enlaces-compartidos·caducidadPedida).
 
     // COMPARTIR (QR): enlace acotado a ESTE documento (admin), con caducidad opcional (ttlMs). Para medios
     // digitales el token autoriza además la descarga; el front construye la URL (origin + '/?s=' + token) y su QR.
@@ -4443,13 +4502,17 @@ export function rutasPanel() {
     r.get('/compartidos', async (req, res) => {
         try {
             const db = await conectarDB();
-            const lista = await listarEnlaces(db, {
-                estado: ['vigente', 'caducado', 'retirado'].includes(req.query.estado) ? req.query.estado : null,
+            // `total` = cuántos hay con ese filtro (antes, los de esta respuesta); paginada con `limite`/`desde`
+            // (AE-12). `estado` admite también 'anulado' (firmado con una clave de firma que ya no es la de ahora: no
+            // abre, AE-3); `antiguos_valen` es null si la clave cambió desde que se empezó a apuntar.
+            const r2 = await listarEnlaces(db, {
+                estado: ['vigente', 'caducado', 'retirado', 'anulado'].includes(req.query.estado) ? req.query.estado : null,
                 tipo: typeof req.query.tipo === 'string' ? req.query.tipo : null,
                 objetivo: typeof req.query.objetivo === 'string' ? req.query.objetivo : null,
                 limite: req.query.limite,
+                desde: req.query.desde,
             });
-            res.json({ ok: true, enlaces: lista, total: lista.length, antiguos_valen: antiguosValenEnlaces() });
+            res.json({ ok: true, ...r2, antiguos_valen: antiguosValenInforme() });
         } catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
     r.post('/compartidos/:id/revocar', async (req, res) => {
@@ -4629,7 +4692,9 @@ export function rutasPanel() {
     r.post('/selecciones/:id/compartir', async (req, res) => {
         try {
             if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ ok: false, motivo: 'id inválido' });
-            const exp = expDeBody(req.body);
+            const cad = caducidadPedida(req.body);
+            if (!cad.ok) return res.status(cad.codigo).json(cad);
+            const exp = cad.exp;
             const db = await conectarDB();
             const _id = new ObjectId(req.params.id);
             const sel = await db.collection('selecciones').findOne({ _id }, { projection: { efimera: 1 } });
@@ -4649,7 +4714,9 @@ export function rutasPanel() {
         try {
             const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
             if (!ids.length) return res.status(400).json({ ok: false, motivo: 'no hay documentos que compartir' });
-            const ttlMs = Number(req.body?.ttlMs) || 0;
+            const cad = caducidadPedida(req.body);
+            if (!cad.ok) return res.status(cad.codigo).json(cad);
+            const ttlMs = Number(req.body.ttlMs);
             const nombre = String(req.body?.nombre || '').trim().slice(0, 120) || 'Compartido';
             const db = await conectarDB();
             const r2 = await crearSeleccion(db, { nombre, docs: ids, efimera: true, ttlMs });
@@ -4751,6 +4818,13 @@ export function rutasPanel() {
         catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
     });
 
+    // Recuento por día de accesos, intentos fallidos (por dirección) y acciones de administrador (AE-8). ?dias=1-90.
+    r.get('/registro/por-dia', async (req, res) => {
+        if (!soloAdmin(req, res)) return;
+        try { res.json({ ok: true, ...(await actividadPorDia({ dias: Number(req.query.dias) || 30 })) }); }
+        catch (e) { res.status(500).json({ ok: false, motivo: e.message }); }
+    });
+
     r.get('/registro/usuarios', async (req, res) => {
         if (!soloAdmin(req, res)) return;
         try { res.json({ ok: true, usuarios: await usuariosDelRegistro() }); }
@@ -4798,8 +4872,9 @@ async function materiasConLibros(db) {
  */
 async function compartirRegistrado(db, req, { tipo, id, titulo, descarga, paraAdultos }) {
     const body = req.body || {};
-    const t = Number(body.ttlMs);
-    const exp = Number.isFinite(t) && t > 0 ? Date.now() + t : 0;
+    const cad = caducidadPedida(body);
+    if (!cad.ok) return cad;
+    const exp = cad.exp;
     const sinAdultos = body.sinAdultos === true;
     const adjuntos = !!body.adjuntos;
     const enlace = await registrarEnlace(db, {

@@ -137,13 +137,14 @@ export async function fichaEditorial(db, id, { condiciones = null } = {}) {
     const editorial = await db.collection('editoriales').findOne({ _id }, { projection: PROY_EDITORIAL });
     if (!editorial) return null;
 
-    const PROY = { titulo: 1, portada: 1, 'año_edicion': 1, cdu: 1, tipo_recurso: 1, naturaleza: 1, nsfw: 1, formatos: 1, 'nfc.fecha_vinculacion': 1 };
+    const PROY = { titulo: 1, portada: 1, 'año_edicion': 1, cdu: 1, tipo_recurso: 1, naturaleza: 1, nsfw: 1, formatos: 1, 'nfc.fecha_vinculacion': 1, valoracion: 1 };
     const docs = await db.collection('biblioteca')
         .find(conCondiciones({ editorial: _id }, condiciones), { projection: PROY }).sort({ 'año_edicion': 1, titulo: 1 }).toArray();
 
     const libros = docs.map((l) => ({
         _id: String(l._id), titulo: l.titulo, portada: l.portada, 'año_edicion': l['año_edicion'],
         cdu: l.cdu, tipo_recurso: l.tipo_recurso, nsfw: l.nsfw,
+        valoracion: l.valoracion || 0,   // las estrellas (encargo 30, AE-10)
         formatos: l.formatos || [], papel: (l.formatos || []).includes('papel'),
         comic: ['comic', 'novela-grafica', 'tebeo', 'historieta', 'manga'].includes(String(l.naturaleza || '').toLowerCase()),
         nfc: !!(l.nfc && l.nfc.fecha_vinculacion),

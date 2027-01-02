@@ -1,6 +1,7 @@
 import { conTexto, extraerJSON } from './vision.js';
 import { buscarEquivalenciaExterna } from '../clasificador-cdu.js';
 import { sanitizarCDU } from './cdu-arbol.js';
+import { motivoDescripcionProtegida, errorDescripcionProtegida } from './descripcion-protegida.js';
 
 /**
  * Descripciones (ES) de códigos Dewey (DDC) y Library of Congress (LCC), análogo a `descripcion-cdu.js`
@@ -183,10 +184,13 @@ export async function describirClasificacion(db, sistema, codigo) {
  *   · con IA: con las referencias oficiales.
  * La que hubiera se copia en clasificacion_descripciones_retiradas. Devuelve la nueva.
  */
-export async function regenerarDescripcionClasificacion(db, sistema, codigo, { conIA = false, soloGratis = false } = {}) {
+export async function regenerarDescripcionClasificacion(db, sistema, codigo, { conIA = false, soloGratis = false, aunqueEsteVerificada = false } = {}) {
     sistema = String(sistema || '').toLowerCase();
     codigo = String(codigo || '').trim();
     if (!['dewey', 'lcc'].includes(sistema) || !codigo) throw new Error('sistema o código no válidos');
+    // La oficial (LC Outline) y la corregida a mano no se pisan sin pedirlo (encargo 30, AE-1); antes de gastar IA.
+    const protegida = motivoDescripcionProtegida(await db.collection('clasificacion_descripciones').findOne({ sistema, codigo }));
+    if (protegida && !aunqueEsteVerificada) throw errorDescripcionProtegida(protegida);
     let datos;
     let fuente;
     if (conIA) {

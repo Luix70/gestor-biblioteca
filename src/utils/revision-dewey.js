@@ -135,6 +135,12 @@ export async function revisarTandaDewey(db, { limite = 50, soloGratis = true, on
       // Sin IA gratuita disponible: se deja para otra tanda (el juicio se queda, se rehará entonces).
       // También un 503 (Google saturado un momento) o un 402 (sin saldo): no son culpa de ESTA descripción, y
       // contarlos como intento fallido la abandonaría tras 3 (MAX_INTENTOS_REHACER) sin haberla podido rehacer.
+      // Oficial o verificada a mano (encargo 30, AE-1): no se rehace nunca desde aquí; se aparta del todo, sin gastar
+      // los tres intentos uno por tanda.
+      if (e.codigo === 'DESCRIPCION_PROTEGIDA') {
+        await col.updateOne({ sistema: 'dewey', codigo: d.codigo }, { $set: { 'juicio.intentos': MAX_INTENTOS_REHACER, 'juicio.protegida': e.motivoCorto } });
+        return false;
+      }
       if (/gratuit|gratis|429|cuota|proveedor|\b50[0-9]\b|overload|unavailable|402|saldo|prepayment/i.test(e.message)) sinIA = true;
       else await col.updateOne({ sistema: 'dewey', codigo: d.codigo }, { $inc: { 'juicio.intentos': 1 } });
       return false;

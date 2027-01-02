@@ -12,6 +12,7 @@ import { resolverCabecera, registrarNumeroEnColeccion } from './colecciones.js';
 import { resolverObra, registrarVolumenEnObra, reconstruirInventarioObra } from './obras.js';
 import { claveNumero } from './revistas.js';
 import { retirarGrupoVacio } from './retirar-grupo.js';
+import { recontarColeccionesSinFallar } from './recuentos-colecciones.js';
 
 const oid = (id) => (ObjectId.isValid(id) ? new ObjectId(id) : null);
 
@@ -68,6 +69,8 @@ export async function asignarColeccion(db, ids = [], { coleccionId = null, nombr
     for (const p of previas) {
         if (await retirarGrupoVacio(db, 'coleccion', oid(p), { origen: 'asignar-coleccion' })) { vaciadas++; retiradas.push(p); }
     }
+    // Nº de miembros, portadas y última fecha guardados (AE-11): la de destino y las que siguen de donde salieron.
+    await recontarColeccionesSinFallar(db, [_id, ...[...previas].filter((p) => !retiradas.includes(p))]);
     return { ok: true, n, coleccion: { _id: String(_id), nombre: nom, tipo: t }, vaciadas, retiradas };
 }
 

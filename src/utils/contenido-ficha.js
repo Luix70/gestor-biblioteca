@@ -102,7 +102,12 @@ export async function cotejarContenido(doc, { abs, paginas } = {}) {
     if (paginas === undefined) paginas = await paginasIniciales(abs);
     const texto = paginas.join('\n');
     if (texto.replace(/\s+/g, '').length < 200) {
-        return { veredicto: 'dudoso', motivo: 'el fichero no tiene texto legible con que confirmarlo (¿escaneo sin OCR?)', enNombre, enTexto: null, conTexto: false };
+        // «Escaneo» solo tiene sentido en un PDF o un DjVu (AE-9); de un EPUB, un MOBI… se dice lo que pasa sin más.
+        const extension = path.extname(abs).toLowerCase();
+        const motivo = ['.pdf', '.djvu', '.djv'].includes(extension)
+            ? 'el fichero no tiene texto legible con que confirmarlo (¿escaneo sin OCR?)'
+            : 'el fichero no tiene texto legible con que confirmarlo';
+        return { veredicto: 'dudoso', motivo, enNombre, enTexto: null, conTexto: false };
     }
     const enTexto = cobertura(delTitulo, raicesDe(texto));
     if (enTexto >= 0.5) return { veredicto: 'casa', motivo: 'las primeras páginas traen el título', enNombre, enTexto, conTexto: true };
@@ -126,6 +131,27 @@ const RE_NOMBRE = /^(?:[A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ'.-]*\.?\
 const GRAMATICALES = /\b(the|of|and|on|in|to|for|de|la|el|los|las|y|en|del)\b/i;
 
 /**
+ * Un renglón largo en trozos de como mucho `max` letras: primero por frases («. », «? », «; »…) y, si una frase
+ * sigue siendo larga, por el último espacio antes del tope. Un renglón corto vuelve tal cual.
+ */
+export function partirRenglon(linea, max = 100) {
+    const l = String(linea || '').trim();
+    if (l.length <= max) return l.length >= 3 ? [l] : [];
+    const trozos = [];
+    for (const frase of l.split(/(?<=[.!?…;:])\s+/)) {
+        let resto = frase.trim();
+        while (resto.length > max) {
+            let corte = resto.lastIndexOf(' ', max);
+            if (corte < max / 2) corte = max;   // una «palabra» enorme (una URL): se corta en seco
+            trozos.push(resto.slice(0, corte).trim());
+            resto = resto.slice(corte).trim();
+        }
+        if (resto) trozos.push(resto);
+    }
+    return trozos.filter((t) => t.length >= 3);
+}
+
+/**
  * Lo que dice el propio fichero de sí mismo, para que la persona lo confirme o corrija al reidentificar:
  *   · `lineas`: las primeras líneas con texto de la primera página;
  *   · `cabeceras`: las líneas que se repiten en 2+ páginas (cabeceras de página: el libro y el capítulo);
@@ -133,8 +159,10 @@ const GRAMATICALES = /\b(the|of|and|on|in|to|for|de|la|el|los|las|y|en|del)\b/i;
  */
 export function pistasDelContenido(paginas = []) {
     const lineasDe = (t) => String(t || '').split(/\r?\n/).map((l) => l.replace(/\s+/g, ' ').trim()).filter((l) => l.length >= 3);
-    // Solo las líneas CORTAS (títulos, nombres, cabeceras): un párrafo del cuerpo no identifica nada.
-    const primera = lineasDe(paginas[0]).slice(0, 14).filter((l) => l.length <= 100).slice(0, 8);
+    // Las primeras líneas, en trozos de como mucho 100 letras (encargo 30, AE-9): antes se TIRABA toda línea de más
+    // de cien, y el texto de un EPUB llega en UNA sola línea (`textoInicialEpub` junta los espacios), así que sus
+    // «primeras líneas» salían siempre vacías. Un renglón largo se parte por frases y, si aún es largo, por palabras.
+    const primera = lineasDe(paginas[0]).flatMap((l) => partirRenglon(l)).slice(0, 8);
 
     // Cabeceras: misma línea (sin folio) en dos o más páginas, de 6 a 90 letras.
     const vistas = new Map();   // clave → { texto, paginas:Set }

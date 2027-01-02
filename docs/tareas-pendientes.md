@@ -185,6 +185,15 @@ instructions.txt «ENCARGOS I/J/K» y «AUTORES CON EL ROL PEGADO».
   con el alternativo sucio) → `--ejecutar`
 - [ ] Avisar a BiblioLud de los cambios de respuesta (lista en instructions.txt «ENCARGOS I/J/K»)
 
+### 0.4871 Encargo 30 de BiblioLud (2-ene) — desplegar y una pasada de recuentos
+- Tras desplegar: `node scripts/setup-mongo.js` (índice `idx_coleccion_fecha` y los campos nuevos de colecciones en
+  el validador) y la primera pasada de recuentos de COLECCIONES —la hace sola la campaña «recuentos» (activa por
+  defecto; ahora también es debida si falta la de colecciones), o ya con
+  `sudo docker exec -t gestor-biblioteca node scripts/recontar-libros-entidades.js --ejecutar` (seco sin la opción;
+  solo escribe recuentos derivados, ~5 s medido desde el PC). Hasta entonces «Colecciones» sigue con el cálculo lento.
+- Compartir exige `ttlMs` (el panel ya lo manda); las escrituras de administrador quedan en registro_actividad (AUX).
+- Decisión pendiente tuya: ninguna nueva.
+
 ### 0.48709 Encargos 24, 28 y 29 de BiblioLud (2-ene) — desplegar
 - Sin datos que tocar. Tras desplegar: repetir el ENSAYO de `referencias-colgantes` (guion versión 2, encargo 28)
   antes de cualquier `--ejecutar`; «Reparar» de Integridad sigue sin pulsarse hasta que BiblioLud lo verifique.

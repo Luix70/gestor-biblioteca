@@ -32,17 +32,25 @@ const ORIGEN = (() => {
 })();
 
 let pendiente = { entrada: 0, salida: 0 };
+// Por HORA (AE-8, desde el 2-ene): lo acumulado de cada hora UTC, para ver un pico a una hora rara.
+let pendienteHoras = {};   // 'HH' → { entrada, salida }
 let clienteVigilado = null;
 let temporizador = null;
 
 const dia = (fecha = new Date()) => fecha.toISOString().slice(0, 10);
 const tamano = (doc) => { try { return BSON.calculateObjectSize(doc); } catch { return 0; } };
+// El acumulador de la hora en curso (UTC). Si el volcado cruza el cambio de día, lo de antes de medianoche se apunta
+// en el día nuevo: el error es de un minuto como mucho.
+function horaActual() {
+  const h = new Date().toISOString().slice(11, 13);
+  return (pendienteHoras[h] ||= { entrada: 0, salida: 0 });
+}
 
 /** Empieza a medir el tráfico de un cliente (MongoClient abierto con `monitorCommands: true`). */
 export function vigilarTrafico(client, db) {
   clienteVigilado = client;
-  client.on('commandStarted', (e) => { pendiente.entrada += tamano(e.command); });
-  client.on('commandSucceeded', (e) => { pendiente.salida += tamano(e.reply); });
+  client.on('commandStarted', (e) => { const b = tamano(e.command); pendiente.entrada += b; horaActual().entrada += b; });
+  client.on('commandSucceeded', (e) => { const b = tamano(e.reply); pendiente.salida += b; horaActual().salida += b; });
   if (!temporizador) {
     temporizador = setInterval(() => volcarTrafico(db).catch(() => {}), VOLCAR_CADA_MS);
     temporizador.unref();   // no mantiene vivo un script que ya ha terminado
@@ -53,8 +61,9 @@ export function vigilarTrafico(client, db) {
 export async function volcarTrafico(db) {
   const lotes = [];
   if (pendiente.entrada || pendiente.salida) {
-    lotes.push({ dia: dia(), origen: ORIGEN, ...pendiente });
+    lotes.push({ dia: dia(), origen: ORIGEN, ...pendiente, horas: pendienteHoras });
     pendiente = { entrada: 0, salida: 0 };
+    pendienteHoras = {};
   }
   try {
     if (fs.existsSync(PENDIENTE)) {
@@ -64,11 +73,21 @@ export async function volcarTrafico(db) {
     }
   } catch { /* sin acceso al fichero: se reintentará */ }
   for (const l of lotes) {
-    await db.collection('trafico_atlas').updateOne({ _id: l.dia }, {
-      $inc: { entrada: l.entrada, salida: l.salida, [`origen.${l.origen}.entrada`]: l.entrada, [`origen.${l.origen}.salida`]: l.salida },
-    }, { upsert: true }).catch(() => {
+    const $inc = { entrada: l.entrada, salida: l.salida, [`origen.${l.origen}.entrada`]: l.entrada, [`origen.${l.origen}.salida`]: l.salida };
+    for (const [h, v] of Object.entries(l.horas || {})) {
+      if (!/^\d\d$/.test(h)) continue;
+      $inc[`horas.${h}.entrada`] = v.entrada || 0;
+      $inc[`horas.${h}.salida`] = v.salida || 0;
+    }
+    await db.collection('trafico_atlas').updateOne({ _id: l.dia }, { $inc }, { upsert: true }).catch(() => {
       // Sin conexión: de vuelta al pendiente, para el próximo volcado.
-      if (l.origen === ORIGEN && l.dia === dia()) { pendiente.entrada += l.entrada; pendiente.salida += l.salida; }
+      if (l.origen === ORIGEN && l.dia === dia()) {
+        pendiente.entrada += l.entrada; pendiente.salida += l.salida;
+        for (const [h, v] of Object.entries(l.horas || {})) {
+          const acc = (pendienteHoras[h] ||= { entrada: 0, salida: 0 });
+          acc.entrada += v.entrada || 0; acc.salida += v.salida || 0;
+        }
+      }
     });
   }
 }
@@ -78,7 +97,7 @@ process.on('exit', () => {
   if (!clienteVigilado || (!pendiente.entrada && !pendiente.salida)) return;
   try {
     fs.mkdirSync(path.dirname(PENDIENTE), { recursive: true });
-    fs.appendFileSync(PENDIENTE, JSON.stringify({ dia: dia(), origen: ORIGEN, ...pendiente }) + '\n');
+    fs.appendFileSync(PENDIENTE, JSON.stringify({ dia: dia(), origen: ORIGEN, ...pendiente, horas: pendienteHoras }) + '\n');
   } catch { /* nada que hacer */ }
 });
 
@@ -86,10 +105,17 @@ process.on('exit', () => {
  * Los últimos 7 días (la ventana de Atlas): total de salida y de entrada, el % del límite, el detalle por día y
  * los orígenes que más han gastado.
  */
-export async function resumenTrafico(db) {
+//  · `dias` (AE-8): 1-90 días para el DETALLE (`dias`, con `horas` donde se guardaron); sin él, los 7 de siempre.
+//    Los totales, el % y los orígenes son SIEMPRE los de la ventana de 7 días (es lo que mide Atlas).
+export async function resumenTrafico(db, { dias: diasPedidos } = {}) {
   await volcarTrafico(db).catch(() => {});
   const desde = dia(new Date(Date.now() - 6 * 86400_000));
-  const dias = await db.collection('trafico_atlas').find({ _id: { $gte: desde } }).sort({ _id: 1 }).toArray();
+  const n = diasPedidos == null || diasPedidos === '' ? 7 : Math.min(90, Math.max(1, Math.floor(Number(diasPedidos)) || 7));
+  const desdeDetalle = dia(new Date(Date.now() - (Math.max(n, 7) - 1) * 86400_000));
+  const todos = await db.collection('trafico_atlas').find({ _id: { $gte: desdeDetalle } }).sort({ _id: 1 }).toArray();
+  const dias = todos.filter((d) => d._id >= desde);
+  const desdePeriodo = dia(new Date(Date.now() - (n - 1) * 86400_000));
+  const detalle = todos.filter((d) => d._id >= desdePeriodo);
   const GB = 1024 ** 3;
   const salida = dias.reduce((s, d) => s + (d.salida || 0), 0);
   const entrada = dias.reduce((s, d) => s + (d.entrada || 0), 0);
@@ -103,7 +129,13 @@ export async function resumenTrafico(db) {
     entrada_gb: entrada / GB,
     pct: Math.round((Math.max(salida, entrada) / (LIMITE_GB * GB)) * 100),
     desde,
-    dias: dias.map((d) => ({ dia: d._id, salida_gb: (d.salida || 0) / GB, entrada_gb: (d.entrada || 0) / GB })),
+    dias: detalle.map((d) => ({
+      dia: d._id, salida_gb: (d.salida || 0) / GB, entrada_gb: (d.entrada || 0) / GB,
+      // Por hora UTC, solo los días en que ya se guardaba (desde el 2-ene de 2027): [{ hora:'HH', salida_gb, entrada_gb }].
+      ...(d.horas ? { horas: Object.keys(d.horas).sort().map((h) => ({ hora: h, salida_gb: (d.horas[h].salida || 0) / GB, entrada_gb: (d.horas[h].entrada || 0) / GB })) } : {}),
+    })),
+    periodo_dias: n,
+    desde_periodo: desdePeriodo,
     origenes: Object.entries(porOrigen).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([origen, b]) => ({ origen, salida_gb: b / GB })),
   };
 }

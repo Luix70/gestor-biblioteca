@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { autenticarEnBD, verificarPasswordAdminBD, registrarNombresArranque, sesionDeCuentaVigente, refrescarCuentas, cuentasCargadas } from './utils/usuarios-db.js';
-import { enlaceRetirado, antiguosValen } from './utils/enlaces-compartidos.js';
+import { enlaceRetirado, antiguosValen, fijarHuellaClave } from './utils/enlaces-compartidos.js';
 
 /**
  * Autenticación del panel. Dos roles: 'admin' (puede TODO) y 'guest' (invitado, SOLO LECTURA — GET; cualquier
@@ -34,6 +34,10 @@ const SECRET = process.env.PANEL_TOKEN_SECRET
 // avisa al arrancar; fijarla a un valor aleatorio largo es decisión del propietario (anula QR, enlaces y sesiones).
 if (!process.env.PANEL_TOKEN_SECRET)
     console.warn('⚠️ PANEL_TOKEN_SECRET no está definida: la clave de firma se deriva de las contraseñas (ver .env.example).');
+// HUELLA CORTA de la clave (encargo 30, AE-3): 8 caracteres de un sha256 derivado (no de la clave tal cual). Cada enlace
+// compartido la apunta al crearse; si la clave cambia, los enlaces dados dejan de abrir y /compartidos lo dice
+// («anulado») en vez de darlos por vigentes.
+fijarHuellaClave(crypto.createHash('sha256').update(SECRET + '|huella-enlaces').digest('hex').slice(0, 8));
 
 /*
  * SESIONES CERRADAS (encargo 19 de BiblioLud, menor): el logout anota la HUELLA del testigo (no el testigo) con su

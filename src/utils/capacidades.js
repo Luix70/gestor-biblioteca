@@ -17,4 +17,30 @@ export const CAPACIDADES = Object.freeze([
     'scripts_alcance_del_ensayo',
     // AD-2 (encargo 29): en GET /api/scripts, `ia: null` = sin clasificar; `'no'` = comprobado que no usa IA.
     'scripts_ia_sin_clasificar_es_null',
+    // AE-6 (encargo 30): POST /documentos/:id/conformar obedece `sinIA` (ninguna llamada de IA; lo bloqueado no se
+    // sella). Está desde el encargo 20.
+    'conformar_sin_ia',
+    // AE-1 (encargo 30): rehacer una explicación oficial o verificada a mano da 409 salvo aunqueEsteVerificada;
+    // GET /clasificacion dice `verificado` y `verificacion`; /clasificacion/regenerar admite `ia`.
+    'descripciones_protegidas',
+    // AE-2 (encargo 30): /salud/dessellar exige `tareas` conocidas o `todas: true` y no toca una ficha protegida.
+    'dessellar_estricto',
+    // AE-3 y AE-12 (encargo 30): cada enlace apunta la huella de la clave de firma (estado 'anulado' si ya no es la de
+    // ahora); GET /compartidos paginada (`limite`, `desde`, `total`, `siguiente`).
+    'enlaces_con_huella_de_clave',
+    // AE-12 b (encargo 30): compartir exige `ttlMs` (0 = sin caducidad a propósito); el plazo más largo, en
+    // /api/version → `compartir_ttl_max_ms`.
+    'compartir_ttl_obligatorio',
+    // AE-9 (encargo 30): las «primeras líneas» de /documentos/:id/contenido parten los renglones largos (un EPUB ya
+    // no sale vacío) y «¿escaneo sin OCR?» solo se dice de un PDF o un DjVu.
+    'pistas_contenido_partidas',
+    // AE-10 (encargo 30): `valoracion` en los tomos de obras y miembros de colecciones, en las fichas de autor y de
+    // editorial; `valoracion` y `nsfw` en GET /ubicaciones/libros.
+    'valoracion_en_listas',
+    // AE-11 (encargo 30): GET /colecciones lee el recuento guardado (tras la primera pasada de la campaña
+    // «recuentos») y admite `limite`/`desde` (total en la cabecera X-Total-Count).
+    'colecciones_recuento_guardado',
+    // AE-8 (encargo 30): GET /trafico-atlas?dias=1-90 (con horas donde se guardaron) y GET /registro/por-dia
+    // (accesos, fallidos por dirección y acciones de administrador, que ahora se registran).
+    'actividad_por_dia',
 ]);

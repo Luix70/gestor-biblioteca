@@ -10,7 +10,9 @@
 import { conectarDB } from '../database.js';
 
 const COL = 'registro_actividad';
-export const TIPOS = ['acceso', 'acceso_fallido', 'busqueda', 'vista', 'descarga'];
+// `accion_admin` (2-ene, encargo 30 AE-8): cada escritura de una cuenta de administrador que sale bien o mal (método,
+// ruta sin la consulta, código de respuesta) — tras la intrusión del 01-01 era lo que faltaba para ver algo raro.
+export const TIPOS = ['acceso', 'acceso_fallido', 'busqueda', 'vista', 'descarga', 'accion_admin'];
 const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** IP del cliente. Con `trust proxy` activo, req.ip ya resuelve X-Forwarded-For; se limpia el prefijo IPv4-mapped. */
@@ -108,6 +110,68 @@ export async function resumenActividad({ dias = 30 } = {}) {
         total,
         porTipo: Object.fromEntries(porTipo.map((t) => [t._id, t.n])),
         topUsuarios: topUsuarios.map((u) => ({ usuario: u._id, n: u.n })),
+    };
+}
+
+/**
+ * RECUENTO POR DÍA (AE-8) de lo que sirve para ver actividad inusual: accesos, intentos fallidos y acciones de
+ * administrador, los `dias` últimos (1-90; el registro caduca a los REGISTRO_TTL_DIAS). Sin el tope de 200 apuntes
+ * del visor: son agregaciones. Días en UTC (como el resto del catálogo).
+ *   · `dias`: [{ dia, acceso, acceso_fallido, accion_admin }] — todos los días del periodo, también los de 0;
+ *   · `fallidos_por_ip`: [{ dia, ip, n, usuarios }] — los intentos fallidos de cada dirección cada día (los
+ *     nombres probados, como mucho 10), de más a menos;
+ *   · `acciones_por_usuario`: [{ dia, usuario, n, errores }] — las escrituras de cada administrador cada día;
+ *   · `accesos_por_ip`: [{ dia, ip, n, usuarios }] — los accesos buenos de cada dirección (una dirección nueva se ve).
+ */
+export async function actividadPorDia({ dias = 30 } = {}) {
+    const db = await conectarDB();
+    const n = Math.min(90, Math.max(1, Math.floor(Number(dias)) || 30));
+    const hoy = new Date();
+    const inicio = new Date(Date.UTC(hoy.getUTCFullYear(), hoy.getUTCMonth(), hoy.getUTCDate() - (n - 1)));
+    const col = db.collection(COL);
+    const DIA = { $dateToString: { format: '%Y-%m-%d', date: '$ts', timezone: 'UTC' } };
+    const tipos = ['acceso', 'acceso_fallido', 'accion_admin'];
+
+    const [porTipo, fallidos, acciones, accesos] = await Promise.all([
+        col.aggregate([
+            { $match: { ts: { $gte: inicio }, tipo: { $in: tipos } } },
+            { $group: { _id: { dia: DIA, tipo: '$tipo' }, n: { $sum: 1 } } },
+        ]).toArray(),
+        col.aggregate([
+            { $match: { ts: { $gte: inicio }, tipo: 'acceso_fallido' } },
+            { $group: { _id: { dia: DIA, ip: '$ip' }, n: { $sum: 1 }, usuarios: { $addToSet: '$usuario' } } },
+            { $sort: { '_id.dia': -1, n: -1 } },
+        ]).toArray(),
+        col.aggregate([
+            { $match: { ts: { $gte: inicio }, tipo: 'accion_admin' } },
+            { $group: {
+                _id: { dia: DIA, usuario: '$usuario' }, n: { $sum: 1 },
+                errores: { $sum: { $cond: [{ $gte: ['$detalle.estado', 400] }, 1, 0] } },
+            } },
+            { $sort: { '_id.dia': -1, n: -1 } },
+        ]).toArray(),
+        col.aggregate([
+            { $match: { ts: { $gte: inicio }, tipo: 'acceso' } },
+            { $group: { _id: { dia: DIA, ip: '$ip' }, n: { $sum: 1 }, usuarios: { $addToSet: '$usuario' } } },
+            { $sort: { '_id.dia': -1, n: -1 } },
+        ]).toArray(),
+    ]);
+
+    // Todos los días del periodo, con ceros donde no hubo nada (una gráfica sin huecos).
+    const filas = new Map();
+    for (let i = 0; i < n; i++) {
+        const d = new Date(inicio.getTime() + i * 86400000).toISOString().slice(0, 10);
+        filas.set(d, { dia: d, acceso: 0, acceso_fallido: 0, accion_admin: 0 });
+    }
+    for (const t of porTipo) if (filas.has(t._id.dia)) filas.get(t._id.dia)[t._id.tipo] = t.n;
+    const conUsuarios = (x) => ({ dia: x._id.dia, ip: x._id.ip || null, n: x.n, usuarios: (x.usuarios || []).filter(Boolean).slice(0, 10) });
+    return {
+        dias_pedidos: n,
+        desde: inicio.toISOString().slice(0, 10),
+        dias: [...filas.values()],
+        fallidos_por_ip: fallidos.map(conUsuarios),
+        acciones_por_usuario: acciones.map((x) => ({ dia: x._id.dia, usuario: x._id.usuario || null, n: x.n, errores: x.errores })),
+        accesos_por_ip: accesos.map(conUsuarios),
     };
 }
 

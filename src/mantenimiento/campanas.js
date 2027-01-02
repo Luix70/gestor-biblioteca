@@ -57,6 +57,7 @@ import { resolverEditorial as resolverEditorialComun } from '../utils/resolver-e
 import { reinicioCuotaPacifico } from '../utils/cuota-diaria.js';
 import { conOrigenIA } from '../utils/uso-ia.js';
 import { recontarTodo, ultimoRecuentoCompleto } from '../utils/recuentos-entidades.js';
+import { recontarColeccionesTodo, ultimoRecuentoColecciones } from '../utils/recuentos-colecciones.js';
 
 const EN_CONTENEDOR = fs.existsSync('/.dockerenv');
 export const PUEDE_CAMPANAS = EN_CONTENEDOR || process.env.MANTENIMIENTO_FORZAR === '1';
@@ -745,24 +746,27 @@ export const CAMPANAS = [
 
     {
         id: 'recuentos',
-        etiqueta: 'Recuento de libros de autores y editoriales',
+        etiqueta: 'Recuento de libros de autores, editoriales y colecciones',
         coste: 'gratis',
-        descripcion: 'Mantiene el nº de libros GUARDADO en cada autor y editorial, con el que las páginas «Autores» y «Editoriales» ordenan y paginan al instante (antes se calculaba en cada petición: ~25 s por página, y solo sobre los 5.000 primeros). La edición de una ficha, el borrado, la ingesta y las acciones de Autores/Editoriales ya lo actualizan al momento; esta campaña rehace el recuento COMPLETO cada RECUENTOS_CADA_H horas (6 por defecto) para conciliar lo que cambian el Conformador, otras campañas y los scripts, y solo escribe lo que cambió. La primera pasada rellena todos (hasta entonces las listas siguen con el cálculo de antes). Sin IA ni APIs.',
+        descripcion: 'Mantiene el nº de libros GUARDADO en cada autor y editorial, con el que las páginas «Autores» y «Editoriales» ordenan y paginan al instante (antes se calculaba en cada petición: ~25 s por página, y solo sobre los 5.000 primeros). La edición de una ficha, el borrado, la ingesta y las acciones de Autores/Editoriales ya lo actualizan al momento; esta campaña rehace el recuento COMPLETO cada RECUENTOS_CADA_H horas (6 por defecto) para conciliar lo que cambian el Conformador, otras campañas y los scripts, y solo escribe lo que cambió. La primera pasada rellena todos (hasta entonces las listas siguen con el cálculo de antes). También el nº de miembros, las portadas de muestra y la última fecha de cada COLECCIÓN (encargo 30, AE-11: «Colecciones» tardaba más de un minuto). Sin IA ni APIs.',
         version: 1,
         loteDefecto: 1,         // no itera fichas: cada tanda es UN recuento completo
         cadenciaDefecto: 30,
         activaDefecto: true,    // gratis (dos agregaciones en Atlas + escribir las diferencias)
         especial: true,         // no se sella por ficha: «pendiente» = toca un recuento completo
         async pendientes(db) {
-            const ultimo = await ultimoRecuentoCompleto(db);
             const cadaH = Number(process.env.RECUENTOS_CADA_H) || 6;
-            return !ultimo || Date.now() - new Date(ultimo).getTime() >= cadaH * 3600e3 ? 1 : 0;
+            const debido = (fecha) => !fecha || Date.now() - new Date(fecha).getTime() >= cadaH * 3600e3;
+            // Debido si lo está el de autores/editoriales o el de colecciones (este llegó después: tiene su fecha).
+            return debido(await ultimoRecuentoCompleto(db)) || debido(await ultimoRecuentoColecciones(db)) ? 1 : 0;
         },
         async ejecutarLote(db, { onProgreso }) {
             const r = await recontarTodo(db, { onProgreso: (fase, hechos, total) => onProgreso?.(hechos, total || 1) });
+            const c = await recontarColeccionesTodo(db, { onProgreso: (fase, hechos, total) => onProgreso?.(hechos, total || 1) });
             console.log(`🔢 [recuentos] ${r.personasConLibros} personas y ${r.editorialesConLibros} editoriales con libros; ` +
-                `${r.personasCambiadas + r.editorialesCambiadas} recuentos corregidos (${r.duracion_s} s).`);
-            return { procesados: 1, cambios: r.personasCambiadas + r.editorialesCambiadas, pendientes: 0 };
+                `${r.personasCambiadas + r.editorialesCambiadas} recuentos corregidos (${r.duracion_s} s). ` +
+                `${c.conMiembros} colecciones con miembros, ${c.cambiadas} corregidas (${c.duracion_s} s).`);
+            return { procesados: 1, cambios: r.personasCambiadas + r.editorialesCambiadas + c.cambiadas, pendientes: 0 };
         },
     },
 
@@ -935,6 +939,8 @@ export async function listarCampanas(db) {
         out.push({
             id: c.id, etiqueta: c.etiqueta, coste: costeEfectivo(c, cfg[c.id]), usaIA: usaIA(c), descripcion: c.descripcion,
             version: c.version, ...cfg[c.id], pendientes,
+            // Cuándo se contaron (AE-7): todas a la vez, en caché CONTEO_TTL_MS; null = aún no se han contado.
+            pendientes_fecha: conteos.has(c.id) && conteoFecha ? new Date(conteoFecha).toISOString() : null,
             ultimaEjecucion: ultimaEjecucion.get(c.id) || null,
             progreso: progreso.get(c.id) || null,   // { enCurso, procesados, objetivo, cambios } de la tanda en curso/última
             esperaIAHasta: (esperaIA.get(c.id)?.hasta > Date.now()) ? esperaIA.get(c.id).hasta : null,   // sin IA: en pausa hasta…

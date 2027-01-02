@@ -25,6 +25,7 @@
  * Mientras la primera pasada no se ha hecho, las listas siguen con el cálculo de antes (`recuentosListos`).
  */
 import { ObjectId } from 'mongodb';
+import { recontarColecciones } from './recuentos-colecciones.js';
 
 // Colación de las listas (nombre ordenado como en español, sin distinguir mayúsculas ni acentos). Los índices de
 // recuento la llevan, porque un índice solo sirve a una ordenación por texto con su MISMA colación.
@@ -141,12 +142,13 @@ export async function recontarEditoriales(db, ids) {
 
 /** Personas y editorial a las que apunta un documento (en cualquier forma: ids o strings de la ingesta). */
 export function refsDeDoc(doc) {
-    if (!doc) return { personas: [], editoriales: [] };
+    if (!doc) return { personas: [], editoriales: [], colecciones: [] };
     const personas = [
         ...(Array.isArray(doc.autores) ? doc.autores : []),
         ...(Array.isArray(doc.contribuciones) ? doc.contribuciones.map((c) => c?.persona) : []),
     ];
-    return { personas, editoriales: doc.editorial ? [doc.editorial] : [] };
+    // La colección también (encargo 30, AE-11: su nº de miembros, portadas y última fecha van guardados en ella).
+    return { personas, editoriales: doc.editorial ? [doc.editorial] : [], colecciones: doc.coleccion ? [doc.coleccion] : [] };
 }
 
 /**
@@ -156,14 +158,16 @@ export function refsDeDoc(doc) {
  */
 export async function recontarRefsDeDocs(db, ...docs) {
     try {
-        const personas = [], editoriales = [];
+        const personas = [], editoriales = [], colecciones = [];
         for (const d of docs.flat()) {
             const r = refsDeDoc(d);
             personas.push(...r.personas);
             editoriales.push(...r.editoriales);
+            colecciones.push(...r.colecciones);
         }
         await recontarPersonas(db, personas);
         await recontarEditoriales(db, editoriales);
+        await recontarColecciones(db, colecciones);
     } catch (e) {
         console.warn(`⚠ recuentos: no se pudo recontar tras el cambio (${e.message}); lo concilia la campaña «recuentos».`);
     }
@@ -174,7 +178,7 @@ export async function recontarDocPorId(db, id) {
     const _id = aOid(id);
     if (!_id) return;
     try {
-        const doc = await db.collection('biblioteca').findOne({ _id }, { projection: { autores: 1, contribuciones: 1, editorial: 1 } });
+        const doc = await db.collection('biblioteca').findOne({ _id }, { projection: { autores: 1, contribuciones: 1, editorial: 1, coleccion: 1 } });
         if (doc) await recontarRefsDeDocs(db, doc);
     } catch { /* lo concilia la campaña «recuentos» */ }
 }

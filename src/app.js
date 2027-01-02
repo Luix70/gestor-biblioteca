@@ -11,6 +11,7 @@ import express from 'express';
 import multer from 'multer';
 import { empezarSubida, catalogando, unidadHecha, terminarSubida, pasaASegundoPlano, terminaSegundoPlano } from './utils/subidas-en-curso.js';
 import { CAPACIDADES } from './utils/capacidades.js';
+import { ttlMaximoCompartir } from './utils/enlaces-compartidos.js';
 import fs from 'fs/promises';
 import { readFileSync } from 'node:fs';
 import fsSync from 'node:fs';
@@ -22,7 +23,8 @@ import { ingestarRecurso } from './servicio-ingesta.js';
 import { agrupar } from './utils/agrupador.js';
 import { enviarACuarentena, enviarAReintentos, enviarAIlegibles, enviarADrm, categoriaCuarentena } from './gestor-fallos.js';
 import { tomarTurno } from './utils/turno-pesado.js';
-import { validarISBN } from './utils/identificadores.js';
+import { validarISBN, validarISSN } from './utils/identificadores.js';
+import { cduBienFormada } from './clasificador-cdu.js';
 import { esFalloDeConexionMongo } from './database.js';
 import { reciclar } from './utils/papelera.js';
 import { iniciarPreproceso } from './preproceso.js';
@@ -225,7 +227,8 @@ app.get('/api/usuarios', (req, res) => res.json({ usuarios: listarUsuarios() }))
 // Versión desplegada («v1.<serie>»): PÚBLICA (antes de la puerta) para poder mostrarla en el pie del menú
 // incluso antes del login. Sin datos sensibles (solo etiqueta/commit/rama).
 // `capacidades` (encargo 29, AD-1): qué arreglos lleva ESTE código, en textos fijos (utils/capacidades.js).
-app.get('/api/version', (req, res) => res.json({ ok: true, ...versionApp(), recursos_con_sesion: recursosConSesion(), capacidades: CAPACIDADES }));
+app.get('/api/version', (req, res) => res.json({ ok: true, ...versionApp(), recursos_con_sesion: recursosConSesion(), capacidades: CAPACIDADES,
+    compartir_ttl_max_ms: ttlMaximoCompartir() }));
 // ¿ESTÁ OCUPADO? Semáforo para la COPIA DE SEGURIDAD (`scripts/sincronizar-copia.sh`, lanzado por el
 // Programador de tareas de DSM FUERA del contenedor). El script pregunta antes de arrancar el rsync y se
 // vuelve a dormir si la casa está trabajando — no por corrección (la ingesta escribe a `.tmp-…` y solo hace
@@ -272,6 +275,15 @@ app.use('/api', autenticar); // todo lo que sigue bajo /api exige sesión
 // siguiente petición y no a los 2 minutos. Las escrituras son pocas; la caché solo ahorra consultas de invitados.
 app.use('/api', (req, res, next) => {
     if (req.method !== 'GET') res.on('finish', () => { if (res.statusCode < 400) olvidarPermisosRecursos(); });
+    // Cada escritura de un ADMINISTRADOR queda en el registro de actividad (encargo 30, AE-8): quién, desde dónde,
+    // qué ruta (sin la consulta: puede llevar datos) y cómo acabó. Best-effort: nunca frena la petición.
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && req.usuario?.rol === 'admin') {
+        const ruta = String(req.originalUrl || '').split('?')[0].slice(0, 200);
+        res.on('finish', () => registrar({
+            tipo: 'accion_admin', usuario: req.usuario.usuario || null, rol: 'admin', ip: ipDe(req),
+            detalle: { metodo: req.method, ruta, estado: res.statusCode },
+        }));
+    }
     next();
 });
 
@@ -345,8 +357,20 @@ app.post('/api/ingestar', upload.array('files'), async (req, res) => {
     // el orquestador (editorial/issn/cdu como override; tipo fuerza tipo_recurso). Útiles para catalogar una
     // serie larga de una misma editorial sin re-teclear (los datos de alta persisten en el cliente).
     const editorialForm = String(req.body?.editorial || '').trim() || null;
-    const issnForm  = String(req.body?.issn || '').replace(/[^0-9Xx-]/g, '').toUpperCase() || null;
-    const cduForm   = String(req.body?.cdu || '').trim() || null;
+    // La materia y el ISSN escritos al subir se COMPRUEBAN (encargo 30, AE-4): una CDU mal formada quedaba como
+    // «puesta a mano» —la que nada corrige— y un ISSN que no cuadraba se desechaba sin decirlo. Lo que no vale no
+    // llega a la ficha: va a `nota` (y a `avisos_formulario`) de cada elemento de la respuesta.
+    const avisosFormulario = [];
+    let issnForm  = String(req.body?.issn || '').replace(/[^0-9Xx-]/g, '').toUpperCase() || null;
+    if (issnForm && !validarISSN(issnForm)) {
+        avisosFormulario.push(`ISSN «${issnForm}» del formulario no válido (no cuadra su dígito de control): no se ha usado`);
+        issnForm = null;
+    }
+    let cduForm   = String(req.body?.cdu || '').trim() || null;
+    if (cduForm && !cduBienFormada(cduForm)) {
+        avisosFormulario.push(`CDU «${cduForm}» del formulario mal formada: no se ha usado (la ficha se clasifica como siempre)`);
+        cduForm = null;
+    }
     const tipoForm  = String(req.body?.tipo || '').trim().toLowerCase() || null;
     const conformar = req.body?.conformar === '1' || req.body?.conformar === true || req.query?.conformar === '1';
     // Soporte: solo una CAPTURA del panel (cámara, fotos del ejemplar) es papel; «subir ficheros» es digital.
@@ -435,6 +459,11 @@ app.post('/api/ingestar', upload.array('files'), async (req, res) => {
             nImagenes: (r.documento.imagenes || []).length,
             nota: (r.documento.alertas_agente || []).slice(-1)[0] || null,
         };
+        // Lo del formulario que no se usó (AE-4): delante de la nota del agente, y aparte en su propio campo.
+        if (avisosFormulario.length) {
+            elemento.avisos_formulario = avisosFormulario;
+            elemento.nota = [...avisosFormulario, elemento.nota].filter(Boolean).join(' · ');
+        }
         // Qué se hizo con el fichero subido cuando no se catalogó como alta nueva ('borrado' = copia idéntica de
         // una ficha; 'reciclado' = el original de una ficha modificada). Campo añadido (informe de BiblioLud J).
         if (r.accion) elemento.accion = r.accion;

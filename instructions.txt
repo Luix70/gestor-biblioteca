@@ -7691,3 +7691,69 @@ Qué cambia para un cliente: /api/version añade `capacidades`; /api/scripts da 
   en cinco scripts; --ejecutar sin ensayo previo con los mismos parámetros (24 h) falla con «No hay un ensayo válido»
   en agrupar-en-obra, reunir-numeros-revista, sanear-numeros-revista, unificar-serie-revista, relocalizar-documentos
   y reparar-portadas (salvo --id). Ninguna respuesta cambia de forma. SIN DESPLEGAR.
+
+RESPUESTA AL ENCARGO 30 · 2027-01-02
+(Restos de remates. Cada punto comprobado antes en el código actual; los 13 seguían siendo ciertos.)
+AE-1 · CORREGIDO. POST /clasificacion/regenerar (y regenerarDescripcionCDU / regenerarDescripcionClasificacion por
+  dentro, antes de gastar IA) se niega con 409 {ok:false, codigo:'DESCRIPCION_PROTEGIDA', motivo, protegida} si la que
+  hay es oficial (fuente udcs/lcco), compuesta por el programa (udcs-compuesta / cdu-equivalente) o verificada a mano,
+  salvo `aunqueEsteVerificada: true`. GET /clasificacion añade `verificado` (booleano) y `verificacion`: 'oficial' |
+  'compuesta' | 'manual' | null, que distingue las dos «verificadas». La revisión de Dewey ya no reintenta una
+  protegida. El panel antiguo pregunta antes de forzarla.
+AE-1 b · CORREGIDO. La misma ruta admite `ia: 'todas' | 'gratis'` (otro valor → 400) y la respuesta añade
+  `ia: { modo, proveedores, de_pago }` (quién respondió), además de `verificado` y `verificacion`.
+AE-2 · CORREGIDO. /documentos/:id/salud/dessellar: sin `tareas` y sin `todas: true` → 400 (codigo 'sin-tareas'); un id
+  que no existe → 400 'tareas-desconocidas' con la lista `desconocidas`; con `dessellada: 0` no se escribe nada (la
+  firma no cambia). Para todas, `todas: true`.
+AE-2 b · CORREGIDO. Ficha protegida → 409 (codigo 'locked'); la escritura lleva además `locked: {$ne: true}`.
+AE-3 · CORREGIDO. Cada enlace nuevo guarda `clave` (8 caracteres de sha256 de la clave de firma, nunca la clave); el
+  servidor apunta su huella en ajustes/clave_firma y, si cambia, lo registra. Un enlace con otra huella sale con
+  `estado: 'anulado'`; uno anterior al apunte sale con `clave: 'desconocida'`. `antiguos_valen` es null si la clave
+  cambió desde que se empezó a apuntar. Las filas de /compartidos llevan `clave`: 'actual' | 'otra' | 'desconocida'.
+AE-4 · CORREGIDO. POST /ingestar comprueba la CDU del formulario con cduBienFormada y el ISSN con su dígito de
+  control; lo que no vale NO va a la ficha y sale en `avisos_formulario` de cada elemento y al principio de su `nota`.
+AE-5 · CORREGIDO. Reingestar con pistas un depósito con más de un documento (sin contar imágenes) → ok:false, codigo
+  'VARIOS_DOCUMENTOS', `documentos` (nombres) y motivo; se admite `pistas.fichero` con el nombre de uno, y las pistas
+  van solo junto a ese.
+AE-6 · CORREGIDO. `conformar_sin_ia` en capacidades.
+AE-7 · HECHO en el panel antiguo, como lo describís: selector «Orden» en la tarjeta de Campañas (el de siempre; IA
+  ↑/↓ según lo que cada una tiene PUESTO —sin IA / solo gratis / de pago—; pendientes ↓/↑), desconocidos al final en
+  los dos sentidos, empates en el orden de siempre, activas y en pausa por separado (primero las activas), se recuerda
+  en el navegador. GET /campanas ya traía los pendientes de todas de una vez (caché de 2 min, contados en paralelo);
+  cada campaña añade `pendientes_fecha` (cuándo se contaron, o null).
+AE-8 · CORREGIDO. GET /trafico-atlas?dias=1-90: `dias` abarca ese periodo (`periodo_dias`, `desde_periodo`); los
+  totales, el % y los orígenes siguen siendo los de la ventana de 7 días de Atlas. Desde este cambio el tráfico se
+  guarda también por hora UTC: los días que la tengan traen `horas: [{hora:'HH', salida_gb, entrada_gb}]` (los
+  anteriores, no). Nuevo GET /registro/por-dia?dias=1-90 (admin): `dias` [{dia, acceso, acceso_fallido,
+  accion_admin}] con todos los días (también los de 0), `fallidos_por_ip` [{dia, ip, n, usuarios}], `accesos_por_ip`
+  (igual) y `acciones_por_usuario` [{dia, usuario, n, errores}]; son agregaciones, sin tope. Las acciones de
+  administrador no se registraban: ahora cada escritura de una cuenta admin queda en el registro (tipo
+  'accion_admin', detalle {metodo, ruta sin la consulta, estado}); GET /registro?tipo=accion_admin las lista. Probado
+  contra la base (solo lectura): cinco días con sus fallidos por dirección.
+AE-9 · CORREGIDO. Las «primeras líneas» parten los renglones largos por frases y, si aún pasan de 100, por palabras
+  (antes se tiraban; el texto de un EPUB llega en una sola línea). El motivo «(¿escaneo sin OCR?)» solo se dice de un
+  PDF o un DjVu; de otro formato, «el fichero no tiene texto legible con que confirmarlo».
+AE-10 · CORREGIDO. `valoracion` en los tomos de GET /obras/:id y los miembros de GET /colecciones/:id, en los libros
+  de la ficha de autor y de editorial (0 si no tiene); `valoracion` y `nsfw` en GET /ubicaciones/libros.
+AE-11 · CORREGIDO. Cada colección guarda `n_miembros`, `portadas_muestra` (hasta 3) y `fecha_ultima_insercion`
+  (src/utils/recuentos-colecciones.js). Se ponen al día al editar o borrar una ficha, en la ingesta, al meter o sacar
+  de una colección y al fundirlas; lo demás lo concilia la campaña «recuentos» (cada 6 h, solo escribe lo que cambió).
+  GET /colecciones los lee en cuanto se ha hecho la primera pasada completa (hasta entonces, el cálculo de antes); para
+  un invitado sin permiso NSFW, las colecciones con algún miembro oculto se calculan en vivo (solo esas). Admite
+  `limite` y `desde` (enteros; otra cosa → 400); la respuesta sigue siendo la lista y el total va en la cabecera
+  X-Total-Count. Índice nuevo biblioteca {coleccion, fecha_ingreso} (`idx_coleccion_fecha`, setup-mongo). Medido desde
+  el PC: el recuento completo de las 8.842 colecciones, 5 s.
+AE-12 · CORREGIDO. GET /compartidos: `limite` (1-1000, 200 por defecto) y `desde`; `total` es ahora el total real del
+  filtro (antes, cuántos venían), y se añaden `desde`, `limite`, `siguiente` (el `desde` de la página siguiente o null)
+  y `vigentes_sin_caducidad` (cuántos hay en total). Filtro de estado admite 'anulado'.
+AE-12 b · CORREGIDO. POST …/compartir (ficha, obra, colección, selección y conjunto) exige `ttlMs`: 400 si falta o no
+  es un entero ≥ 0; 0 = sin caducidad a propósito; por encima del máximo (COMPARTIR_TTL_MAX_DIAS, 366) → 400 con
+  `ttl_max_ms`. El máximo sale en /api/version → `compartir_ttl_max_ms`. El panel antiguo ya lo mandaba siempre.
+Capacidades nuevas: conformar_sin_ia, descripciones_protegidas, dessellar_estricto, enlaces_con_huella_de_clave,
+  compartir_ttl_obligatorio, pistas_contenido_partidas, valoracion_en_listas, colecciones_recuento_guardado,
+  actividad_por_dia.
+Qué cambia para un cliente: 409 al rehacer una descripción protegida; dessellar da 400/409/404 donde antes hacía algo;
+  `total` de /compartidos cambia de significado (el real) y hay estado 'anulado'; `antiguos_valen` puede ser null;
+  compartir sin `ttlMs` da 400; /ingestar añade `avisos_formulario`; reingestar puede dar VARIOS_DOCUMENTOS;
+  /colecciones admite limite/desde y la cabecera X-Total-Count. Las demás respuestas solo añaden campos. Tras
+  desplegar hace falta setup-mongo y la primera pasada de recuentos (la campaña la hace sola). SIN DESPLEGAR.

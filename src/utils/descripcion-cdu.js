@@ -1,5 +1,6 @@
 import { conTexto, extraerJSON } from './vision.js';
 import { sanitizarCDU, arbolCDU } from './cdu-arbol.js';
+import { motivoDescripcionProtegida, errorDescripcionProtegida } from './descripcion-protegida.js';
 
 /**
  * Tabla de descripciones de códigos CDU (colección 'cdu_descripciones'), bilingüe ES/EN.
@@ -306,10 +307,14 @@ export async function sembrarDescripcionCDU(db, cdu, datos = {}) {
  *   · con IA: generada con referencias y con la NOTACIÓN real del libro (no la clave limpia).
  * La que hubiera se copia antes en cdu_descripciones_retiradas. Devuelve la nueva.
  */
-export async function regenerarDescripcionCDU(db, cdu, { conIA = false } = {}) {
+export async function regenerarDescripcionCDU(db, cdu, { conIA = false, aunqueEsteVerificada = false } = {}) {
     const codigo = sanitizarCDU(cdu);
     if (!codigo || !/[0-9]/.test(codigo)) throw new Error('código sin parte codificable');
     const notacion = String(cdu).trim();
+    // La oficial y la corregida a mano no se pisan sin pedirlo (encargo 30, AE-1). Se mira ANTES de gastar IA.
+    const previa = await db.collection('cdu_descripciones').findOne({ codigo });
+    const protegida = motivoDescripcionProtegida(previa);
+    if (protegida && !aunqueEsteVerificada) throw errorDescripcionProtegida(protegida);
     let datos;
     let fuente;
     if (conIA) {

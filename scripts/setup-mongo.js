@@ -68,6 +68,10 @@ const VALIDADOR_COLECCIONES = {
             // con ese nombre o ese ISSN se cuelga de esta en vez de recrear la absorbida (colecciones·resolverCabecera).
             nombres_alt:    { bsonType: ['array', 'null'], items: { bsonType: 'string' }, description: 'Nombres de colecciones fundidas en esta.' },
             issns_alt:      { bsonType: ['array', 'null'], items: { bsonType: 'string' }, description: 'ISSN de colecciones fundidas en esta.' },
+            // Recuento guardado (utils/recuentos-colecciones.js, AE-11): la lista de Colecciones lo lee en vez de agrupar.
+            n_miembros:             { bsonType: ['int', 'long', 'double', 'null'], description: 'Nº de documentos de la colección.' },
+            portadas_muestra:       { bsonType: ['array', 'null'], items: { bsonType: 'string' }, description: 'Hasta 3 portadas de miembros (cubierta apilada).' },
+            fecha_ultima_insercion: { bsonType: ['date', 'null'], description: 'fecha_ingreso del miembro más reciente.' },
         },
     },
 };
@@ -167,6 +171,8 @@ async function main() {
     // usa el índice como prefijo; sin él examinaba las ~96.000 fichas en cada consulta (medido 22-dic: 0,4 s → 1 doc).
     await asegurarIndice(biblioteca, { ruta_base: 1 }, { name: 'idx_ruta_base' });
     await asegurarIndice(biblioteca, { coleccion: 1 },      { sparse: true, name: 'idx_coleccion' });
+    // Recuento de miembros de cada colección y su última inserción (utils/recuentos-colecciones.js, AE-11).
+    await asegurarIndice(biblioteca, { coleccion: 1, fecha_ingreso: -1 }, { sparse: true, name: 'idx_coleccion_fecha' });
 
     // Quitar índices ÚNICOS heredados de UN solo campo en isbn/issn: contradicen el modelo y FUSIONAN
     // documentos distintos (E11000). Un mismo ISBN puede tener varios docs (uno por formato; y hay

@@ -230,6 +230,16 @@
                 </p>
                 <div class="row" style="align-items: center; margin-bottom: 4px; gap: 10px; flex-wrap: wrap">
                   <button class="btn" id="campRefresh">↻ Actualizar</button>
+                  <label style="font-size: 12px" title="Ordena las campañas. Las activas y las que están en pausa se ordenan por separado; a igualdad, el orden de siempre.">
+                    Orden
+                    <select id="campOrden" style="font-size: 12px">
+                      <option value="">el de siempre</option>
+                      <option value="ia_asc">IA: sin IA → solo gratis → de pago</option>
+                      <option value="ia_desc">IA: de pago → solo gratis → sin IA</option>
+                      <option value="pend_desc">Pendientes: de más a menos</option>
+                      <option value="pend_asc">Pendientes: de menos a más</option>
+                    </select>
+                  </label>
                   <label class="row" style="gap: 8px; align-items: center; margin-left: auto" title="Enciende o apaga TODAS las campañas a la vez. Apagadas, ninguna corre sola; cada una conserva su ajuste para cuando vuelvas a encenderlas.">
                     <b style="font-size: 13px" id="campGlobalTxt">Todas las campañas</b>
                     <span class="switch"><input type="checkbox" id="campGlobal" /><span class="slider"></span></span>

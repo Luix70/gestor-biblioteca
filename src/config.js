@@ -209,6 +209,7 @@ export const AJUSTES = {
 
     // --- Descargas desde la ficha ---
     DESCARGA_FIRMADA_MIN: 30,                  // minutos que vale su enlace firmado (`descarga_url`, `&s=`; auth·firmarDescarga)
+    COMPARTIR_TTL_MAX_DIAS: 366,               // plazo MÁS LARGO que admite un enlace de compartir (encargo 30, AE-12 b): `ttlMs` es obligatorio, 0 = sin caducidad a propósito, y un plazo mayor que este → 400. Sale en /api/version (compartir_ttl_max_ms)
     COMPARTIR_ANTIGUOS_VALEN: 1,               // ¿siguen valiendo los enlaces de compartir de antes del registro (31-dic, sin identificador, no se pueden retirar uno a uno)? 1 = sí (decisión del propietario; 0 los anula todos)
 
     // --- /recursos con sesión (encargo 17 de BiblioLud; utils/sesion-recursos.js) ---

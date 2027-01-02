@@ -191,15 +191,26 @@ export function saludDocumento(doc) {
  * `mantenimiento` para que el Conformador VUELVA a ejecutarlas. `ids` vacío = des-sella TODAS. Además pone
  * `mantenimiento_firma` a null para que el documento se considere no-conforme y se revisite.
  */
-export async function dessellarTareas(db, docId, ids = []) {
-    const doc = await db.collection('biblioteca').findOne({ _id: docId }, { projection: { mantenimiento: 1 } });
+// Encargo 30 de BiblioLud (AE-2): una lista VACÍA des-sellaba TODAS las tareas (un cuerpo mal escrito bastaba), un id
+// desconocido dejaba la ficha como no conforme sin quitar nada, y no miraba `locked`. Ahora: todas solo con
+// `todas: true`; sin tareas o con alguna desconocida → error (la ruta da 400); ficha protegida → no se toca (como
+// «conformar»); si no había nada que quitar, la firma se queda como estaba.
+export async function dessellarTareas(db, docId, ids = [], { todas = false } = {}) {
+    const doc = await db.collection('biblioteca').findOne({ _id: docId }, { projection: { mantenimiento: 1, locked: 1 } });
     if (!doc) return { ok: false, motivo: 'sin-doc' };
+    if (doc.locked) return { ok: false, motivo: 'locked', error: 'la ficha está protegida: desprotégela antes de repetir sus tareas' };
+    const lista = Array.isArray(ids) ? ids.map(String) : [];
+    if (!todas && !lista.length) return { ok: false, motivo: 'sin-tareas', error: 'di qué tareas (tareas: [...]) o todas: true' };
+    const conocidas = new Set(TAREAS.map((t) => t.id));
+    const desconocidas = lista.filter((id) => !conocidas.has(id));
+    if (desconocidas.length) return { ok: false, motivo: 'tareas-desconocidas', error: `tareas que no existen: ${desconocidas.join(', ')}`, desconocidas };
     const sello = { ...(doc.mantenimiento || {}) };
-    const aQuitar = Array.isArray(ids) && ids.length ? ids : Object.keys(sello);
+    const aQuitar = todas ? Object.keys(sello) : lista;
     let dessellada = 0;
     for (const id of aQuitar) { if (id in sello) { delete sello[id]; dessellada++; } }
+    if (!dessellada) return { ok: true, dessellada: 0 };
     await db.collection('biblioteca').updateOne(
-        { _id: docId },
+        { _id: docId, locked: { $ne: true } },
         { $set: { mantenimiento: sello, mantenimiento_firma: null } },
     );
     return { ok: true, dessellada };

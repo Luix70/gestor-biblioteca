@@ -14,6 +14,7 @@ import { claveNumero } from './revistas.js';
 import { registrarNumeroEnColeccion } from './colecciones.js';
 import { registrarVolumenEnObra, reconstruirInventarioObra } from './obras.js';
 import { retirarGrupoVacio } from './retirar-grupo.js';
+import { recontarColeccionesSinFallar } from './recuentos-colecciones.js';
 import { indexarDoc } from './indice-busqueda.js';
 
 const oid = (id) => (ObjectId.isValid(id) ? new ObjectId(id) : null);
@@ -103,6 +104,7 @@ export async function fusionarColecciones(db, ids = [], destinoId) {
         await col.updateOne({ _id: dest._id }, { $set: { ...sinIssn, issns_alt: [...new Set([...(sinIssn.issns_alt || []), issn])].sort() } });
     });
     await reindexar(db, tocados);
+    await recontarColeccionesSinFallar(db, [dest._id]);   // sus miembros guardados (AE-11)
     return {
         ok: true, movidos, fusionadas, destino: { _id: String(dest._id), nombre: dest.nombre },
         ...(Object.keys(huecos).length ? { rellenados: Object.keys(huecos) } : {}),
@@ -286,6 +288,7 @@ export async function expulsarDeGrupo(db, tipo, ids = []) {
         const quedan = await bib.countDocuments({ [campo]: oid(g) });
         if (quedan === 0) { if (await retirarGrupoVacio(db, esObra ? 'obra' : 'coleccion', oid(g), { origen: 'sacar-de-grupo' })) vaciados.push(g); }
         else if (esObra) await reconstruirInventarioObra(db, oid(g)).catch(() => {});
+        else await recontarColeccionesSinFallar(db, [g]);   // sus miembros guardados (AE-11)
     }
     await reindexar(db, docs.map((d) => d._id));
     return { ok: true, n: r.modifiedCount, vaciados: vaciados.length };
